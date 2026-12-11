@@ -1,0 +1,60 @@
+"""Builds the repository set for the configured STORAGE_MODE."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from app.core.config import Settings
+from app.core.supabase import get_supabase_client
+from app.repositories.base import (
+    FrameRepository,
+    ObjectRepository,
+    ObservationRepository,
+    SearchHistoryRepository,
+)
+from app.repositories.frame_repository import SQLiteFrameRepository, SupabaseFrameRepository
+from app.repositories.object_repository import SQLiteObjectRepository, SupabaseObjectRepository
+from app.repositories.observation_repository import (
+    SQLiteObservationRepository,
+    SupabaseObservationRepository,
+)
+from app.repositories.search_history_repository import (
+    SQLiteSearchHistoryRepository,
+    SupabaseSearchHistoryRepository,
+)
+from app.repositories.sqlite import LocalDatabase
+
+
+@dataclass
+class Repositories:
+    objects: ObjectRepository
+    frames: FrameRepository
+    observations: ObservationRepository
+    searches: SearchHistoryRepository
+    ping: Callable[[], None]
+
+
+def build_repositories(settings: Settings) -> Repositories:
+    if settings.storage_mode == "local":
+        db = LocalDatabase(settings.local_data_dir / "recall.db")
+        return Repositories(
+            objects=SQLiteObjectRepository(db),
+            frames=SQLiteFrameRepository(db),
+            observations=SQLiteObservationRepository(db),
+            searches=SQLiteSearchHistoryRepository(db),
+            ping=db.ping,
+        )
+
+    client = get_supabase_client(settings.supabase_url, settings.supabase_service_role_key)
+
+    def ping() -> None:
+        client.table("objects").select("id").limit(1).execute()
+
+    return Repositories(
+        objects=SupabaseObjectRepository(client),
+        frames=SupabaseFrameRepository(client),
+        observations=SupabaseObservationRepository(client),
+        searches=SupabaseSearchHistoryRepository(client),
+        ping=ping,
+    )

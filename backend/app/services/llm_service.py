@@ -1,0 +1,126 @@
+"""LLM service interface + deterministic mock implementation.
+
+The mock never invents facts: responses are templated strictly from the
+observations passed in. A real provider (Phase 2) must keep that contract by
+grounding generation in the supplied observations only.
+"""
+
+from __future__ import annotations
+
+import re
+from abc import ABC, abstractmethod
+from datetime import UTC, datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from app.core.config import Settings
+from app.schemas.observations import ObservationOut
+
+Intent = Literal["locate", "history"]
+
+STOPWORDS = {
+    "a", "about", "all", "am", "an", "and", "any", "are", "at", "be", "been", "can",
+    "could", "did", "do", "does", "find", "for", "from", "have", "has", "i", "in",
+    "is", "it", "its", "last", "leave", "left", "lost", "me", "my", "of", "on",
+    "please", "put", "saw", "see", "seen", "show", "tell", "the", "there", "this",
+    "time", "to", "was", "we", "were", "what", "when", "where", "which", "you",
+    "your", "placed", "kept", "keep", "most", "recent", "recently", "latest", "ever",
+    "did", "know", "whats", "wheres", "ive", "im", "dont", "remember", "located",
+    "location", "currently", "now", "today", "yesterday", "go", "went",
+}  # fmt: skip
+
+HISTORY_HINTS = ("when", "history", "how many times", "every time", "all the times", "previous")
+
+
+class QueryInterpretation(BaseModel):
+    intent: Intent = "locate"
+    keywords: list[str] = Field(default_factory=list)
+
+
+class LLMService(ABC):
+    name: str = "base"
+
+    @abstractmethod
+    async def interpret_query(self, query: str) -> QueryInterpretation: ...
+
+    @abstractmethod
+    async def generate_response(
+        self,
+        query: str,
+        interpretation: QueryInterpretation,
+        object_name: str | None,
+        latest: ObservationOut | None,
+        history: list[ObservationOut],
+    ) -> str: ...
+
+    @abstractmethod
+    async def summarize_observations(self, observations: list[ObservationOut]) -> str: ...
+
+
+class MockLLMService(LLMService):
+    """Rule-based stand-in for an LLM. Deterministic and evidence-only."""
+
+    name = "mock"
+
+    async def interpret_query(self, query: str) -> QueryInterpretation:
+        lowered = query.lower()
+        tokens = re.findall(r"[a-z0-9]+", lowered.replace("'", ""))
+        keywords = [t for t in tokens if t not in STOPWORDS and len(t) > 1]
+        intent: Intent = "history" if any(h in lowered for h in HISTORY_HINTS) else "locate"
+        return QueryInterpretation(intent=intent, keywords=list(dict.fromkeys(keywords)))
+
+    async def generate_response(
+        self,
+        query: str,
+        interpretation: QueryInterpretation,
+        object_name: str | None,
+        latest: ObservationOut | None,
+        history: list[ObservationOut],
+    ) -> str:
+        if latest is None or object_name is None:
+            subject = " ".join(interpretation.keywords) or "that"
+            return (
+                f"I haven't observed {_article(subject)} yet. Capture it with the camera "
+                "and label it, and I'll remember where it is."
+            )
+
+        when = _fmt_time(latest.observed_at)
+        where = latest.location_description
+        sentence = f"Your {object_name} was last seen"
+        sentence += f" at {where}" if where else " (no location recorded)"
+        sentence += f" on {when}."
+
+        if interpretation.intent == "history" and len(history) > 1:
+            sentence += f" It has been observed {len(history)} times in total."
+        elif len(history) > 1:
+            sentence += f" There are {len(history) - 1} earlier sightings."
+
+        if latest.source == "mock_demo":
+            sentence += " Note: this is demo data from mock vision mode, not a real detection."
+        return sentence
+
+    async def summarize_observations(self, observations: list[ObservationOut]) -> str:
+        if not observations:
+            return "No observations recorded."
+        names = sorted({o.object_name or "unknown object" for o in observations})
+        first = min(o.observed_at for o in observations)
+        last = max(o.observed_at for o in observations)
+        return (
+            f"{len(observations)} observations of {', '.join(names)} "
+            f"between {_fmt_time(first)} and {_fmt_time(last)}."
+        )
+
+
+def _fmt_time(value: datetime) -> str:
+    return value.astimezone(UTC).strftime("%b %d, %Y at %H:%M UTC")
+
+
+def _article(subject: str) -> str:
+    return subject if subject == "that" else f"anything matching “{subject}”"
+
+
+def build_llm_service(settings: Settings) -> LLMService:
+    if settings.llm_mode == "mock":
+        return MockLLMService()
+    raise ValueError(f"Unsupported LLM_MODE: {settings.llm_mode}")

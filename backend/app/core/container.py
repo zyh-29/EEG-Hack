@@ -1,0 +1,67 @@
+"""Wires settings -> repositories/storage -> services once per app instance.
+
+If STORAGE_MODE=supabase is selected without credentials, the app still starts:
+/api/health reports the problem and data endpoints return 503 with a clear
+message instead of crashing at import time.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+
+from app.core.config import Settings
+from app.core.errors import ConfigurationError
+from app.repositories import Repositories, build_repositories
+from app.services.llm_service import LLMService, build_llm_service
+from app.services.memory_service import MemoryService
+from app.services.search_service import SearchService
+from app.services.storage_service import StorageService, build_storage_service
+from app.services.vision_service import VisionService, build_vision_service
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class Container:
+    settings: Settings
+    vision: VisionService
+    llm: LLMService
+    repos: Repositories | None = None
+    storage: StorageService | None = None
+    memory: MemoryService | None = None
+    search: SearchService | None = None
+    config_errors: list[str] = field(default_factory=list)
+
+    def require_memory(self) -> MemoryService:
+        if self.memory is None:
+            raise ConfigurationError("; ".join(self.config_errors) or "Storage is not configured.")
+        return self.memory
+
+    def require_search(self) -> SearchService:
+        if self.search is None:
+            raise ConfigurationError("; ".join(self.config_errors) or "Storage is not configured.")
+        return self.search
+
+
+def build_container(settings: Settings) -> Container:
+    container = Container(
+        settings=settings,
+        vision=build_vision_service(settings),
+        llm=build_llm_service(settings),
+    )
+    try:
+        container.repos = build_repositories(settings)
+    except ConfigurationError as exc:
+        container.config_errors.append(exc.message)
+    try:
+        container.storage = build_storage_service(settings)
+    except ConfigurationError as exc:
+        container.config_errors.append(exc.message)
+
+    if container.repos and container.storage:
+        container.memory = MemoryService(container.repos, container.storage)
+        container.search = SearchService(container.memory, container.llm)
+    else:
+        logger.warning("Running without storage: %s", container.config_errors)
+    return container

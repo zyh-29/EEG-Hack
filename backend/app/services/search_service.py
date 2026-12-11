@@ -1,0 +1,92 @@
+"""Natural-language search: interpret -> retrieve -> respond.
+
+Phase 1 uses keyword matching over stored objects. Phase 2 can swap in
+embedding similarity inside MemoryService.find_matching_objects without
+changing this orchestration.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+
+from app.repositories.base import utc_now_iso
+from app.schemas.observations import ObservationOut
+from app.schemas.search import SearchResponse
+from app.services.llm_service import LLMService
+from app.services.memory_service import MemoryService
+
+logger = logging.getLogger(__name__)
+
+MAX_RELATED = 10
+
+
+class SearchService:
+    def __init__(self, memory: MemoryService, llm: LLMService) -> None:
+        self.memory = memory
+        self.llm = llm
+
+    async def search(self, user_id: str, query: str) -> SearchResponse:
+        interpretation = await self.llm.interpret_query(query)
+        matches = await asyncio.to_thread(
+            self.memory.find_matching_objects, user_id, interpretation.keywords
+        )
+
+        # Pick the best-scoring object that actually has observations;
+        # ties go to the most recently seen one.
+        best_name: str | None = None
+        best_history: list[ObservationOut] = []
+        best_key: tuple[float, str] | None = None
+        for match in matches[:5]:
+            history = await asyncio.to_thread(
+                self.memory.get_object_history, user_id, match.object["id"]
+            )
+            if not history.observations:
+                continue
+            key = (match.score, history.observations[-1].observed_at.isoformat())
+            if best_key is None or key > best_key:
+                best_key, best_name, best_history = key, history.object.name, history.observations
+
+        latest = best_history[-1] if best_history else None
+        answer = await self.llm.generate_response(
+            query, interpretation, best_name, latest, best_history
+        )
+        related = list(reversed(best_history[:-1]))[:MAX_RELATED]
+
+        response = SearchResponse(
+            query=query,
+            found=latest is not None,
+            answer=answer,
+            object_id=latest.object_id if latest else None,
+            object_name=best_name,
+            last_seen=latest.observed_at if latest else None,
+            location=latest.location_description if latest else None,
+            confidence=latest.confidence if latest else None,
+            frame_id=latest.frame_id if latest else None,
+            image_url=latest.image_url if latest else None,
+            bounding_box=latest.bounding_box if latest else None,
+            source=latest.source if latest else None,
+            keywords=interpretation.keywords,
+            llm_mode=self.llm.name,
+            related_observations=related,
+        )
+        evidence = ([str(latest.id)] if latest else []) + [str(o.id) for o in related]
+        await asyncio.to_thread(self._record, user_id, response, evidence)
+        return response
+
+    def _record(self, user_id: str, response: SearchResponse, observation_ids: list[str]) -> None:
+        try:
+            self.memory.repos.searches.create(
+                {
+                    "id": str(uuid.uuid4()),
+                    "user_id": user_id,
+                    "query": response.query,
+                    "response": response.answer,
+                    "related_observation_ids": observation_ids,
+                    "created_at": utc_now_iso(),
+                }
+            )
+        except Exception:
+            # Search history is a log; never fail the search because of it.
+            logger.exception("Could not record search history")

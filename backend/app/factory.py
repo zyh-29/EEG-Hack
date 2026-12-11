@@ -1,0 +1,76 @@
+"""FastAPI application factory (tests build isolated apps from here)."""
+
+from __future__ import annotations
+
+import logging
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app.api import camera, health, memories, objects, search, stats
+from app.core.config import Settings, get_settings
+from app.core.container import build_container
+from app.core.errors import RecallError
+
+logger = logging.getLogger("recall")
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
+    logging.basicConfig(
+        level=settings.log_level.upper(),
+        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+    )
+
+    app = FastAPI(
+        title=f"{settings.app_name} API",
+        version=settings.app_version,
+        description="Recall — a search engine for the physical world.",
+        docs_url="/docs",
+        redoc_url=None,
+    )
+    app.state.settings = settings
+    app.state.container = build_container(settings)
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=["*"],
+    )
+
+    @app.exception_handler(RecallError)
+    async def _recall_error(_: Request, exc: RecallError) -> JSONResponse:
+        if exc.status_code >= 500:
+            logger.error("%s: %s", exc.code, exc.message)
+        return JSONResponse(
+            status_code=exc.status_code, content={"error": exc.code, "detail": exc.message}
+        )
+
+    @app.exception_handler(Exception)
+    async def _unhandled(_: Request, exc: Exception) -> JSONResponse:
+        logger.exception("Unhandled error", exc_info=exc)
+        return JSONResponse(
+            status_code=500, content={"error": "internal_error", "detail": "Internal server error."}
+        )
+
+    for module in (health, stats, camera, objects, memories, search):
+        app.include_router(module.router, prefix="/api")
+
+    @app.get("/", include_in_schema=False)
+    def root() -> dict[str, str]:
+        return {"name": settings.app_name, "docs": "/docs", "health": "/api/health"}
+
+    logger.info(
+        "%s started (env=%s, storage=%s, vision=%s, llm=%s, dev_auth=%s)",
+        settings.app_name,
+        settings.app_env,
+        settings.storage_mode,
+        settings.vision_mode,
+        settings.llm_mode,
+        settings.dev_auth_enabled,
+    )
+    return app
+
