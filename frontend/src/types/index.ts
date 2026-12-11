@@ -1,0 +1,123 @@
+// Mirrors the FastAPI Pydantic schemas in backend/app/schemas.
+
+export type ObservationSource = "manual" | "mock_demo" | "vision";
+export type ComponentStatus = "connected" | "error" | "not_configured";
+
+export interface BoundingBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface Observation {
+  id: string;
+  object_id: string;
+  object_name: string | null;
+  frame_id: string;
+  location_description: string | null;
+  nearby_objects: string[];
+  bounding_box: BoundingBox | null;
+  confidence: number;
+  source: ObservationSource;
+  observed_at: string;
+  created_at: string;
+  image_url: string | null;
+}
+
+export interface Frame {
+  id: string;
+  captured_at: string;
+  location_name: string | null;
+  width: number;
+  height: number;
+  processing_status: string;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  image_url: string | null;
+  observations: Observation[];
+}
+
+export interface MemoryPage {
+  items: Frame[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface RecallObject {
+  id: string;
+  name: string;
+  category: string | null;
+  color: string | null;
+  description: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  observation_count: number;
+  latest_observation: Observation | null;
+}
+
+export interface ObjectList {
+  items: RecallObject[];
+  total: number;
+}
+
+export interface ObjectHistory {
+  object: RecallObject;
+  observations: Observation[];
+}
+
+export interface CaptureResponse {
+  frame: Frame;
+  scene_description: string | null;
+  vision_mode: string;
+  analysis_note: string;
+  observations_created: number;
+}
+
+export interface SearchResponse {
+  query: string;
+  found: boolean;
+  answer: string;
+  object_id: string | null;
+  object_name: string | null;
+  last_seen: string | null;
+  location: string | null;
+  confidence: number | null;
+  frame_id: string | null;
+  image_url: string | null;
+  bounding_box: BoundingBox | null;
+  source: ObservationSource | null;
+  keywords: string[];
+  llm_mode: string;
+  related_observations: Observation[];
+}
+
+export interface HealthResponse {
+  status: "healthy" | "degraded";
+  app_name: string;
+  version: string;
+  environment: string;
+  database: ComponentStatus;
+  storage: ComponentStatus;
+  storage_mode: string;
+  vision_mode: string;
+  llm_mode: string;
+  dev_auth: boolean;
+  errors: string[];
+}
+
+export interface Stats {
+  objects: number;
+  frames: number;
+}
+
+export interface CaptureInput {
+  image: Blob;
+  filename?: string;
+  locationName?: string;
+  objectLabel?: string;
+  capturedAt?: Date;
+  includeDemoDetections?: boolean;
+}

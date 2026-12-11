@@ -1,0 +1,111 @@
+import { Clock, Gauge, MapPin, SearchX } from "lucide-react";
+import { formatConfidence, formatFull, titleCase } from "@/lib/format";
+import { Card, CardHeader } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/state";
+import { AnnotatedImage } from "@/components/memory/annotated-image";
+import { ObservationList } from "@/components/memory/observation-list";
+import { SourceBadge } from "@/components/memory/source-badge";
+import type { SearchResponse } from "@/types";
+
+function Fact({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
+  return (
+    <div className="space-y-1">
+      <dt className="flex items-center gap-1.5 text-[11px] text-subtle">
+        {icon}
+        {label}
+      </dt>
+      <dd className="text-sm text-fg">{value}</dd>
+    </div>
+  );
+}
+
+export function SearchResult({ result }: { result: SearchResponse }) {
+  if (!result.found) {
+    return (
+      <Card className="animate-fade-in">
+        <EmptyState
+          icon={<SearchX className="size-4" />}
+          title="No matching memories"
+          description={result.answer}
+        />
+      </Card>
+    );
+  }
+
+  return (
+    <div className="animate-fade-in space-y-6">
+      <Card className="overflow-hidden">
+        <div className="grid gap-0 lg:grid-cols-[1.4fr_1fr]">
+          <div className="border-b border-border p-4 lg:border-r lg:border-b-0">
+            <AnnotatedImage
+              src={result.image_url}
+              alt={result.object_name ?? "Result"}
+              annotations={
+                result.bounding_box
+                  ? [
+                      {
+                        id: "result",
+                        label: result.object_name ?? "object",
+                        box: result.bounding_box,
+                        highlight: true,
+                        demo: result.source === "mock_demo",
+                      },
+                    ]
+                  : []
+              }
+            />
+            {!result.bounding_box && (
+              <p className="mt-2 text-[11px] text-subtle">
+                No bounding box recorded: this sighting was labeled manually for the whole frame.
+              </p>
+            )}
+          </div>
+          <div className="flex flex-col gap-5 p-5">
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <h2 className="text-lg font-semibold tracking-tight">{titleCase(result.object_name ?? "")}</h2>
+                {result.source && <SourceBadge source={result.source} />}
+              </div>
+              <p className="text-sm leading-relaxed text-muted">{result.answer}</p>
+            </div>
+            <dl className="grid grid-cols-2 gap-4 border-t border-border pt-4">
+              {result.last_seen && (
+                <Fact icon={<Clock className="size-3" />} label="Last seen" value={formatFull(result.last_seen)} />
+              )}
+              <Fact
+                icon={<MapPin className="size-3" />}
+                label="Location"
+                value={result.location ?? "Not recorded"}
+              />
+              {result.confidence !== null && (
+                <Fact
+                  icon={<Gauge className="size-3" />}
+                  label="Confidence"
+                  value={formatConfidence(result.confidence)}
+                />
+              )}
+            </dl>
+          </div>
+        </div>
+      </Card>
+
+      <Card>
+        <CardHeader
+          title="Previous sightings"
+          description={
+            result.related_observations.length
+              ? `${result.related_observations.length} earlier observation${result.related_observations.length === 1 ? "" : "s"}`
+              : undefined
+          }
+        />
+        <div className="p-3">
+          {result.related_observations.length ? (
+            <ObservationList observations={result.related_observations} />
+          ) : (
+            <p className="px-2 py-4 text-xs text-subtle">This is the only sighting so far.</p>
+          )}
+        </div>
+      </Card>
+    </div>
+  );
+}
