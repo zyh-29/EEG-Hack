@@ -50,8 +50,6 @@ function BackendStatus() {
             {health.vision_mode}
             {health.vision_status !== "ready" && ` (${health.vision_status})`}
           </dd>
-          <dt>claude</dt>
-          <dd className="text-right text-muted">{health.enrichment}</dd>
           <dt>llm</dt>
           <dd className="text-right text-muted">{health.llm_mode}</dd>
           <dt>env</dt>

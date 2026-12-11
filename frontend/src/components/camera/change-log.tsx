@@ -1,4 +1,4 @@
-import { ArrowRight, LogIn, LogOut, Sparkles } from "lucide-react";
+import { ArrowRight, LogIn, LogOut } from "lucide-react";
 import { formatDateTime } from "@/lib/format";
 import { EmptyState } from "@/components/ui/state";
 import type { LoggedChange } from "@/hooks/use-watch";
@@ -34,14 +34,7 @@ export function ChangeLog({ entries }: { entries: LoggedChange[] }) {
               {e.kind === "disappeared" && `was ${e.previous_location}`}
             </p>
           </div>
-          <div className="flex flex-col items-end gap-1">
-            <span className="font-mono text-[10.5px] text-subtle">{formatDateTime(e.at)}</span>
-            {e.enrichment === "queued" && (
-              <span className="flex items-center gap-1 text-[10px] text-accent" title="Claude is refining the location wording">
-                <Sparkles className="size-2.5" /> Claude
-              </span>
-            )}
-          </div>
+          <span className="font-mono text-[10.5px] text-subtle">{formatDateTime(e.at)}</span>
         </li>
       ))}
     </ul>

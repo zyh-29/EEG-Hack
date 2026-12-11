@@ -13,6 +13,5 @@ pillow==13.0.0
 # Supabase (Postgres + Storage)
 supabase==2.34.1
 
-# Claude API (optional enrichment; only used when credentials are present)
-anthropic==2.20.0
+# Frame differencing for watch mode
 numpy==2.5.5

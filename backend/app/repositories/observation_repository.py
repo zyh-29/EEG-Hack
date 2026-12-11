@@ -6,7 +6,6 @@ previous sightings are kept as history.
 
 from __future__ import annotations
 
-import json
 
 from supabase import Client
 
@@ -27,14 +26,6 @@ class SQLiteObservationRepository:
     def create_many(self, rows: list[Row]) -> list[Row]:
         return self.db.insert_many("observations", rows)
 
-    def update_details(
-        self, user_id: str, observation_id: str, location_description: str | None, nearby_objects: list[str]
-    ) -> None:
-        self.db.execute(
-            "UPDATE observations SET location_description = ?, nearby_objects = ? "
-            "WHERE user_id = ? AND id = ?",
-            (location_description, json.dumps(nearby_objects), user_id, observation_id),
-        )
 
     def list_for_frames(self, user_id: str, frame_ids: list[str]) -> list[Row]:
         if not frame_ids:
@@ -95,15 +86,6 @@ class SupabaseObservationRepository(SupabaseTable):
             return []
         return self.rows(self.table().insert(rows)) or rows
 
-    def update_details(
-        self, user_id: str, observation_id: str, location_description: str | None, nearby_objects: list[str]
-    ) -> None:
-        self.run(
-            self.table()
-            .update({"location_description": location_description, "nearby_objects": nearby_objects})
-            .eq("user_id", user_id)
-            .eq("id", observation_id)
-        )
 
     def list_for_frames(self, user_id: str, frame_ids: list[str]) -> list[Row]:
         if not frame_ids:
