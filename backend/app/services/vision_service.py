@@ -14,10 +14,21 @@ from abc import ABC, abstractmethod
 from app.core.config import Settings
 from app.schemas.observations import BoundingBox
 from app.schemas.vision import DetectedObject, SpatialRelationship, VisionResult
+from app.utils.spatial import describe_position, nearest
+
+
+# Detected for context (e.g. occlusion handling) but never stored as objects.
+IGNORED_CLASSES = {"person"}
 
 
 class VisionService(ABC):
     name: str = "base"
+    status: str = "ready"  # not_loaded | loading | ready | error
+    error: str | None = None
+    report_confidence: float = 0.0
+
+    def load(self) -> None:
+        """Load model weights ahead of the first request (no-op for mocks)."""
 
     @abstractmethod
     async def detect_objects(self, image: bytes) -> list[DetectedObject]: ...
@@ -39,14 +50,22 @@ class VisionService(ABC):
         return relations
 
     async def analyze_frame(self, image: bytes, *, include_demo: bool = False) -> VisionResult:
-        objects = await self.detect_objects(image)
-        relationships = await self.extract_spatial_relationships(objects)
+        """Detect, drop people and low-confidence hits, and add coarse location wording."""
+        detections = await self.detect_objects(image)
+        objects = annotate_locations(
+            [
+                d
+                for d in detections
+                if d.name not in IGNORED_CLASSES and d.confidence >= self.report_confidence
+            ]
+        )
         return VisionResult(
             provider=self.name,
             analyzed=True,
             scene_description=await self.describe_scene(image),
-            objects=_with_nearby(objects, relationships),
-            relationships=relationships,
+            objects=objects,
+            relationships=await self.extract_spatial_relationships(objects),
+            note=f"Analyzed by {self.name}: {len(objects)} object(s) detected.",
         )
 
 
@@ -135,22 +154,27 @@ def _relation(a: BoundingBox, b: BoundingBox) -> str | None:
     return "above" if dy > 0 else "below"
 
 
-def _with_nearby(
-    objects: list[DetectedObject], relationships: list[SpatialRelationship]
-) -> list[DetectedObject]:
+def annotate_locations(objects: list[DetectedObject]) -> list[DetectedObject]:
+    """Fill location / nearby_objects from bounding boxes when a provider left them empty."""
+    boxed = [(o.name, o.bounding_box) for o in objects if o.bounding_box]
     out = []
     for obj in objects:
-        nearby = set(obj.nearby_objects)
-        for rel in relationships:
-            if rel.subject == obj.name:
-                nearby.add(rel.target)
-            elif rel.target == obj.name:
-                nearby.add(rel.subject)
-        out.append(obj.model_copy(update={"nearby_objects": sorted(nearby)}))
+        update: dict[str, object] = {}
+        if obj.bounding_box and not obj.location:
+            update["location"] = describe_position(obj.bounding_box)
+        if obj.bounding_box and not obj.nearby_objects:
+            update["nearby_objects"] = nearest(obj.name, obj.bounding_box, boxed)
+        out.append(obj.model_copy(update=update) if update else obj)
     return out
 
 
 def build_vision_service(settings: Settings) -> VisionService:
     if settings.vision_mode == "mock":
         return MockVisionService()
+    if settings.vision_mode == "yolo_world":
+        from app.services.yolo_world_service import YoloWorldVisionService
+
+        service = YoloWorldVisionService(settings)
+        service.report_confidence = settings.vision_confidence
+        return service
     raise ValueError(f"Unsupported VISION_MODE: {settings.vision_mode}")

@@ -104,6 +104,10 @@ export interface HealthResponse {
   storage_mode: string;
   vision_mode: string;
   llm_mode: string;
+  vision_status: "not_loaded" | "loading" | "ready" | "error";
+  vision_error: string | null;
+  enrichment: "ready" | "off" | "error";
+  enrichment_detail: string;
   dev_auth: boolean;
   errors: string[];
 }
@@ -111,6 +115,41 @@ export interface HealthResponse {
 export interface Stats {
   objects: number;
   frames: number;
+}
+
+export type WatchPhase = "baseline" | "idle" | "motion" | "settling" | "analyzed" | "busy";
+export type ChangeKind = "appeared" | "moved" | "disappeared";
+
+export interface ChangeEvent {
+  kind: ChangeKind;
+  object_name: string;
+  location: string | null;
+  previous_location: string | null;
+  confidence: number | null;
+  bounding_box: BoundingBox | null;
+}
+
+export interface TrackedObject {
+  name: string;
+  confidence: number;
+  location: string | null;
+  bounding_box: BoundingBox;
+}
+
+export interface WatchFrameResponse {
+  device_id: string;
+  phase: WatchPhase;
+  motion: number;
+  analyzed: boolean;
+  stored: boolean;
+  person_present: boolean;
+  changes: ChangeEvent[];
+  scene: TrackedObject[];
+  frame: Frame | null;
+  vision_mode: string;
+  vision_status: string;
+  enrichment: "queued" | "off";
+  message: string;
 }
 
 export interface CaptureInput {

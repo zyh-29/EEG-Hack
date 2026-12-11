@@ -94,7 +94,8 @@ class MockLLMService(LLMService):
         if interpretation.intent == "history" and len(history) > 1:
             sentence += f" It has been observed {len(history)} times in total."
         elif len(history) > 1:
-            sentence += f" There are {len(history) - 1} earlier sightings."
+            earlier = len(history) - 1
+            sentence += f" There {'is' if earlier == 1 else 'are'} {earlier} earlier sighting{'' if earlier == 1 else 's'}."
 
         if latest.source == "mock_demo":
             sentence += " Note: this is demo data from mock vision mode, not a real detection."
