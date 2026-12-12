@@ -4,6 +4,7 @@
 
 import { bayLetter, DOCKS, FLOOR_H, FLOOR_W, rackLabel, YARD_H, ZONES, type Camera } from "./catalog";
 import { rackRect, seenByCamera, stockStatus, type Pt, type SimState } from "./sim";
+import { darkQuery } from "@/lib/theme";
 
 export interface Palette {
   bg: string;
@@ -60,7 +61,7 @@ export function readPalette(el: Element): Palette {
     success: v("--success", "#1f7a35"),
     warning: v("--warning", "#a34a00"),
     danger: v("--danger", "#d70015"),
-    dark: typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: dark)").matches,
+    dark: typeof window !== "undefined" && darkQuery().matches,
   };
 }
 

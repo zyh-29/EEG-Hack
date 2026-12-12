@@ -26,6 +26,7 @@ import {
 } from "./models3d";
 import { readPalette, type Palette } from "./render";
 import { seenByCamera, stockStatus, type Agent, type Pt, type SimState } from "./sim";
+import { darkQuery, type DarkQuery } from "@/lib/theme";
 
 export type Preset = "overview" | "iso";
 
@@ -204,7 +205,7 @@ export class Warehouse3D {
   private time = 0;
   private down: { x: number; y: number; t: number } | null = null;
   private raycaster = new THREE.Raycaster();
-  private mq: MediaQueryList;
+  private mq: DarkQuery;
   private tmpM = new THREE.Matrix4();
   private tmpV = new THREE.Vector3();
   private tmpQ = new THREE.Quaternion();
@@ -263,7 +264,7 @@ export class Warehouse3D {
       });
       this.io.observe(host);
     }
-    this.mq = window.matchMedia("(prefers-color-scheme: dark)");
+    this.mq = darkQuery();
     this.mq.addEventListener("change", this.onScheme);
     this.resize();
   }

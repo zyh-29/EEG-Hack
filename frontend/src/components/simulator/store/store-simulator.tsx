@@ -72,6 +72,7 @@ import {
 import { StoreScene3D, type Preset } from "./render3d";
 import { searchProducts } from "./search";
 import { Siren } from "./siren";
+import { darkQuery } from "@/lib/theme";
 
 type Mode = "run" | "draw";
 type Tool = "select" | "shelf" | "camera";
@@ -342,7 +343,7 @@ export function StoreSimulator() {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     let theme: Theme = readTheme(wrap);
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const mq = darkQuery();
     const onScheme = () => (theme = readTheme(wrap));
     mq.addEventListener("change", onScheme);
     const heatCanvas = document.createElement("canvas");

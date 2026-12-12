@@ -7,6 +7,7 @@ import { useLocked, usePlan } from "@/hooks/use-plan";
 import { PageHeader } from "@/components/layout/page-header";
 import { navFor } from "@/components/layout/nav";
 import { ModeSwitcher } from "@/components/layout/mode-switcher";
+import { ThemeSwitch } from "@/components/layout/theme-switch";
 import { useAppMode } from "@/hooks/use-app-mode";
 import { ListGroup, ListRow } from "@/components/ui/list";
 import type { HealthResponse } from "@/types";
@@ -51,6 +52,11 @@ export default function MorePage() {
         </ListGroup>
 
         <ModeSwitcher />
+
+        <section>
+          <h2 className="mb-2 px-4 text-xs text-subtle">Appearance</h2>
+          <ThemeSwitch className="bg-surface shadow-card" />
+        </section>
 
         <ListGroup title="This device">
           <ListRow href="/station" icon={Smartphone} label="Use as a camera" />

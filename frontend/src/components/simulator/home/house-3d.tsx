@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { readPalette } from "./draw";
 import { HouseScene, type FloorView, type Preset } from "./scene3d";
+import { darkQuery } from "@/lib/theme";
 
 /**
  * Mounts the 3D dollhouse. The parent's animation loop drives it through
@@ -42,7 +43,7 @@ export function House3D({
     sceneRef.current = scene;
     // Dev only: lets screenshot scripts frame the camera.
     if (process.env.NODE_ENV !== "production") (window as unknown as { __house?: HouseScene }).__house = scene;
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const mq = darkQuery();
     const onTheme = () => scene.setTheme(readPalette(el));
     mq.addEventListener("change", onTheme);
     return () => {

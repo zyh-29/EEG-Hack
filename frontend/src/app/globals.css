@@ -1,12 +1,16 @@
 @import "tailwindcss";
 
+/* dark: utilities follow the app's own light/dark choice, not the system setting. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
 /*
- * Recall design system. Follows the device: light or dark.
+ * Recall design system. Light or dark, as picked in the sidebar (or More on phones);
+ * <html data-theme> carries the choice, set before paint by lib/theme.ts.
  * Surfaces sit on a grouped background, one blue accent marks what can be
  * tapped, and color otherwise only carries meaning (in stock, low, gone).
  */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 
   --bg: #f2f2f7;
   --surface: #ffffff;
@@ -26,25 +30,24 @@
   --shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 4px 16px rgb(0 0 0 / 0.04);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #000000;
-    --surface: #1c1c1e;
-    --elevated: #2c2c2e;
-    --fill: rgb(118 118 128 / 0.26);
-    --selected: #636366;
-    --border: rgb(84 84 88 / 0.5);
-    --border-strong: rgb(120 120 128 / 0.7);
-    --fg: #f5f5f7;
-    --muted: #c7c7cc;
-    --subtle: #98989f;
-    --accent: #2997ff;
-    --success: #30d158;
-    --warning: #ffb340;
-    --danger: #ff6961;
-    --bar: rgb(22 22 24 / 0.78);
-    --shadow: none;
-  }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #000000;
+  --surface: #1c1c1e;
+  --elevated: #2c2c2e;
+  --fill: rgb(118 118 128 / 0.26);
+  --selected: #636366;
+  --border: rgb(84 84 88 / 0.5);
+  --border-strong: rgb(120 120 128 / 0.7);
+  --fg: #f5f5f7;
+  --muted: #c7c7cc;
+  --subtle: #98989f;
+  --accent: #2997ff;
+  --success: #30d158;
+  --warning: #ffb340;
+  --danger: #ff6961;
+  --bar: rgb(22 22 24 / 0.78);
+  --shadow: none;
 }
 
 /* Camera pictures and the 3D room are always shown on black, whatever the device uses. */

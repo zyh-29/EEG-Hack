@@ -8,6 +8,7 @@ import { PlanGate } from "@/components/billing/plan-gate";
 import { ModeBanner } from "@/components/layout/mode-banner";
 import { Sidebar } from "@/components/layout/sidebar";
 import { TabBar } from "@/components/layout/tab-bar";
+import { THEME_SCRIPT } from "@/lib/theme";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -35,6 +36,8 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     // isn't a bug in the page. Only these two elements' own attributes are exempt.
     <html lang="en" className="h-full" suppressHydrationWarning>
       <body className="min-h-full" suppressHydrationWarning>
+        {/* Light or dark from the saved choice, before anything paints. */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
         <AuthProvider>
           <HealthProvider>
             <PlanProvider>
