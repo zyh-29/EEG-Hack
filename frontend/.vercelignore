@@ -1,0 +1,7 @@
+# Never upload local-only files to Vercel (the CLI ignores .gitignore).
+certificates/
+.env*
+!.env.local.example
+.next/
+node_modules/
+tsconfig.tsbuildinfo
