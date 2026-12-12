@@ -20,6 +20,7 @@ export function House3D({
   const box = useRef<HTMLDivElement>(null);
   const pick = useRef(onPick);
   const [cones, setCones] = useState(true);
+  const [roof, setRoof] = useState(false);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -56,6 +57,10 @@ export function House3D({
     sceneRef.current?.setCones(cones);
   }, [cones, sceneRef]);
 
+  useEffect(() => {
+    sceneRef.current?.setRoof(roof && view === "both");
+  }, [roof, view, sceneRef]);
+
   const preset = (p: Preset) => sceneRef.current?.preset(p);
 
   if (failed) {
@@ -82,10 +87,18 @@ export function House3D({
             </button>
           ))}
         </div>
-        <label className="pointer-events-auto flex min-h-8 items-center gap-2 rounded-full bg-surface/85 px-3 text-xs text-fg shadow-sm backdrop-blur">
-          <input type="checkbox" checked={cones} onChange={(e) => setCones(e.target.checked)} className="accent-[var(--accent)]" />
-          View cones
-        </label>
+        <div className="flex gap-1">
+          {view === "both" && (
+            <label className="pointer-events-auto flex min-h-8 items-center gap-2 rounded-full bg-surface/85 px-3 text-xs text-fg shadow-sm backdrop-blur">
+              <input type="checkbox" checked={roof} onChange={(e) => setRoof(e.target.checked)} className="accent-[var(--accent)]" />
+              Roof
+            </label>
+          )}
+          <label className="pointer-events-auto flex min-h-8 items-center gap-2 rounded-full bg-surface/85 px-3 text-xs text-fg shadow-sm backdrop-blur">
+            <input type="checkbox" checked={cones} onChange={(e) => setCones(e.target.checked)} className="accent-[var(--accent)]" />
+            View cones
+          </label>
+        </div>
       </div>
       <p className="pointer-events-none absolute bottom-3 left-3 rounded-full bg-surface/80 px-2 py-0.5 text-[11px] text-subtle">
         <span className="sm:hidden">Drag to turn · pinch to zoom · tap a thing</span>

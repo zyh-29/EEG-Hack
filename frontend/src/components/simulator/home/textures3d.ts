@@ -207,7 +207,7 @@ export function floorLabelTexture(name: string, sub: string | null): { tex: THRE
   const scale = 4;
   const font = `600 ${15 * scale}px system-ui, -apple-system, sans-serif`;
   const subFont = `500 ${11 * scale}px system-ui, -apple-system, sans-serif`;
-  const [m, mg] = canvas(8);
+  const [, mg] = canvas(8);
   mg.font = font;
   let w = mg.measureText(name).width;
   if (sub) {
