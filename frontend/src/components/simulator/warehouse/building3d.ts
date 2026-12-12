@@ -48,6 +48,25 @@ function uvBox(w: number, h: number, d: number, uvScale = 1): THREE.BoxGeometry 
   return g;
 }
 
+/** Walls and columns as boxes, for line-of-sight tests (three.js coords). */
+export function shellOccluders(): THREE.Box3[] {
+  const T = WALL_T;
+  const b = (x0: number, x1: number, y0: number, y1: number, h: number) =>
+    new THREE.Box3(new THREE.Vector3(wx(x0), 0, wz(y0)), new THREE.Vector3(wx(x1), h, wz(y1)));
+  const out = [b(-T, FLOOR_W + T, -T, 0, WALL_H), b(-T, FLOOR_W + T, FLOOR_H, FLOOR_H + T, WALL_H), b(-T, 0, 0, FLOOR_H, WALL_H), b(FLOOR_W, FLOOR_W + T, 0, FLOOR_H, WALL_H)];
+  const col = (x: number, y: number) => out.push(b(x - 0.16, x + 0.16, y - 0.16, y + 0.16, TRUSS_Y + 0.9));
+  for (const x of COLS_X) {
+    const cx = Math.min(FLOOR_W - 0.2, Math.max(0.2, x));
+    col(cx, 0.2);
+    col(cx, FLOOR_H - 0.2);
+  }
+  for (const y of COLS_Y) {
+    col(0.2, y);
+    col(FLOOR_W - 0.2, y);
+  }
+  return out;
+}
+
 export function buildShell(dark: boolean): { group: THREE.Group; roof: THREE.Group; docks: DockParts[] } {
   const group = new THREE.Group();
   const roof = new THREE.Group();

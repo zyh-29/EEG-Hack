@@ -10,7 +10,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { DOCKS, FLOOR_H, FLOOR_W, SKUS } from "./catalog";
-import { buildShell, buildStations, TRUSS_Y, WALL_T, DOOR_H, type DockParts } from "./building3d";
+import { buildShell, buildStations, shellOccluders, TRUSS_Y, WALL_T, DOOR_H, type DockParts } from "./building3d";
 import {
   buildCameraMount,
   buildForklift,
@@ -444,7 +444,7 @@ export class Warehouse3D {
     g.add(this.racks.group);
     g.add(buildStations(dark));
     this.buildCameras(s, g, pal);
-    this.occluders = s.layout.racks.map(rackBox);
+    this.occluders = [...s.layout.racks.map(rackBox), ...shellOccluders()];
   }
 
   private buildCameras(s: SimState, g: THREE.Group, pal: Palette) {
@@ -728,7 +728,9 @@ export class Warehouse3D {
           const pos = new THREE.Vector3(target.x + hx * Math.cos(el) * dist, target.y + Math.sin(el) * dist, target.z + hz * Math.cos(el) * dist);
           // Prefer square-on, about 40 degrees down, about 10 m away. Looking down
           // the aisle beats looking straight down onto the shelf.
-          const score = (Math.abs(azDeg) / 90) * 0.6 + (Math.abs(elDeg - 40) / 45) * 1.2 + (Math.abs(dist - 10) / 10) * 0.3;
+          // Standing outside the walls puts the wall in the foreground.
+          const outside = Math.abs(pos.x) > FLOOR_W / 2 - 0.5 || Math.abs(pos.z) > FLOOR_H / 2 - 0.5 ? 1.2 : 0;
+          const score = (Math.abs(azDeg) / 90) * 0.6 + (Math.abs(elDeg - 40) / 45) * 1.2 + (Math.abs(dist - 10) / 10) * 0.3 + outside;
           cands.push({ pos, score });
         }
       }
