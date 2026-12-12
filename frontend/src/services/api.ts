@@ -12,6 +12,7 @@ import type {
   ObjectHistory,
   ObjectList,
   SearchResponse,
+  SpaceState,
   Stats,
   WatchFrameResponse,
 } from "@/types";
@@ -142,7 +143,15 @@ export const api = {
   /** `version` busts the browser cache when the preview changes. */
   cameraPreviewUrl: (deviceId: string, version: string | number) =>
     `${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/preview?v=${encodeURIComponent(String(version))}`,
-  /** Newest frame for the live view (people blurred), or null if the camera hasn't sent one. */
+
+  // 3D space (polling the state keeps the model updating)
+  spaceState: () => request<SpaceState>("/api/space"),
+  spaceSurface: async (): Promise<{ version: number; data: ArrayBuffer }> => {
+    const res = await fetch(`${API_URL}/api/space/surface`, { cache: "no-store" });
+    if (!res.ok) throw new ApiError(UNREACHABLE, res.status);
+    return { version: Number(res.headers.get("X-Map-Version") ?? 0), data: await res.arrayBuffer() };
+  },
+  resetSpace: () => request<void>("/api/space", { method: "DELETE" }),
 
   resetWatch: (deviceId: string) =>
     request<void>(`/api/watch/state?device_id=${encodeURIComponent(deviceId)}`, { method: "DELETE" }),

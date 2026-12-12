@@ -104,6 +104,25 @@ cd backend && caffeinate -is .venv/bin/uvicorn app.main:app --host 127.0.0.1 --p
 
 Only changes are stored, so a quiet room uses almost no disk. Each camera is re-checked every 5 minutes (`WATCH_HEARTBEAT_SECONDS`). After a backend restart, each camera's first frame becomes its new baseline.
 
+## 3D space (a live model of your surroundings)
+
+Open **3D space** in the sidebar while at least one camera is watching. Recall turns the camera footage into one 3D model, in the style of a car's Autopilot display: scanned surfaces, clean models for furniture and items, and plain figures for people with their walking direction.
+
+- **One camera** is enough. Walk around with a phone and the model grows as it sees more.
+- **Several cameras** are matched into the same model when their views overlap; an object both see appears once. A camera that shares no view with the others is listed as **Not matched** instead of being placed at a guess.
+- **Viewpoints:** orbit freely, look from the top, or look through any placed camera. **Surfaces:** plain model, real colors, or objects only.
+- Click an object to see which cameras see it, its rough size, and its memories. Things no camera sees right now stay, faded, where they were last seen.
+
+```
+newest image per camera ──▶ YOLO-World (items + furniture + people)
+          └──▶ Depth Anything 3: depth + camera poses ──▶ align to the map ──▶ verify the match
+                                                  ──▶ place objects in 3D ──▶ merge across cameras ──▶ track
+```
+
+The first visit downloads the geometry model (Depth Anything 3 Small, Apache 2.0, 137 MB, checksum-verified). It all runs on your machine, only while the page is open, and nothing is stored. People are cut out of the scanned surfaces. Turn the feature off with `SPACE_3D=false`.
+
+**How accurate is it?** Measured against ground truth on two TUM RGB-D office sequences with one walking camera: camera position typically 5-10 cm off (median) over 2-5 m, sizes and distances within about 20%, 91-99% of images placed. Unrelated rooms were never matched in 147 tries. It is weaker when a phone walks far from a fixed camera: on a fast out-and-back walk only 62% of its images were placed, and the rest of the time it shows as Not matched. Sizes come from recognized things of known size (laptops, mugs, keyboards), so with none in view the scale is only a guess, and the page says so. Keep views overlapping, well lit and steady.
+
 ## Teaching Recall your own items (My items)
 
 The detector knows generic classes ("phone", "computer mouse") and often guesses wrong on small or similar-looking things: an AirPods case gets called a mouse, a white phone a book. **My items** fixes that for the things you actually lose:

@@ -1,0 +1,321 @@
+"""Geometry for the 3D space view. Plain numpy (OpenCV only for feature matching).
+
+Conventions
+* Camera axes: x right, y down, z forward. `c2w` is a 4x4 camera-to-world matrix.
+* "Map" frame: whatever frame/scale the first network pass produced.
+* "Space" frame (what the UI shows): y up, meters, the floor (or lowest
+  surface) at y = 0. A `Similarity` converts map -> space.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+# A pair of views counts as matched only with real evidence that both see the
+# same place. The network always returns *some* pose, even for unrelated rooms.
+# Calibrated on TUM RGB-D (90 same-room pairs, 40 unrelated pairs): no unrelated
+# pair passes; unrelated pairs reached at most 2 matches / 0.08 two-way overlap.
+MATCH_MIN_FEATURES = 5
+MATCH_MIN_FEATURE_RATIO = 0.06
+MATCH_MIN_OVERLAP = 0.20
+MATCH_MIN_SIMILARITY = 0.07
+
+
+@dataclass(frozen=True)
+class Similarity:
+    """x -> scale * rotation @ x + translation"""
+
+    scale: float
+    rotation: np.ndarray
+    translation: np.ndarray
+
+    @staticmethod
+    def identity() -> Similarity:
+        return Similarity(1.0, np.eye(3), np.zeros(3))
+
+    def points(self, p: np.ndarray) -> np.ndarray:
+        return self.scale * (p @ self.rotation.T) + self.translation
+
+    def pose(self, c2w: np.ndarray) -> np.ndarray:
+        """Move a camera pose (the rotation stays orthonormal)."""
+        out = np.eye(4)
+        out[:3, :3] = self.rotation @ c2w[:3, :3]
+        out[:3, 3] = self.points(c2w[:3, 3])
+        return out
+
+    def inverse(self) -> Similarity:
+        r = self.rotation.T
+        return Similarity(1 / self.scale, r, -(r @ self.translation) / self.scale)
+
+    def then(self, other: Similarity) -> Similarity:
+        """Apply self first, then `other`."""
+        return Similarity(
+            self.scale * other.scale, other.rotation @ self.rotation, other.points(self.translation)
+        )
+
+
+# --- projection ---------------------------------------------------------------
+def unproject(depth: np.ndarray, k: np.ndarray, c2w: np.ndarray) -> np.ndarray:
+    """Depth map -> (H, W, 3) world points."""
+    h, w = depth.shape
+    v, u = np.mgrid[0:h, 0:w] + 0.5
+    cam = np.stack([(u - k[0, 2]) / k[0, 0] * depth, (v - k[1, 2]) / k[1, 1] * depth, depth], -1)
+    return cam @ c2w[:3, :3].T + c2w[:3, 3]
+
+
+def project(points: np.ndarray, k: np.ndarray, c2w: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """World points -> pixel u, v and depth z (z <= 0 means behind the camera)."""
+    cam = (points - c2w[:3, 3]) @ c2w[:3, :3]
+    z = cam[..., 2]
+    safe = np.where(np.abs(z) < 1e-9, 1e-9, z)
+    return cam[..., 0] / safe * k[0, 0] + k[0, 2], cam[..., 1] / safe * k[1, 1] + k[1, 2], z
+
+
+def sample(image: np.ndarray, u: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """Nearest-pixel lookup, clamped to the image."""
+    col = np.clip(np.nan_to_num(u, posinf=0, neginf=0), 0, image.shape[1] - 1).astype(int)
+    row = np.clip(np.nan_to_num(v, posinf=0, neginf=0), 0, image.shape[0] - 1).astype(int)
+    return image[row, col]
+
+
+def in_frame(u: np.ndarray, v: np.ndarray, z: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:
+    return (z > 0) & (u >= 0) & (u < shape[1]) & (v >= 0) & (v < shape[0])
+
+
+def depth_edges(depth: np.ndarray, relative: float = 0.04) -> np.ndarray:
+    """True next to depth jumps, where pixels mix foreground and background."""
+    d = np.pad(depth, 1, mode="edge")
+    near = np.minimum.reduce([d[1:-1, :-2], d[1:-1, 2:], d[:-2, 1:-1], d[2:, 1:-1]])
+    far = np.maximum.reduce([d[1:-1, :-2], d[1:-1, 2:], d[:-2, 1:-1], d[2:, 1:-1]])
+    return (far - near) > relative * depth
+
+
+# --- alignment ------------------------------------------------------------------
+def fit_similarity(src: np.ndarray, dst: np.ndarray) -> Similarity:
+    """Least-squares similarity mapping src -> dst (Umeyama)."""
+    ms, md = src.mean(0), dst.mean(0)
+    a, b = src - ms, dst - md
+    u, d, vt = np.linalg.svd(b.T @ a / len(a))
+    sign = np.ones(3)
+    if np.linalg.det(u @ vt) < 0:
+        sign[2] = -1
+    r = u @ np.diag(sign) @ vt
+    s = float((d * sign).sum() / max((a**2).sum(1).mean(), 1e-12))
+    return Similarity(s, r, md - s * (r @ ms))
+
+
+def fit_similarity_robust(
+    src: np.ndarray, dst: np.ndarray, spread: np.ndarray, rounds: int = 5
+) -> tuple[Similarity, float]:
+    """Trimmed fit. `spread` is each point's distance from its camera, so errors
+    are judged relative to range. Returns the fit and its median relative error."""
+    keep = np.ones(len(src), bool)
+    fit, err = Similarity.identity(), np.inf
+    for _ in range(rounds):
+        fit = fit_similarity(src[keep], dst[keep])
+        residual = np.linalg.norm(fit.points(src) - dst, axis=1) / np.maximum(spread, 1e-9)
+        err = float(np.median(residual))
+        keep = residual <= max(2.0 * err, 1e-4)
+        if keep.sum() < 20:
+            break
+    return fit, err
+
+
+def rotation_angle(r: np.ndarray) -> float:
+    """Degrees."""
+    return float(np.degrees(np.arccos(np.clip((np.trace(r) - 1) / 2, -1, 1))))
+
+
+# --- do two views really see the same place? --------------------------------------
+@dataclass(frozen=True)
+class MatchEvidence:
+    features: int  # feature matches that agree with the estimated geometry
+    candidates: int  # all feature matches tried
+    overlap: float  # share of surfaces both views agree on (the smaller direction)
+    similarity: float  # how alike those surfaces look (-1..1)
+
+    @property
+    def matched(self) -> bool:
+        by_features = (
+            self.features >= MATCH_MIN_FEATURES
+            and self.features >= MATCH_MIN_FEATURE_RATIO * self.candidates
+        )
+        by_surface = self.overlap >= MATCH_MIN_OVERLAP and self.similarity >= MATCH_MIN_SIMILARITY
+        return by_features or by_surface
+
+
+def overlap_mask(points: np.ndarray, view, tolerance: float = 0.08) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Which points `view` also sees, at the depth it measured. Returns mask, u, v."""
+    u, v, z = project(points, view.k, view.c2w)
+    ok = in_frame(u, v, z, view.depth.shape)
+    seen = sample(view.depth, u, v)
+    return ok & (np.abs(seen / np.maximum(z, 1e-9) - 1) < tolerance), u, v
+
+
+def match_evidence(a, b) -> MatchEvidence:
+    """Check an estimated relative pose against the actual pixels. `a` and `b`
+    are Views (image, depth, k, c2w) already in the same frame."""
+    import cv2
+
+    pa, pb = a.points(), b.points()
+    overlaps, likeness = [], []
+    for pts, src, dst in ((pa, a, b), (pb, b, a)):
+        ok, u, v = overlap_mask(pts, dst)
+        overlaps.append(float(ok.mean()))
+        g = src.gray().astype(np.float32)
+        warped = cv2.remap(dst.gray(), u.astype(np.float32), v.astype(np.float32), cv2.INTER_LINEAR)
+        likeness.append(_local_correlation(g, warped.astype(np.float32), ok))
+
+    xa, xb = feature_matches(a, b)
+    features = 0
+    if len(xa):
+        u, v, z = project(sample(pa, xa[:, 0], xa[:, 1]), b.k, b.c2w)
+        miss = np.hypot(u - xb[:, 0], v - xb[:, 1])
+        features = int(((z > 0) & (miss < 0.03 * max(b.depth.shape))).sum())
+    return MatchEvidence(features, len(xa), min(overlaps), min(likeness))
+
+
+def feature_matches(a, b) -> tuple[np.ndarray, np.ndarray]:
+    """Pixels of distinctive features found in both images (n x 2 each)."""
+    import cv2
+
+    (ka, da), (kb, db) = a.keypoints(), b.keypoints()
+    none = np.zeros((0, 2))
+    if da is None or db is None or len(da) < 2 or len(db) < 2:
+        return none, none
+    pairs = [m[0] for m in cv2.BFMatcher().knnMatch(da, db, k=2) if len(m) == 2 and m[0].distance < 0.8 * m[1].distance]
+    if not pairs:
+        return none, none
+    return ka[[m.queryIdx for m in pairs]], kb[[m.trainIdx for m in pairs]]
+
+
+def _local_correlation(a: np.ndarray, b: np.ndarray, mask: np.ndarray, window: int = 15) -> float:
+    """Median windowed correlation of two images over textured, masked areas."""
+    import cv2
+
+    m = mask.astype(np.float32)
+
+    def blur(x: np.ndarray) -> np.ndarray:
+        return cv2.boxFilter(x, -1, (window, window))
+
+    n = blur(m) + 1e-6
+    ma, mb = blur(a * m) / n, blur(b * m) / n
+    va, vb = blur(a * a * m) / n - ma**2, blur(b * b * m) / n - mb**2
+    corr = (blur(a * b * m) / n - ma * mb) / np.sqrt(np.maximum(va * vb, 1e-6))
+    use = (n > 0.8) & mask & (va > 60)
+    return float(np.median(corr[use])) if use.sum() > 300 else 0.0
+
+
+# --- gravity ------------------------------------------------------------------------
+def estimate_up(points: np.ndarray, cameras: list[np.ndarray], seed: int = 0) -> tuple[np.ndarray, float]:
+    """Which way is up, from the biggest horizontal surface (floor, table).
+
+    Cameras are assumed to be held roughly level (little roll), not level in
+    pitch: phones are usually propped looking down. So "up" must be nearly
+    perpendicular to every camera's x axis and lie on its upper side.
+    Returns (unit up vector, share of points on that surface); without a clear
+    surface, falls back to the cameras' average up axis with share 0.
+    """
+    fallback = -np.mean([c[:3, 1] for c in cameras], axis=0)
+    fallback /= np.linalg.norm(fallback) + 1e-12
+    if len(points) < 200:
+        return fallback, 0.0
+    rng = np.random.default_rng(seed)
+    pts = points[rng.choice(len(points), min(6000, len(points)), replace=False)]
+    center = np.median(pts, axis=0)
+    size = float(np.median(np.linalg.norm(pts - center, axis=1)))
+    tri = pts[rng.integers(0, len(pts), (3000, 3))]
+    n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    length = np.linalg.norm(n, axis=1)
+    ok = length > 1e-4 * size**2
+    n, origin = n[ok] / length[ok, None], tri[ok, 0]
+    n[(n @ fallback) < 0] *= -1
+
+    right = np.array([c[:3, 0] for c in cameras])
+    upper = np.array([-c[:3, 1] for c in cameras])
+    level = np.median(np.abs(n @ right.T), axis=1) < np.sin(np.radians(18))
+    plausible = level & (np.median(n @ upper.T, axis=1) > np.cos(np.radians(72)))
+    # The surface must be below the cameras that look at it.
+    centers = np.array([c[:3, 3] for c in cameras])
+    plausible &= np.median(np.einsum("ij,ikj->ik", n, centers[None] - origin[:, None]), axis=1) > 0
+    n, origin = n[plausible], origin[plausible]
+    if len(n) == 0:
+        return fallback, 0.0
+    dist = np.abs(pts @ n.T - np.einsum("ij,ij->i", n, origin))
+    tol = 0.02 * size
+    votes = (dist < tol).sum(0)
+    best = int(np.argmax(votes))
+    share = float(votes[best] / len(pts))
+    if share < 0.06:
+        return fallback, 0.0
+    on = pts[dist[:, best] < tol]
+    _, _, vt = np.linalg.svd(on - on.mean(0), full_matrices=False)
+    up = vt[2] if vt[2] @ n[best] > 0 else -vt[2]
+    return up / np.linalg.norm(up), share
+
+
+def upright_rotation(up: np.ndarray, forward: np.ndarray) -> np.ndarray:
+    """Rotation into a y-up frame in which `forward` points along -z."""
+    y = up / np.linalg.norm(up)
+    f = forward - (forward @ y) * y
+    if np.linalg.norm(f) < 1e-3:
+        f = np.cross(y, [1.0, 0, 0]) if abs(y[0]) < 0.9 else np.cross(y, [0, 1.0, 0])
+    z = -f / np.linalg.norm(f)
+    return np.stack([np.cross(y, z), y, z])
+
+
+# --- scale -----------------------------------------------------------------------------
+# Longest side in meters of everyday things whose size barely varies. The network's
+# geometry has no units; these recognized objects supply them.
+KNOWN_SIZES = {
+    "laptop": 0.33,
+    "keyboard": 0.40,
+    "computer mouse": 0.115,
+    "phone": 0.15,
+    "water bottle": 0.23,
+    "mug": 0.12,
+    "soda can": 0.122,
+    "backpack": 0.46,
+    "monitor": 0.58,
+}
+# Detector boxes run slightly larger than the object. Set so the estimate is
+# unbiased on TUM RGB-D desk scenes, where single estimates land within ~25%.
+BOX_SLACK = 1.07
+
+
+def scale_from_sizes(measured: list[tuple[str, float, float]]) -> tuple[float | None, int]:
+    """(name, measured longest side in map units, confidence) -> meters per unit.
+
+    Weighted median of every object's vote, so one wrong label can't decide it
+    when there are several. Returns (scale or None, number of votes)."""
+    votes = [
+        (KNOWN_SIZES[name] * BOX_SLACK / size, conf)
+        for name, size, conf in measured
+        if name in KNOWN_SIZES and size > 1e-6
+    ]
+    if not votes:
+        return None, 0
+    votes.sort()
+    weights = np.cumsum([c for _, c in votes])
+    return float(votes[int(np.searchsorted(weights, weights[-1] / 2))][0]), len(votes)
+
+
+# --- floor ----------------------------------------------------------------------------
+def floor_level(heights: np.ndarray, bins: int = 120) -> float:
+    """Height of the lowest substantial horizontal layer (the floor if a camera
+    sees it, otherwise the lowest table or shelf)."""
+    if len(heights) < 50:
+        return float(heights.min()) if len(heights) else 0.0
+    lo, hi = np.percentile(heights, [0.5, 99.5])
+    if hi - lo < 1e-6:
+        return float(lo)
+    hist, edges = np.histogram(heights, bins=bins, range=(lo, hi))
+    smooth = np.convolve(hist, [1, 1, 1], mode="same")
+    strong = np.flatnonzero(smooth >= 0.35 * smooth.max())
+    first = int(strong[0])
+    # climb to the local peak of that layer
+    while first + 1 < bins and smooth[first + 1] > smooth[first]:
+        first += 1
+    return float((edges[first] + edges[first + 1]) / 2)

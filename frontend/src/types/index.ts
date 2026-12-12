@@ -238,3 +238,51 @@ export interface CameraList {
   cameras: CameraInfo[];
   online_seconds: number;
 }
+
+/** Live 3D model. Meters, y up, floor (or lowest surface) at y = 0. */
+export type Vec3 = [number, number, number];
+
+export interface SpaceCamera {
+  device_id: string;
+  name: string | null;
+  location_name: string | null;
+  /** Its position in the model is known and verified. */
+  placed: boolean;
+  matched_with: string[];
+  position: Vec3 | null;
+  right: Vec3 | null;
+  up: Vec3 | null;
+  forward: Vec3 | null;
+  fov_y: number | null;
+  aspect: number | null;
+  moving: boolean;
+}
+
+export interface SpaceObject {
+  id: number;
+  name: string;
+  kind: "person" | "furniture" | "item";
+  /** Center of its base. */
+  position: Vec3;
+  /** Width, height, depth. */
+  size: Vec3;
+  /** Radians around y; the front faces +z at 0. */
+  yaw: number;
+  velocity: Vec3;
+  confidence: number;
+  /** False: in no camera's view now; shown where it was last seen. */
+  visible: boolean;
+  cameras: string[];
+  seconds_since_seen: number;
+}
+
+export interface SpaceState {
+  status: "off" | "loading" | "no_cameras" | "searching" | "live" | "error";
+  message: string;
+  map_version: number;
+  scale_source: "objects" | "assumed";
+  scale_references: number;
+  update_ms: number | null;
+  cameras: SpaceCamera[];
+  objects: SpaceObject[];
+}

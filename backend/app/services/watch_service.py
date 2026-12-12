@@ -105,6 +105,17 @@ class DeviceState:
     retry_after: float = 0.0  # monotonic time; set after a detector failure
 
 
+@dataclass(frozen=True)
+class LiveImage:
+    """Newest image of one online camera (for the 3D space)."""
+
+    device_id: str
+    name: str | None
+    location_name: str | None
+    seq: int
+    image: ValidatedImage
+
+
 @dataclass
 class SceneDiff:
     scene: list[Tracked]
@@ -330,6 +341,20 @@ class WatchService:
         state.last_seen = datetime.now(UTC)
         self._publish(state, image)
         return time.monotonic() < state.viewer_until
+
+    def live_images(self, user_id: str) -> list[LiveImage]:
+        """Newest image of every online camera. Counts as watching live, so the
+        cameras send frames faster (and show "Viewed live") while this is called."""
+        now = datetime.now(UTC)
+        out = []
+        for (uid, device_id), st in self._devices.items():
+            if uid != user_id or st.latest is None or st.last_seen is None:
+                continue
+            if (now - st.last_seen).total_seconds() > LIVE_VIEWER_SECONDS:
+                continue
+            st.viewer_until = time.monotonic() + LIVE_VIEWER_SECONDS
+            out.append(LiveImage(device_id, st.name, st.location_name, st.latest_seq, st.latest))
+        return out
 
     async def stream(self, user_id: str, device_id: str):
         """Yield each new live-view JPEG as it arrives (for an MJPEG stream).

@@ -72,6 +72,9 @@ class Settings(BaseSettings):
     item_recognition: bool = True
     # Meaning-based search fallback with the local CLIP text model (yolo_world only).
     semantic_search: bool = True
+    # Live 3D model of the surroundings (Space page). Loads its models on first
+    # use and runs only while the page is open.
+    space_3d: bool = True
     # Per-item overrides for small/hard objects: "airpods=0.15,keys=0.15"
     vision_class_thresholds: str = "airpods=0.2,keys=0.18,pen=0.18,id card=0.18,charging cable=0.18"
     vision_device: str = "auto"  # auto | mps | cpu | cuda

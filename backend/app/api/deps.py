@@ -11,6 +11,7 @@ from app.core.auth import get_current_user_id
 from app.core.container import Container
 from app.services.memory_service import MemoryService
 from app.services.search_service import SearchService
+from app.services.space.space_service import SpaceService
 from app.services.vision_service import VisionService
 from app.services.watch_service import WatchService
 
@@ -31,6 +32,10 @@ def get_watch_service(request: Request) -> WatchService:
     return get_container(request).require_watch()
 
 
+def get_space_service(request: Request) -> SpaceService:
+    return get_container(request).require_space()
+
+
 def get_vision_service(request: Request) -> VisionService:
     return get_container(request).vision
 
@@ -43,5 +48,6 @@ UserId = Annotated[str, Depends(get_user_id)]
 Memory = Annotated[MemoryService, Depends(get_memory_service)]
 Search = Annotated[SearchService, Depends(get_search_service)]
 Vision = Annotated[VisionService, Depends(get_vision_service)]
+Space = Annotated[SpaceService, Depends(get_space_service)]
 Watch = Annotated[WatchService, Depends(get_watch_service)]
 AppContainer = Annotated[Container, Depends(get_container)]

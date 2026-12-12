@@ -1,0 +1,313 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { Box, Eye, Link2, RotateCcw, Search, Smartphone, Unlink, X } from "lucide-react";
+import { useSpace } from "@/hooks/use-space";
+import { cn } from "@/lib/cn";
+import { CAMERA_COLORS, SpaceScene, type SurfaceStyle, type Viewpoint } from "@/lib/space/scene";
+import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
+import { EmptyState, ErrorState } from "@/components/ui/state";
+import { StatusDot } from "@/components/ui/status-dot";
+import type { SpaceCamera, SpaceObject, SpaceState } from "@/types";
+
+const STYLES: { value: SurfaceStyle; label: string }[] = [
+  { value: "model", label: "Model" },
+  { value: "color", label: "Real colors" },
+  { value: "off", label: "Objects only" },
+];
+
+const cameraName = (c: SpaceCamera) => c.name ?? c.location_name ?? c.device_id;
+
+export function SpaceView() {
+  const host = useRef<HTMLDivElement>(null);
+  const scene = useRef<SpaceScene | null>(null);
+  const [unsupported, setUnsupported] = useState(false);
+  const [style, setStyle] = useState<SurfaceStyle>("model");
+  const [viewpoint, setViewpoint] = useState<Viewpoint>("orbit");
+  const [selected, setSelected] = useState<number | null>(null);
+
+  const onSurface = useCallback((data: ArrayBuffer) => scene.current?.setSurface(data), []);
+  const { state, error, reset } = useSpace(onSurface);
+  const names = useMemo(() => new Map((state?.cameras ?? []).map((c) => [c.device_id, cameraName(c)])), [state?.cameras]);
+
+  useEffect(() => {
+    if (!host.current) return;
+    try {
+      scene.current = new SpaceScene(host.current);
+    } catch {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- only known after trying WebGL
+      setUnsupported(true);
+      return;
+    }
+    scene.current.onSelect = setSelected;
+    return () => {
+      scene.current?.dispose();
+      scene.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (state) scene.current?.update(state, names);
+  }, [state, names]);
+  useEffect(() => scene.current?.setStyle(style), [style]);
+  useEffect(() => scene.current?.setSelected(selected), [selected]);
+
+  const placed = state?.cameras.filter((c) => c.placed) ?? [];
+  // Looking through a camera that went away: fall back to the free view.
+  const activeView = viewpoint === "orbit" || viewpoint === "top" || names.has(viewpoint) ? viewpoint : "orbit";
+  useEffect(() => scene.current?.setViewpoint(activeView), [activeView]);
+
+  const picked = state?.objects.find((o) => o.id === selected) ?? null;
+  const empty = !state?.objects.length && !placed.length;
+
+  return (
+    <div className="relative h-[calc(100dvh-7rem)] min-h-96 overflow-hidden bg-bg md:fixed md:inset-y-0 md:right-0 md:left-60 md:h-auto">
+      <div ref={host} className="absolute inset-0" role="img" aria-label="3D model of the surroundings seen by your cameras" />
+
+      <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-wrap items-start justify-between gap-3 bg-linear-to-b from-bg/90 to-transparent p-4 pb-8">
+        <div>
+          <h1 className="text-lg font-semibold tracking-tight">3D space</h1>
+          <StatusLine state={state} />
+        </div>
+        <div className="pointer-events-auto flex flex-wrap items-center gap-2">
+          <Segmented label="Surfaces" options={STYLES} value={style} onChange={setStyle} />
+          <Segmented
+            label="Viewpoint"
+            options={[
+              { value: "orbit", label: "Orbit" },
+              { value: "top", label: "Top" },
+              ...placed.map((c) => ({ value: c.device_id, label: cameraName(c), icon: <Eye className="size-3" /> })),
+            ]}
+            value={activeView}
+            onChange={setViewpoint}
+          />
+          <Button
+            size="sm"
+            icon={<RotateCcw className="size-3.5" />}
+            title="Throw this model away and rebuild it from what the cameras see now"
+            onClick={() => void reset().catch(() => undefined)}
+          >
+            Rebuild
+          </Button>
+        </div>
+      </div>
+
+      {(error || state?.status === "error" || unsupported) && (
+        <ErrorState
+          className="absolute inset-x-4 top-28 mx-auto max-w-lg bg-surface"
+          message={unsupported ? "This browser can't show 3D graphics (WebGL is off)." : (error ?? state?.message ?? "Something went wrong")}
+        />
+      )}
+
+      {!error && !unsupported && empty && <Waiting state={state} />}
+
+      {state && state.cameras.length > 0 && (
+        <aside className="absolute bottom-4 left-4 w-60 space-y-3 rounded-lg border border-border bg-surface/85 p-3 backdrop-blur max-sm:hidden">
+          <CameraList cameras={state.cameras} names={names} />
+          <ObjectList objects={state.objects} selected={selected} onSelect={setSelected} />
+        </aside>
+      )}
+
+      {picked && <Details object={picked} names={names} onClose={() => setSelected(null)} />}
+    </div>
+  );
+}
+
+function StatusLine({ state }: { state: SpaceState | null }) {
+  if (!state) return <p className="mt-1 text-xs text-subtle">Connecting…</p>;
+  const live = state.status === "live";
+  const busy = state.status === "loading" || state.status === "searching";
+  return (
+    <p className="mt-1 flex items-center gap-2 text-xs text-muted">
+      {busy ? <Spinner className="size-3" /> : <StatusDot tone={live ? "success" : "neutral"} pulse={live} />}
+      {live ? "Live" : state.message}
+      {live && (
+        <span
+          className="text-subtle"
+          title={
+            state.scale_source === "objects"
+              ? `Sizes are estimated from ${state.scale_references} sightings of things with a known size, like laptops and mugs.`
+              : "Nothing with a known size is in view yet, so distances are a guess."
+          }
+        >
+          {state.scale_source === "objects" ? "Estimated scale" : "Scale unknown"} · 1 square = 0.5 m
+        </span>
+      )}
+    </p>
+  );
+}
+
+function Waiting({ state }: { state: SpaceState | null }) {
+  if (state?.status === "no_cameras") {
+    return (
+      <EmptyState
+        className="absolute inset-0"
+        icon={<Box className="size-5" />}
+        title="No camera is online"
+        description="Start one camera to build a 3D model of what it sees. Add a second one whose view overlaps and both are matched into the same model."
+        action={
+          <Link href="/cameras">
+            <Button variant="primary" size="sm" icon={<Smartphone className="size-3.5" />}>
+              Set up cameras
+            </Button>
+          </Link>
+        }
+      />
+    );
+  }
+  if (state?.status === "off") {
+    return <EmptyState className="absolute inset-0" icon={<Box className="size-5" />} title="3D space is off" description={state.message} />;
+  }
+  return null;
+}
+
+function Segmented<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  options: { value: T; label: string; icon?: React.ReactNode }[];
+  value: T;
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div role="group" aria-label={label} className="flex rounded-lg border border-border bg-surface/85 p-0.5 backdrop-blur">
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          aria-pressed={o.value === value}
+          onClick={() => onChange(o.value)}
+          className={cn(
+            "flex max-w-32 items-center gap-1 rounded-md px-2.5 py-1 text-xs transition-colors",
+            o.value === value ? "bg-white/10 text-fg" : "text-muted hover:text-fg",
+          )}
+        >
+          {o.icon}
+          <span className="truncate">{o.label}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function CameraList({ cameras, names }: { cameras: SpaceCamera[]; names: Map<string, string> }) {
+  return (
+    <section>
+      <h2 className="mb-1.5 text-[11px] text-subtle">Cameras</h2>
+      <ul className="space-y-1.5">
+        {cameras.map((c, i) => {
+          const partners = c.matched_with.map((id) => names.get(id) ?? id).join(", ");
+          return (
+            <li key={c.device_id} className="text-xs">
+              <p className="flex items-center gap-2">
+                <span
+                  className="size-2 shrink-0 rounded-full"
+                  style={{ background: c.placed ? CAMERA_COLORS[i % CAMERA_COLORS.length] : "var(--color-subtle)" }}
+                />
+                <span className="truncate">{cameraName(c)}</span>
+              </p>
+              <p className="mt-0.5 flex items-start gap-1 pl-4 text-[11px] leading-snug text-subtle">
+                {!c.placed ? (
+                  <>
+                    <Unlink className="mt-0.5 size-3 shrink-0" /> Not matched.{" "}
+                    {cameras.length > 1 ? "Point it at something the others see." : "Point it back at the mapped area."}
+                  </>
+                ) : partners ? (
+                  <>
+                    <Link2 className="mt-0.5 size-3 shrink-0" /> Matched with {partners}
+                  </>
+                ) : c.moving ? (
+                  "Moving, extending the map"
+                ) : (
+                  "In the model"
+                )}
+              </p>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function ObjectList({
+  objects,
+  selected,
+  onSelect,
+}: {
+  objects: SpaceObject[];
+  selected: number | null;
+  onSelect: (id: number | null) => void;
+}) {
+  if (!objects.length) return null;
+  const order = { person: 0, item: 1, furniture: 2 };
+  const sorted = [...objects].sort((a, b) => order[a.kind] - order[b.kind] || a.name.localeCompare(b.name) || a.id - b.id);
+  return (
+    <section>
+      <h2 className="mb-1 text-[11px] text-subtle">In the model ({objects.length})</h2>
+      <ul className="-mx-1 max-h-[34dvh] overflow-y-auto">
+        {sorted.map((o) => (
+          <li key={o.id}>
+            <button
+              type="button"
+              onClick={() => onSelect(o.id === selected ? null : o.id)}
+              aria-pressed={o.id === selected}
+              className={cn(
+                "flex w-full items-center justify-between gap-2 rounded px-1.5 py-1 text-left text-xs",
+                o.id === selected ? "bg-accent/20" : "hover:bg-white/5",
+                !o.visible && "text-subtle",
+              )}
+            >
+              <span className="truncate">{o.name}</span>
+              <span className="shrink-0 text-[11px] text-subtle">
+                {!o.visible ? "last seen here" : o.cameras.length > 1 ? `${o.cameras.length} cameras` : ""}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function Details({ object: o, names, onClose }: { object: SpaceObject; names: Map<string, string>; onClose: () => void }) {
+  const cm = (m: number) => Math.round(m * 100);
+  return (
+    <div className="animate-fade-in absolute right-4 bottom-4 w-64 rounded-lg border border-border bg-surface/90 p-4 text-xs backdrop-blur">
+      <div className="flex items-start justify-between gap-2">
+        <p className="text-sm font-medium">{o.name}</p>
+        <button type="button" onClick={onClose} aria-label="Close details" className="rounded p-1 text-muted hover:bg-white/10 hover:text-fg">
+          <X className="size-3.5" />
+        </button>
+      </div>
+      <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-muted">
+        <dt className="text-subtle">Seen by</dt>
+        <dd>
+          {o.visible
+            ? o.cameras.map((c) => names.get(c) ?? c).join(", ")
+            : `No camera now (${Math.round(o.seconds_since_seen)} s ago)`}
+        </dd>
+        <dt className="text-subtle">Size</dt>
+        <dd>about {o.kind === "person" ? `${cm(o.size[1])} cm tall` : `${o.size.map(cm).join(" × ")} cm`}</dd>
+        {o.kind === "item" && (
+          <>
+            <dt className="text-subtle">Height</dt>
+            <dd>about {cm(o.position[1])} cm above the floor</dd>
+          </>
+        )}
+      </dl>
+      {o.kind === "item" && (
+        <Link href={`/search?q=${encodeURIComponent(o.name)}`} className="mt-3 block">
+          <Button size="sm" className="w-full" icon={<Search className="size-3.5" />}>
+            Find in memories
+          </Button>
+        </Link>
+      )}
+    </div>
+  );
+}

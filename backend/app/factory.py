@@ -11,7 +11,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api import alerts, camera, health, items, memories, objects, search, stats, watch
+from app.api import alerts, camera, health, items, memories, objects, search, space, stats, watch
 from app.core.config import Settings, get_settings
 from app.core.container import build_container
 from app.core.errors import RecallError
@@ -51,6 +51,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         yield
         warmup.cancel()
+        if container.space:
+            await container.space.close()
         if retention:
             retention.cancel()
 
@@ -71,6 +73,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_credentials=True,
         allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["*"],
+        expose_headers=["X-Map-Version"],
     )
 
     @app.exception_handler(RecallError)
@@ -88,7 +91,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status_code=500, content={"error": "internal_error", "detail": "Internal server error."}
         )
 
-    for module in (health, stats, camera, watch, objects, memories, search, items, alerts):
+    for module in (health, stats, camera, watch, objects, memories, search, items, alerts, space):
         app.include_router(module.router, prefix="/api")
 
     @app.get("/", include_in_schema=False)
