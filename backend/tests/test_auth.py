@@ -45,7 +45,7 @@ def bearer(t: str) -> dict[str, str]:
 def test_valid_token_is_the_user(prod: TestClient) -> None:
     alice, bob = str(uuid.uuid4()), str(uuid.uuid4())
     files = {"image": ("a.jpg", image_bytes(), "image/jpeg")}
-    r = prod.post("/api/camera/capture", files=files, data={"manual_labels": "wallet"}, headers=bearer(token(alice)))
+    r = prod.post("/api/camera/capture", files=files, data={"object_label": "wallet"}, headers=bearer(token(alice)))
     assert r.status_code in (200, 201), r.text
     frame_id = r.json()["frame"]["id"]
 
