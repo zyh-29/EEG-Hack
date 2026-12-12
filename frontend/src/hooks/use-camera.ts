@@ -1,0 +1,86 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+
+export type CameraStatus = "idle" | "starting" | "active" | "error";
+
+function describeError(err: unknown): string {
+  if (err instanceof DOMException) {
+    switch (err.name) {
+      case "NotAllowedError":
+        return "Camera access was denied. Allow camera access for this site in your browser settings, then try again.";
+      case "NotFoundError":
+        return "No camera was found on this device.";
+      case "NotReadableError":
+        return "The camera is in use by another application.";
+      case "OverconstrainedError":
+        return "The camera does not support the requested settings.";
+    }
+  }
+  return "Could not start the camera.";
+}
+
+/**
+ * Webcam lifecycle. The camera only turns on when start() is called and all
+ * tracks are stopped on stop() and when the component unmounts.
+ */
+export function useCamera() {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const [status, setStatus] = useState<CameraStatus>("idle");
+  const [error, setError] = useState<string | null>(null);
+
+  const stop = useCallback(() => {
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
+    setStatus("idle");
+  }, []);
+
+  const start = useCallback(async () => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setError("This browser does not support camera access. Use an up-to-date Chrome, Safari or Firefox over localhost or HTTPS.");
+      setStatus("error");
+      return;
+    }
+    setError(null);
+    setStatus("starting");
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "environment" },
+        audio: false,
+      });
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play();
+      }
+      setStatus("active");
+    } catch (err) {
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      setError(describeError(err));
+      setStatus("error");
+    }
+  }, []);
+
+  /** Grab the current frame as a JPEG blob via an offscreen canvas. */
+  const capture = useCallback(async (quality = 0.9): Promise<Blob> => {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth) throw new Error("Camera is not ready yet.");
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas is not supported in this browser.");
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    return new Promise((resolve, reject) =>
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Could not encode frame."))), "image/jpeg", quality),
+    );
+  }, []);
+
+  // Stop tracks on unmount (navigating away) so the camera light turns off.
+  useEffect(() => () => streamRef.current?.getTracks().forEach((t) => t.stop()), []);
+
+  return { videoRef, status, error, start, stop, capture };
+}

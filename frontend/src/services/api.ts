@@ -1,0 +1,89 @@
+import type {
+  CaptureInput,
+  CaptureResponse,
+  Frame,
+  HealthResponse,
+  MemoryPage,
+  ObjectHistory,
+  ObjectList,
+  RecallObject,
+  SearchResponse,
+  Stats,
+} from "@/types";
+
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+interface ErrorBody {
+  detail?: string | { msg: string; loc?: (string | number)[] }[];
+}
+
+function messageFrom(body: ErrorBody | null, status: number): string {
+  const detail = body?.detail;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail) && detail.length > 0) {
+    return detail.map((d) => `${d.loc?.slice(1).join(".") || "request"}: ${d.msg}`).join("; ");
+  }
+  return `Request failed with status ${status}`;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${path}`, { cache: "no-store", ...init });
+  } catch {
+    throw new ApiError(`Cannot reach the backend at ${API_URL}. Is it running?`, 0);
+  }
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as ErrorBody | null;
+    throw new ApiError(messageFrom(body, res.status), res.status);
+  }
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+/** Local-mode image URLs are relative API paths; Supabase signed URLs are absolute. */
+export function resolveImageUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  return url.startsWith("/") ? `${API_URL}${url}` : url;
+}
+
+export const api = {
+  health: () => request<HealthResponse>("/api/health"),
+  stats: () => request<Stats>("/api/stats"),
+
+  listMemories: (limit = 20, offset = 0) =>
+    request<MemoryPage>(`/api/memories?limit=${limit}&offset=${offset}`),
+  getMemory: (id: string) => request<Frame>(`/api/memories/${id}`),
+  deleteMemory: (id: string) => request<void>(`/api/memories/${id}`, { method: "DELETE" }),
+
+  listObjects: () => request<ObjectList>("/api/objects"),
+  getObject: (id: string) => request<RecallObject>(`/api/objects/${id}`),
+  getObjectHistory: (id: string) => request<ObjectHistory>(`/api/objects/${id}/history`),
+
+  search: (query: string) =>
+    request<SearchResponse>("/api/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query }),
+    }),
+
+  capture: (input: CaptureInput) => {
+    const form = new FormData();
+    form.append("image", input.image, input.filename ?? "capture.jpg");
+    if (input.locationName?.trim()) form.append("location_name", input.locationName.trim());
+    if (input.objectLabel?.trim()) form.append("object_label", input.objectLabel.trim());
+    form.append("captured_at", (input.capturedAt ?? new Date()).toISOString());
+    if (input.includeDemoDetections) form.append("include_demo_detections", "true");
+    return request<CaptureResponse>("/api/camera/capture", { method: "POST", body: form });
+  },
+};
