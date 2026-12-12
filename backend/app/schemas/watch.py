@@ -38,7 +38,6 @@ class WatchFrameResponse(BaseModel):
     frame: FrameOut | None = None
     vision_mode: str
     vision_status: str
-    enrichment: Literal["queued", "off"] = "off"
     message: str = ""
 
 

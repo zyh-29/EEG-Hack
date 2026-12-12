@@ -14,7 +14,7 @@ about once a second. Per device:
      People are detected but never stored; while a person is in view, objects
      that vanish are treated as occluded rather than gone.
   5. Store: if anything changed, save the frame + one observation per
-     appeared/moved object, then optionally ask Claude for better wording.
+     appeared/moved object, with location wording derived from the boxes.
 
 State is in memory per (user, device). After a restart the first analysis
 becomes a fresh baseline snapshot.
@@ -37,7 +37,6 @@ from app.repositories.base import Row
 from app.schemas.observations import BoundingBox
 from app.schemas.vision import DetectedObject
 from app.schemas.watch import ChangeEvent, TrackedObjectOut, WatchFrameResponse, WatchPhase, WatchStatus
-from app.services.enrichment_service import EnrichmentService
 from app.services.memory_service import MemoryService
 from app.services.vision_service import IGNORED_CLASSES, VisionService, annotate_locations
 from app.utils.image_processing import ValidatedImage
@@ -149,12 +148,10 @@ class WatchService:
         settings: Settings,
         memory: MemoryService,
         vision: VisionService,
-        enrichment: EnrichmentService,
     ) -> None:
         self.settings = settings
         self.memory = memory
         self.vision = vision
-        self.enrichment = enrichment
         self._devices: dict[tuple[str, str], DeviceState] = {}
 
     def _state(self, user_id: str, device_id: str) -> DeviceState:
@@ -266,19 +263,11 @@ class WatchService:
                 message="No changes" if not first else "Baseline captured: no tracked objects in view",
             )
 
-        frame, observation_rows = await self._store(
-            user_id, device_id, image, location_name, diff, first
-        )
-        enrichment = "off"
-        if self.enrichment.enabled and diff.changed:
-            enrichment = "queued"
-            self.enrichment.schedule(
-                self._enrich(user_id, frame, image.data, diff.changed, observation_rows, location_name)
-            )
+        frame = await self._store(user_id, device_id, image, location_name, diff, first)
         frame_out = await asyncio.to_thread(self.memory.get_memory, user_id, frame["id"])
         return self._response(
             device_id, state, phase, motion, analyzed=True, stored=True, events=events,
-            frame=frame_out, person_present=person_present, enrichment=enrichment,
+            frame=frame_out, person_present=person_present,
             message=f"Stored {len(events)} change(s)",
         )
 
@@ -290,7 +279,7 @@ class WatchService:
         location_name: str | None,
         diff: SceneDiff,
         first: bool,
-    ) -> tuple[Row, list[Row]]:
+    ) -> Row:
         def location_text(event: ChangeEvent) -> str | None:
             parts = [p for p in (location_name, event.location) if p]
             return " · ".join(parts) or None
@@ -312,48 +301,12 @@ class WatchService:
             self.memory.create_frame, user_id, image, datetime.now(UTC), location_name, metadata
         )
         try:
-            rows = await asyncio.to_thread(self.memory.save_observations, user_id, frame, detections)
+            await asyncio.to_thread(self.memory.save_observations, user_id, frame, detections)
             await asyncio.to_thread(self.memory.mark_frame, user_id, frame["id"], "completed")
         except Exception:
             await asyncio.to_thread(self.memory.discard_frame, user_id, frame)
             raise
-        return frame, rows
-
-    async def _enrich(
-        self,
-        user_id: str,
-        frame: Row,
-        image: bytes,
-        changed: list[tuple[DetectedObject, ChangeEvent]],
-        observation_rows: list[Row],
-        location_name: str | None,
-    ) -> None:
-        detections = [det for det, _ in changed]
-        result = await self.enrichment.describe(image, detections, location_name)
-        if result is None:
-            return
-        try:
-            for placement in result.objects:
-                i = placement.index - 1
-                if not 0 <= i < len(observation_rows) or placement.location == "not clearly visible":
-                    continue
-                parts = [p for p in (location_name, placement.location) if p]
-                await asyncio.to_thread(
-                    self.memory.repos.observations.update_details,
-                    user_id,
-                    observation_rows[i]["id"],
-                    " · ".join(parts),
-                    placement.nearby_objects[:3],
-                )
-            metadata = {
-                **(frame.get("metadata") or {}),
-                "scene_description": result.scene_description,
-                "enriched_by": self.enrichment.model,
-            }
-            await asyncio.to_thread(self.memory.repos.frames.update_metadata, user_id, frame["id"], metadata)
-            logger.info("Enriched frame %s with %s", frame["id"], self.enrichment.model)
-        except Exception:
-            logger.exception("Failed to save enrichment for frame %s", frame["id"])
+        return frame
 
     def _response(
         self,
@@ -367,7 +320,6 @@ class WatchService:
         events: list[ChangeEvent] | None = None,
         frame: object = None,
         person_present: bool = False,
-        enrichment: str = "off",
         message: str = "",
     ) -> WatchFrameResponse:
         return WatchFrameResponse(
@@ -382,7 +334,6 @@ class WatchService:
             frame=frame,  # type: ignore[arg-type]
             vision_mode=self.vision.name,
             vision_status=self.vision.status,
-            enrichment=enrichment,  # type: ignore[arg-type]
             message=message,
         )
 

@@ -17,7 +17,6 @@ def make_settings(tmp_path: Path, **overrides: object) -> Settings:
         "app_env": "test",
         "storage_mode": "local",
         "vision_mode": "mock",
-        "enrichment_mode": "off",
         "local_data_dir": tmp_path,
         "watch_settle_seconds": 0,
         "log_level": "WARNING",

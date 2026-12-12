@@ -25,7 +25,6 @@ def test_health_reports_real_status(client: TestClient) -> None:
     assert body["database"] == "connected"
     assert body["storage"] == "connected"
     assert body["vision_mode"] == "mock"
-    assert body["enrichment"] == "off"
 
 
 def test_capture_with_manual_label_persists_image_and_records(client: TestClient, make_image: Img, tmp_path: Path) -> None:

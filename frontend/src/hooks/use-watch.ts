@@ -13,7 +13,6 @@ export interface LoggedChange extends ChangeEvent {
   id: string;
   at: string; // ISO time the change was stored
   frameId: string | null;
-  enrichment: "queued" | "off";
 }
 
 export interface WatchStats {
@@ -89,7 +88,6 @@ export function useWatch({ capture, deviceId, locationName }: Options) {
                   id: `${at}-${i}`,
                   at,
                   frameId: res.frame?.id ?? null,
-                  enrichment: res.enrichment,
                 })),
                 ...prev,
               ].slice(0, MAX_LOG),

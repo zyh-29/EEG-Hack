@@ -16,7 +16,6 @@ AppEnv = Literal["development", "test", "production"]
 StorageMode = Literal["local", "supabase"]
 VisionMode = Literal["mock", "yolo_world"]
 LLMMode = Literal["mock"]
-EnrichmentMode = Literal["auto", "claude", "off"]
 
 
 class Settings(BaseSettings):
@@ -59,12 +58,6 @@ class Settings(BaseSettings):
     vision_confidence: float = Field(default=0.25, ge=0.01, le=0.99)
     vision_device: str = "auto"  # auto | mps | cpu | cuda
     vision_models_dir: Path = Field(default=Path("./models"))
-
-    # --- Claude enrichment (location wording for stored changes) -------------
-    # auto: on when ANTHROPIC_API_KEY is set or an `ant auth login` profile exists.
-    enrichment_mode: EnrichmentMode = "auto"
-    anthropic_api_key: str = ""
-    claude_model: str = "claude-opus-5-5"
 
     # --- Watch mode (continuous camera) --------------------------------------
     watch_motion_threshold: float = Field(default=6.0, gt=0)  # mean abs pixel diff (0-255)

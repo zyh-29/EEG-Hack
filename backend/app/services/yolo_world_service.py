@@ -137,4 +137,4 @@ class YoloWorldVisionService(VisionService):
         return await asyncio.to_thread(self._predict, image)
 
     async def describe_scene(self, image: bytes) -> str | None:
-        return None  # YOLO only localizes; Claude enrichment adds scene wording.
+        return None  # YOLO only localizes; locations come from bounding boxes.

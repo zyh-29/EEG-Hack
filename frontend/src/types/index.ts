@@ -106,8 +106,6 @@ export interface HealthResponse {
   llm_mode: string;
   vision_status: "not_loaded" | "loading" | "ready" | "error";
   vision_error: string | null;
-  enrichment: "ready" | "off" | "error";
-  enrichment_detail: string;
   dev_auth: boolean;
   errors: string[];
 }
@@ -148,7 +146,6 @@ export interface WatchFrameResponse {
   frame: Frame | null;
   vision_mode: string;
   vision_status: string;
-  enrichment: "queued" | "off";
   message: string;
 }
 
