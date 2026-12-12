@@ -49,3 +49,11 @@ def nearest(name: str, box: BoundingBox, others: list[tuple[str, BoundingBox]], 
         if other not in out:
             out.append(other)
     return out
+
+
+def containment(inner: BoundingBox, outer: BoundingBox) -> float:
+    """Fraction of `inner`'s area that lies inside `outer` (0-1)."""
+    ix = max(0.0, min(inner.x + inner.width, outer.x + outer.width) - max(inner.x, outer.x))
+    iy = max(0.0, min(inner.y + inner.height, outer.y + outer.height) - max(inner.y, outer.y))
+    area = inner.width * inner.height
+    return (ix * iy) / area if area > 0 else 0.0

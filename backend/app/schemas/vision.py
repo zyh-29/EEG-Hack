@@ -32,4 +32,7 @@ class VisionResult(BaseModel):
     scene_description: str | None = None
     objects: list[DetectedObject] = Field(default_factory=list)
     relationships: list[SpatialRelationship] = Field(default_factory=list)
+    people: list[BoundingBox] = Field(
+        default_factory=list, description="Where people are; used to blur stored images"
+    )
     note: str = ""

@@ -1,9 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { History, MapPin, Trash2 } from "lucide-react";
+import { EyeOff, History, MapPin, Trash2 } from "lucide-react";
 import { api } from "@/services/api";
 import { formatFull } from "@/lib/format";
+import { frameChanges } from "@/lib/frame-changes";
+import { ChangeRow } from "@/components/camera/change-log";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { ErrorState, LoadingState } from "@/components/ui/state";
@@ -109,7 +111,23 @@ export function MemoryDetail({
             <span className="font-mono">
               {frame.width}×{frame.height}
             </span>
+            {frameChanges(frame).peopleBlurred > 0 && (
+              <span className="flex items-center gap-1">
+                <EyeOff className="size-3" /> {frameChanges(frame).peopleBlurred} person(s) blurred
+              </span>
+            )}
           </div>
+
+          {frameChanges(frame).changes.length > 0 && (
+            <section className="space-y-2">
+              <h3 className="text-xs font-medium tracking-wide text-muted uppercase">What changed</h3>
+              <ul className="space-y-2">
+                {frameChanges(frame).changes.map((c, i) => (
+                  <ChangeRow key={`${c.object_name}-${i}`} change={c} />
+                ))}
+              </ul>
+            </section>
+          )}
 
           <section className="space-y-2">
             <h3 className="text-xs font-medium tracking-wide text-muted uppercase">Observations</h3>

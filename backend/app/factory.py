@@ -32,7 +32,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         # Load detector weights in the background so the first frame isn't slow
         # and the server still starts instantly.
-        warmup = asyncio.create_task(asyncio.to_thread(container.vision.load))
+        def warm() -> None:
+            container.vision.load()
+            if container.matcher:
+                container.matcher.load()
+
+        warmup = asyncio.create_task(asyncio.to_thread(warm))
         yield
         warmup.cancel()
 

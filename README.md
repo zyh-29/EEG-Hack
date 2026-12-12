@@ -1,0 +1,139 @@
+# Recall
+
+**A search engine for the physical world.** A camera watches a space. When something is put down, picked up or moved, Recall saves a snapshot and remembers where each item is. Later you ask "where are my keys?" and it shows you the last place it saw them, with the photo.
+
+- Detection runs on your own machine with YOLO-World, an open-vocabulary object detector. No cloud AI is used and nothing is sent anywhere.
+- People are detected so they aren't counted as objects, and they are **blurred in every saved image**.
+- Storage is local SQLite plus image files by default, or Supabase.
+
+```
+frontend/   Next.js 16 (App Router), TypeScript, Tailwind v4
+backend/    FastAPI, Pydantic, SQLite or Supabase, YOLO-World (ultralytics + PyTorch)
+```
+
+## Quick start (macOS)
+
+You need **Python 3.12** and **Node 20+**.
+
+```bash
+# 1. Backend: one-time setup
+cd backend
+python3.12 -m venv .venv
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/pip install -r requirements-vision.txt   # detector, about 1 GB (PyTorch)
+cp .env.example .env                                # defaults work as-is for local use
+
+# 2. Frontend: one-time setup
+cd ../frontend
+npm install
+cp .env.local.example .env.local
+```
+
+Run each command in **its own terminal tab** and leave both running:
+
+```bash
+# Tab 1: backend (http://127.0.0.1:8000, API docs at /docs)
+cd backend && .venv/bin/uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+
+# Tab 2: frontend (http://localhost:3000)
+cd frontend && npm run dev
+```
+
+On the first start the backend downloads the detector weights (about 140 MB, into `backend/models/`) and the CLIP text model (about 340 MB). After that it starts in about 10 seconds. Wait for `YOLO-World ready` in the backend log.
+
+## Using it
+
+1. Open **Camera → Watch**, type where the camera is ("Desk", "Hallway shelf"), and press **Start watching**.
+2. The first analysis saves a **baseline** of what's in view.
+3. Move something and hold still for about 2 seconds. It appears in **Changes**, and a frame is saved.
+4. Ask **Search**: "where is my wallet?", "where did I leave my earbuds?"
+5. **Memories** shows every saved frame and what changed in it. Open one to see detections and the history of any object.
+
+**Manual capture** (a second tab on the Camera page) takes a single photo, with an optional hand-typed label.
+
+### Use a phone as the camera
+
+Phone browsers only allow camera access on HTTPS pages. Stop `npm run dev`, then run:
+
+```bash
+cd frontend && npm run dev:phone
+```
+
+It prints an address like `https://192.168.1.20:3000/camera`. Open it on a phone on the **same Wi-Fi**. The certificate is self-signed and generated on your machine, so the phone warns once:
+- **iPhone Safari:** Show Details → visit this website.
+- **Android Chrome:** Advanced → Proceed.
+
+The phone talks only to your computer; nothing is exposed to the internet.
+
+On a Mac you can also use an iPhone as the laptop's webcam (Continuity Camera) with the normal `npm run dev`.
+
+## How detection works
+
+```
+camera ──1 frame/s──▶ motion check ──still 2 s──▶ YOLO-World ──▶ compare with last scene
+       (tiny grayscale    (only when the                  appeared / moved / disappeared
+        thumbnail diff)    scene changed)                  ──▶ blur people ──▶ save frame + sightings
+```
+
+- **Motion gate:** a 160×120 grayscale thumbnail, corrected for overall brightness, is compared with the previous frame and with the last analyzed frame. This costs almost nothing.
+  - The detector runs only after the scene has changed and then stayed still, so a hand passing through is ignored.
+  - It counts strongly changed pixels, not just the average change, so even an AirPods-sized item is noticed.
+  - A one-pixel camera wobble doesn't count as motion.
+- **Change detection:** detections are matched to the tracked scene by name and position. "Moved" needs a shift over 8% of the frame that also doesn't overlap the old box.
+- **People:**
+  - While someone is in view, hidden objects are not marked as gone.
+  - Weak detections on a person (usually hands) are ignored, so an item in someone's hand is recorded once it's put down.
+  - People are blurred in saved images, but detected items stay sharp.
+- **Locations:** described from the box position ("Desk · lower left of the frame") plus the nearest other items. They are never invented.
+- **Search:**
+  - First by name and by each item's detector aliases ("earbuds" finds AirPods).
+  - Then by meaning with the local CLIP text model ("spectacles" finds glasses). These matches are labelled "Matched by meaning".
+
+### Tuning (in `backend/.env`; restart the backend after changes)
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `VISION_MODEL` | `yolov8x-worldv2.pt` | Sizes `s` / `m` / `l` / `x`: about 14 / 23 / 37 / 50 ms per analysis on M-series. `x` was the only one that told an AirPods case from a phone |
+| `VISION_CLASSES` | 24 household items | What to track. `name=prompt one\|prompt two` gives one item several prompts |
+| `VISION_CONFIDENCE` | `0.25` | Minimum confidence to record something |
+| `VISION_CLASS_THRESHOLDS` | `airpods=0.2,keys=0.18,...` | Per-item overrides for small or hard objects |
+| `PERSON_CONFIDENCE` | `0.3` | When something counts as a person (for blurring and occlusion) |
+| `PRIVACY_BLUR_PEOPLE` | `true` | Blur people in saved images |
+| `SEMANTIC_SEARCH` | `true` | CLIP meaning-based search fallback |
+| `WATCH_MOTION_THRESHOLD` | `6` | Average pixel change (0–255) that counts as motion |
+| `WATCH_CHANGE_PIXELS` | `15` | Strongly changed pixels (on a 160×120 thumbnail) that count as "the scene changed". This is what catches small items |
+| `WATCH_HELD_MIN_CONFIDENCE` | `0.4` | Weak detections inside a person's box (usually hands) are ignored below this |
+| `WATCH_SETTLE_SECONDS` | `2` | Stillness required before analysis |
+| `WATCH_MOVE_THRESHOLD` | `0.08` | Shift (fraction of frame) that counts as "moved" |
+
+Detection tips: point the camera at the surface where things get left, keep it fairly close (small items like AirPods need to be more than about 40 pixels across), and use steady light.
+
+Set `VISION_MODE=mock` to run without the detector and its 1 GB install. Only manual labels are stored in that mode, and the UI says so.
+
+## Storage modes
+
+- **`STORAGE_MODE=local`** (default): SQLite at `backend/data/recall.db`, with images under `backend/data/frames/`. Delete that folder to start fresh.
+- **`STORAGE_MODE=supabase`**: set `SUPABASE_URL` and `SUPABASE_SECRET_KEY` (Supabase dashboard → Project Settings → API Keys → secret key) and create the `recall-frames` storage bucket. The secret key is used **only by the backend**; never put it in the frontend.
+
+## Tests and checks
+
+```bash
+cd backend && .venv/bin/python -m pytest -q
+cd frontend && npx tsc --noEmit && npm run lint && npm run build
+```
+
+Backend tests use a scripted fake detector, so they run in under a second without PyTorch.
+
+## Troubleshooting
+
+- **"Address already in use"**: an old backend is still running. Run `pkill -f "uvicorn app.main:app"`, then start it again.
+- **"Another next dev server is already running"**: only one frontend can run per folder. Stop the other one (Ctrl+C in its tab).
+- **"Watch mode needs a real detector"**: the backend is in mock mode or wasn't restarted after editing `.env`. Check `VISION_MODE=yolo_world`, then restart the backend.
+- **"Cannot reach the backend"**: the backend tab isn't running, or it isn't on port 8000.
+- **An item isn't detected**: try it in **Camera → Manual capture**. If it's small, move the camera closer, add prompts in `VISION_CLASSES`, or lower its value in `VISION_CLASS_THRESHOLDS`.
+
+## Security notes
+
+- `.env` files are gitignored. Only the `*.example` files are committed, and they contain no secrets.
+- Dev auth, a fixed user ID with no login, works only when `APP_ENV` is `development` or `test`. It defaults to off.
+- Uploads are checked by their content (JPEG, PNG or WebP only, at most 10 MB, with a pixel limit).

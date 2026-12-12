@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
+from typing import Literal
+
 from pydantic import BaseModel, Field, field_validator
 
 from app.schemas.observations import BoundingBox, ObservationOut, ObservationSource
@@ -34,5 +36,8 @@ class SearchResponse(BaseModel):
     bounding_box: BoundingBox | None = None
     source: ObservationSource | None = None
     keywords: list[str] = Field(default_factory=list)
+    matched_by: Literal["name", "meaning"] | None = Field(
+        default=None, description="'meaning' when matched by CLIP similarity, not the words"
+    )
     llm_mode: str
     related_observations: list[ObservationOut] = Field(default_factory=list)

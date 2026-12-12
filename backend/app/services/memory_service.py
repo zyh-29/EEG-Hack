@@ -20,6 +20,7 @@ from app.schemas.objects import ObjectHistory, ObjectList, ObjectOut
 from app.schemas.observations import FrameOut, MemoryPage, ObservationOut
 from app.schemas.vision import DetectedObject
 from app.services.storage_service import StorageService, build_frame_path
+from app.services.text_matcher import TextMatcher
 from app.utils.image_processing import ValidatedImage
 
 logger = logging.getLogger(__name__)
@@ -29,12 +30,31 @@ logger = logging.getLogger(__name__)
 class ObjectMatch:
     object: Row
     score: float
+    semantic: bool = False  # matched by meaning (CLIP), not by the words themselves
+
+
+# Words in detector prompts too generic to identify an item on their own.
+GENERIC_ALIAS_WORDS = {"case", "wireless", "leather", "computer", "cell", "power", "coffee", "usb", "car"}
 
 
 class MemoryService:
-    def __init__(self, repos: Repositories, storage: StorageService) -> None:
+    def __init__(
+        self,
+        repos: Repositories,
+        storage: StorageService,
+        aliases: dict[str, list[str]] | None = None,
+        matcher: TextMatcher | None = None,
+    ) -> None:
         self.repos = repos
         self.storage = storage
+        self.matcher = matcher
+        # item name -> extra words that mean it, from the detector prompts
+        # ("airpods" -> earbud, earphone...). Generic words don't count.
+        self.alias_tokens: dict[str, set[str]] = {}
+        for name, prompts in (aliases or {}).items():
+            own = {_singular(t) for t in _tokens(name)}
+            words = {_singular(t) for p in prompts for t in _tokens(p)}
+            self.alias_tokens[name] = words - own - GENERIC_ALIAS_WORDS
 
     # --- capture --------------------------------------------------------
     def create_frame(
@@ -204,13 +224,38 @@ class MemoryService:
         return history[-1] if history else None
 
     def find_matching_objects(self, user_id: str, keywords: list[str]) -> list[ObjectMatch]:
-        """Keyword scoring against object names (strong), categories and descriptions (weak)."""
+        """Score objects against the query words.
+
+        1. exact: object name (strong), detector aliases, category/description (weak)
+        2. fallback when nothing matched: CLIP meaning match ("spectacles" -> glasses)
+        """
         terms = {_singular(k) for k in keywords if k}
         if not terms:
             return []
+        objects = self.repos.objects.list(user_id)
+        matches = self._keyword_matches(objects, keywords, terms)
+        if matches or self.matcher is None:
+            return matches
+
+        by_name: dict[str, list[Row]] = {}
+        for obj in objects:
+            by_name.setdefault(obj["name"].lower(), []).append(obj)
+        if not by_name:
+            return []
+        phrases = list(dict.fromkeys([*keywords, " ".join(keywords)]))
+        vocabulary = [*self.alias_tokens.keys(), *by_name.keys()]
+        for name, similarity in self.matcher.match(phrases, vocabulary):
+            for obj in by_name.get(name, []):
+                matches.append(ObjectMatch(obj, round(similarity * 2, 3), semantic=True))
+        matches.sort(key=lambda m: m.score, reverse=True)
+        return matches
+
+    def _keyword_matches(
+        self, objects: list[Row], keywords: list[str], terms: set[str]
+    ) -> list[ObjectMatch]:
         phrase = " ".join(keywords)
         matches: list[ObjectMatch] = []
-        for obj in self.repos.objects.list(user_id):
+        for obj in objects:
             name = obj["name"].lower()
             name_tokens = {_singular(t) for t in _tokens(name)}
             other_tokens = {
@@ -222,6 +267,7 @@ class MemoryService:
             if f" {name} " in f" {phrase} ":
                 score += 3
             score += 2 * len(terms & name_tokens)
+            score += 1.5 * len((terms - name_tokens) & self.alias_tokens.get(name, set()))
             score += 0.5 * len(terms & other_tokens)
             if name_tokens and name_tokens <= terms:
                 score += 1  # every word of the object name appears in the query

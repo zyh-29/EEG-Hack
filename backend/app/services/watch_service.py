@@ -26,6 +26,7 @@ import asyncio
 import io
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -39,12 +40,12 @@ from app.schemas.vision import DetectedObject
 from app.schemas.watch import ChangeEvent, TrackedObjectOut, WatchFrameResponse, WatchPhase, WatchStatus
 from app.services.memory_service import MemoryService
 from app.services.vision_service import IGNORED_CLASSES, VisionService, annotate_locations
-from app.utils.image_processing import ValidatedImage
-from app.utils.spatial import center_distance, describe_position, iou
+from app.utils.image_processing import ValidatedImage, blur_regions
+from app.utils.spatial import center_distance, containment, describe_position, iou
 
 logger = logging.getLogger(__name__)
 
-THUMB_SIZE = (64, 48)
+THUMB_SIZE = (160, 120)  # enough resolution to notice an AirPods-sized change
 
 
 @dataclass
@@ -79,17 +80,37 @@ def thumbnail(image: bytes) -> np.ndarray:
     return np.asarray(small, dtype=np.float32)
 
 
-def mean_diff(a: np.ndarray | None, b: np.ndarray | None) -> float:
+def frame_change(
+    a: np.ndarray | None, b: np.ndarray | None, pixel_delta: float, tolerant: bool
+) -> tuple[float, int]:
+    """(mean abs difference, number of strongly changed pixels) between thumbnails.
+
+    Global brightness is removed first, so auto-exposure isn't "change".
+    The mean alone misses small objects (an AirPods case is ~0.1% of the frame);
+    the changed-pixel count catches them. `tolerant` ignores shifts of up to one
+    thumbnail pixel (camera wobble) at the cost of some sensitivity.
+    """
     if a is None or b is None:
-        return 0.0
-    return float(np.abs(a - b).mean())
+        return 0.0, 0
+    a = a - a.mean()
+    b = b - b.mean()
+    if tolerant:
+        h, w = a.shape
+        padded = np.pad(b, 1, mode="edge")
+        diff = np.min(
+            [np.abs(a - padded[dy : dy + h, dx : dx + w]) for dy in range(3) for dx in range(3)],
+            axis=0,
+        )
+    else:
+        diff = np.abs(a - b)
+    return float(np.abs(a - b).mean()), int((diff > pixel_delta).sum())
 
 
 def diff_scene(
     scene: list[Tracked],
     detections: list[DetectedObject],
     *,
-    report_confidence: float,
+    min_confidence: Callable[[str], float],
     move_threshold: float,
     person_present: bool,
 ) -> SceneDiff:
@@ -107,7 +128,7 @@ def diff_scene(
         match = min(candidates, key=lambda t: center_distance(t.box, box), default=None)
 
         if match is None:
-            if det.confidence < report_confidence:
+            if det.confidence < min_confidence(det.name):
                 continue  # weak, untracked hit: ignore rather than flicker
             new_scene.append(Tracked(det.name, box, det.confidence, location))
             changed.append(
@@ -120,7 +141,7 @@ def diff_scene(
         moved = (
             center_distance(match.box, box) > move_threshold
             and iou(match.box, box) < 0.5
-            and det.confidence >= report_confidence
+            and det.confidence >= min_confidence(det.name)
         )
         new_scene.append(Tracked(det.name, box, max(det.confidence, match.confidence * 0.9), location))
         if moved:
@@ -195,32 +216,43 @@ class WatchService:
         location_name: str | None,
     ) -> WatchFrameResponse:
         now = time.monotonic()
+        cfg = self.settings
         thumb = await asyncio.to_thread(thumbnail, image.data)
-        motion = mean_diff(thumb, state.prev_thumb)
+        motion, moving_px = frame_change(thumb, state.prev_thumb, cfg.watch_pixel_delta, tolerant=True)
         state.prev_thumb = thumb
-        threshold = self.settings.watch_motion_threshold
 
         first = state.last_analysis_at is None
-        if motion > threshold:
+        if motion > cfg.watch_motion_threshold or moving_px >= cfg.watch_motion_pixels:
             state.phase = "motion"
             state.last_motion_at = now
             return self._response(device_id, state, "motion", motion)
 
         if not first and state.phase in ("motion", "settling"):
-            if now - state.last_motion_at < self.settings.watch_settle_seconds:
+            if now - state.last_motion_at < cfg.watch_settle_seconds:
                 state.phase = "settling"
                 return self._response(device_id, state, "settling", motion)
-            if mean_diff(thumb, state.analyzed_thumb) <= threshold:
+            if not self._changed_since_analysis(state, thumb):
                 # Something moved and came back (e.g. a hand passed through).
                 state.phase = "idle"
                 return self._response(device_id, state, "idle", motion, message="Scene unchanged after motion")
         elif not first:
-            heartbeat_due = now - (state.last_analysis_at or 0) >= self.settings.watch_heartbeat_seconds
+            if self._changed_since_analysis(state, thumb):
+                # A small change with no visible motion (an item set down between
+                # frames): wait for the settle period, then analyze.
+                state.phase = "settling"
+                state.last_motion_at = now
+                return self._response(device_id, state, "settling", motion, message="Small change detected")
+            heartbeat_due = now - (state.last_analysis_at or 0) >= cfg.watch_heartbeat_seconds
             if not heartbeat_due:
                 state.phase = "idle"
                 return self._response(device_id, state, "idle", motion)
 
         return await self._analyze(user_id, device_id, state, image, location_name, thumb, motion, first)
+
+    def _changed_since_analysis(self, state: DeviceState, thumb: np.ndarray) -> bool:
+        cfg = self.settings
+        mean, changed_px = frame_change(thumb, state.analyzed_thumb, cfg.watch_pixel_delta, tolerant=False)
+        return mean > cfg.watch_motion_threshold or changed_px >= cfg.watch_change_pixels
 
     async def _analyze(
         self,
@@ -243,13 +275,27 @@ class WatchService:
         state.last_analysis_at = time.monotonic()
         state.analyzed_thumb = thumb
         state.phase = "idle"
-        person_present = any(d.name in IGNORED_CLASSES for d in detections)
-        objects = annotate_locations([d for d in detections if d.name not in IGNORED_CLASSES])
+        people = self.vision.people(detections)
+        person_present = bool(people)
+        person_boxes = [p.bounding_box for p in people if p.bounding_box]
+        held_min = self.settings.watch_held_min_confidence
+        objects = annotate_locations(
+            [
+                d
+                for d in detections
+                if d.name not in IGNORED_CLASSES
+                and not (
+                    d.confidence < held_min
+                    and d.bounding_box
+                    and any(containment(d.bounding_box, p) >= 0.85 for p in person_boxes)
+                )
+            ]
+        )
 
         diff = diff_scene(
             state.scene,
             objects,
-            report_confidence=self.vision.report_confidence,
+            min_confidence=self.vision.min_confidence,
             move_threshold=self.settings.watch_move_threshold,
             person_present=person_present,
         )
@@ -263,7 +309,16 @@ class WatchService:
                 message="No changes" if not first else "Baseline captured: no tracked objects in view",
             )
 
-        frame = await self._store(user_id, device_id, image, location_name, diff, first)
+        blurred = 0
+        if self.settings.privacy_blur_people and people:
+            image = await asyncio.to_thread(
+                blur_regions,
+                image,
+                [p.bounding_box for p in people if p.bounding_box],
+                keep=[o.bounding_box for o in objects if o.bounding_box],
+            )
+            blurred = len(people)
+        frame = await self._store(user_id, device_id, image, location_name, diff, first, blurred)
         frame_out = await asyncio.to_thread(self.memory.get_memory, user_id, frame["id"])
         return self._response(
             device_id, state, phase, motion, analyzed=True, stored=True, events=events,
@@ -279,6 +334,7 @@ class WatchService:
         location_name: str | None,
         diff: SceneDiff,
         first: bool,
+        people_blurred: int = 0,
     ) -> Row:
         def location_text(event: ChangeEvent) -> str | None:
             parts = [p for p in (location_name, event.location) if p]
@@ -295,6 +351,7 @@ class WatchService:
             "changes": [e.model_dump(mode="json") for _, e in diff.changed],
             "disappeared": [e.model_dump(mode="json") for e in diff.disappeared],
             "visible": sorted({t.name for t in diff.scene}),
+            "people_blurred": people_blurred,
         }
 
         frame = await asyncio.to_thread(

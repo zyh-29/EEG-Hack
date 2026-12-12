@@ -38,6 +38,7 @@ class SearchService:
         best_name: str | None = None
         best_history: list[ObservationOut] = []
         best_key: tuple[float, str] | None = None
+        best_semantic = False
         for match in matches[:5]:
             history = await asyncio.to_thread(
                 self.memory.get_object_history, user_id, match.object["id"]
@@ -47,11 +48,17 @@ class SearchService:
             key = (match.score, history.observations[-1].observed_at.isoformat())
             if best_key is None or key > best_key:
                 best_key, best_name, best_history = key, history.object.name, history.observations
+                best_semantic = match.semantic
 
         latest = best_history[-1] if best_history else None
         answer = await self.llm.generate_response(
             query, interpretation, best_name, latest, best_history
         )
+        if latest and best_semantic:
+            answer = (
+                f"Nothing is named exactly that; the closest item I track is \u201c{best_name}\u201d. "
+                + answer
+            )
         related = list(reversed(best_history[:-1]))[:MAX_RELATED]
 
         response = SearchResponse(
@@ -68,6 +75,7 @@ class SearchService:
             bounding_box=latest.bounding_box if latest else None,
             source=latest.source if latest else None,
             keywords=interpretation.keywords,
+            matched_by=("meaning" if best_semantic else "name") if latest else None,
             llm_mode=self.llm.name,
             related_observations=related,
         )

@@ -59,3 +59,49 @@ def validate_image(data: bytes, max_bytes: int) -> ValidatedImage:
 
     extension, content_type = SUPPORTED_FORMATS[fmt]
     return ValidatedImage(data, fmt, extension, content_type, width, height)
+
+
+def blur_regions(
+    image: ValidatedImage, boxes: list, padding: float = 0.04, keep: list | None = None
+) -> ValidatedImage:
+    """Return a copy of `image` with each normalized box heavily blurred.
+
+    Used to keep people out of stored frames. Boxes are padded a little so
+    edges (hair, hands) are covered too. `keep` boxes (detected objects, e.g. a
+    phone in someone's hand) stay sharp, since they are the evidence.
+    Returns the original when there is nothing to blur.
+    """
+    if not boxes:
+        return image
+    from PIL import ImageFilter, ImageOps
+
+    with Image.open(io.BytesIO(image.data)) as src:
+        img = ImageOps.exif_transpose(src).convert("RGB")
+    original = img.copy()
+    w, h = img.size
+    radius = max(12, int(max(w, h) * 0.03))
+    for box in boxes:
+        x1 = max(0, int((box.x - padding) * w))
+        y1 = max(0, int((box.y - padding) * h))
+        x2 = min(w, int((box.x + box.width + padding) * w))
+        y2 = min(h, int((box.y + box.height + padding) * h))
+        if x2 - x1 < 2 or y2 - y1 < 2:
+            continue
+        region = img.crop((x1, y1, x2, y2))
+        # Pixelate, then blur: unrecoverable and still reads as "a person".
+        small = region.resize((max(1, (x2 - x1) // 24), max(1, (y2 - y1) // 24)), Image.BILINEAR)
+        region = small.resize(region.size, Image.NEAREST).filter(ImageFilter.GaussianBlur(radius))
+        img.paste(region, (x1, y1))
+
+    for box in keep or []:
+        x1, y1 = max(0, int(box.x * w)), max(0, int(box.y * h))
+        x2, y2 = min(w, int((box.x + box.width) * w)), min(h, int((box.y + box.height) * h))
+        if x2 > x1 and y2 > y1:
+            img.paste(original.crop((x1, y1, x2, y2)), (x1, y1))
+
+    out = io.BytesIO()
+    img.save(out, format="JPEG", quality=88)
+    return ValidatedImage(
+        data=out.getvalue(), format="JPEG", extension="jpg", content_type="image/jpeg",
+        width=w, height=h,
+    )

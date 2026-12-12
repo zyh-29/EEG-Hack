@@ -26,6 +26,19 @@ class VisionService(ABC):
     status: str = "ready"  # not_loaded | loading | ready | error
     error: str | None = None
     report_confidence: float = 0.0
+    class_thresholds: dict[str, float] = {}
+    person_confidence: float = 0.3
+
+    def people(self, detections: list[DetectedObject]) -> list[DetectedObject]:
+        """Confident person detections (never stored as objects)."""
+        return [
+            d for d in detections
+            if d.name in IGNORED_CLASSES and d.bounding_box and d.confidence >= self.person_confidence
+        ]
+
+    def min_confidence(self, name: str) -> float:
+        """Confidence needed before a detection of `name` is reported/stored."""
+        return self.class_thresholds.get(name, self.report_confidence)
 
     def load(self) -> None:
         """Load model weights ahead of the first request (no-op for mocks)."""
@@ -56,10 +69,11 @@ class VisionService(ABC):
             [
                 d
                 for d in detections
-                if d.name not in IGNORED_CLASSES and d.confidence >= self.report_confidence
+                if d.name not in IGNORED_CLASSES and d.confidence >= self.min_confidence(d.name)
             ]
         )
         return VisionResult(
+            people=[d.bounding_box for d in self.people(detections) if d.bounding_box],
             provider=self.name,
             analyzed=True,
             scene_description=await self.describe_scene(image),
@@ -176,5 +190,7 @@ def build_vision_service(settings: Settings) -> VisionService:
 
         service = YoloWorldVisionService(settings)
         service.report_confidence = settings.vision_confidence
+        service.class_thresholds = settings.vision_thresholds
+        service.person_confidence = settings.person_confidence
         return service
     raise ValueError(f"Unsupported VISION_MODE: {settings.vision_mode}")

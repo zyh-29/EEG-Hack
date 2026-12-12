@@ -50,8 +50,14 @@ function BackendStatus() {
             {health.vision_mode}
             {health.vision_status !== "ready" && ` (${health.vision_status})`}
           </dd>
-          <dt>llm</dt>
-          <dd className="text-right text-muted">{health.llm_mode}</dd>
+          <dt>search</dt>
+          <dd className="text-right text-muted">
+            {health.semantic_search === "ready"
+              ? "meaning"
+              : health.semantic_search === "not_loaded"
+                ? "loading"
+                : "keywords"}
+          </dd>
           <dt>env</dt>
           <dd className="text-right text-muted">{health.environment}</dd>
         </dl>

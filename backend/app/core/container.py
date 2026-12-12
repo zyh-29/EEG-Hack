@@ -17,6 +17,7 @@ from app.services.llm_service import LLMService, build_llm_service
 from app.services.memory_service import MemoryService
 from app.services.search_service import SearchService
 from app.services.storage_service import StorageService, build_storage_service
+from app.services.text_matcher import TextMatcher
 from app.services.vision_service import VisionService, build_vision_service
 from app.services.watch_service import WatchService
 
@@ -33,6 +34,7 @@ class Container:
     memory: MemoryService | None = None
     search: SearchService | None = None
     watch: WatchService | None = None
+    matcher: TextMatcher | None = None
     config_errors: list[str] = field(default_factory=list)
 
     def require_memory(self) -> MemoryService:
@@ -66,8 +68,12 @@ def build_container(settings: Settings) -> Container:
     except ConfigurationError as exc:
         container.config_errors.append(exc.message)
 
+    if settings.vision_mode == "yolo_world" and settings.semantic_search:
+        container.matcher = TextMatcher()
     if container.repos and container.storage:
-        container.memory = MemoryService(container.repos, container.storage)
+        container.memory = MemoryService(
+            container.repos, container.storage, settings.vision_prompts, container.matcher
+        )
         container.search = SearchService(container.memory, container.llm)
         container.watch = WatchService(settings, container.memory, container.vision)
     else:

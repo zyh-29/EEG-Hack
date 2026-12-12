@@ -90,6 +90,7 @@ export interface SearchResponse {
   bounding_box: BoundingBox | null;
   source: ObservationSource | null;
   keywords: string[];
+  matched_by: "name" | "meaning" | null;
   llm_mode: string;
   related_observations: Observation[];
 }
@@ -106,6 +107,7 @@ export interface HealthResponse {
   llm_mode: string;
   vision_status: "not_loaded" | "loading" | "ready" | "error";
   vision_error: string | null;
+  semantic_search: "off" | "not_loaded" | "ready" | "error";
   dev_auth: boolean;
   errors: string[];
 }

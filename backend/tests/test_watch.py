@@ -141,27 +141,76 @@ def tracked(name: str, x: float, y: float) -> Tracked:
 
 def test_diff_small_jitter_is_not_a_move() -> None:
     d = diff_scene([tracked("pen", 0.5, 0.5)], [det("pen", 0.51, 0.505)],
-                   report_confidence=0.3, move_threshold=0.08, person_present=False)
+                   min_confidence=lambda _: 0.3, move_threshold=0.08, person_present=False)
     assert d.changed == [] and d.disappeared == [] and len(d.scene) == 1
 
 
 def test_diff_disappearance_is_suppressed_while_person_present() -> None:
     scene = [tracked("wallet", 0.1, 0.6)]
-    occluded = diff_scene(scene, [], report_confidence=0.3, move_threshold=0.08, person_present=True)
+    occluded = diff_scene(scene, [], min_confidence=lambda _: 0.3, move_threshold=0.08, person_present=True)
     assert occluded.disappeared == [] and len(occluded.scene) == 1
-    gone = diff_scene(scene, [], report_confidence=0.3, move_threshold=0.08, person_present=False)
+    gone = diff_scene(scene, [], min_confidence=lambda _: 0.3, move_threshold=0.08, person_present=False)
     assert [e.kind for e in gone.disappeared] == ["disappeared"] and gone.scene == []
 
 
 def test_diff_weak_new_detections_are_ignored() -> None:
     d = diff_scene([], [det("keys", 0.3, 0.3, conf=0.1)],
-                   report_confidence=0.3, move_threshold=0.08, person_present=False)
+                   min_confidence=lambda _: 0.3, move_threshold=0.08, person_present=False)
     assert d.changed == [] and d.scene == []
 
 
 def test_diff_two_objects_with_same_name() -> None:
     scene = [tracked("mug", 0.1, 0.1), tracked("mug", 0.7, 0.7)]
     d = diff_scene(scene, [det("mug", 0.1, 0.1), det("mug", 0.7, 0.1)],
-                   report_confidence=0.3, move_threshold=0.08, person_present=False)
+                   min_confidence=lambda _: 0.3, move_threshold=0.08, person_present=False)
     assert [e.kind for _, e in d.changed] == ["moved"]
     assert len(d.scene) == 2
+
+
+def _scene(small: tuple[int, int] | None = None, shift: int = 0) -> bytes:
+    """Textured 640x480 scene; optional 20x16 light item (an AirPods case at this scale)."""
+    import io
+
+    from PIL import Image, ImageDraw
+
+    img = Image.new("RGB", (640, 480), (80, 80, 80))
+    draw = ImageDraw.Draw(img)
+    for i in range(0, 640, 40):  # desk texture with strong edges
+        draw.rectangle([i + shift, 0, i + 18 + shift, 480], fill=(120, 110, 100))
+    if small:
+        draw.rectangle([small[0], small[1], small[0] + 20, small[1] + 16], fill=(245, 245, 245))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=92)
+    return buf.getvalue()
+
+
+def test_small_item_without_visible_motion_is_analyzed(watch_env) -> None:
+    """An item set down between two frames: too small to count as motion,
+    but the scene differs from the last analysis, so it settles and is analyzed."""
+    client, vision = watch_env
+    send(client, _scene())  # baseline
+    calls = vision.calls
+    r = send(client, _scene(small=(300, 300)))
+    assert r["phase"] == "settling" and not r["analyzed"]
+    vision.detections = [det("airpods", 0.47, 0.62, conf=0.5)]
+    r = send(client, _scene(small=(300, 300)))
+    assert r["analyzed"] and r["stored"] and vision.calls == calls + 1
+    assert [c["kind"] for c in r["changes"]] == ["appeared"]
+
+
+def test_camera_wobble_is_not_motion(watch_env) -> None:
+    client, vision = watch_env
+    send(client, _scene())
+    r = send(client, _scene(shift=1))
+    assert r["phase"] != "motion"
+
+
+def test_weak_detections_on_a_person_are_ignored(watch_env, make_image: Img) -> None:
+    client, vision = watch_env
+    person = DetectedObject(
+        name="person", confidence=0.9, bounding_box=BoundingBox(x=0.0, y=0.0, width=0.6, height=1.0)
+    )
+    vision.detections = [person, det("airpods", 0.2, 0.4, conf=0.32), det("mug", 0.2, 0.6, conf=0.7)]
+    r = send(client, make_image(box=(20, 140)))
+    names = {c["object_name"] for c in r["changes"]}
+    assert names == {"mug"}  # weak "airpods" on the person's hand dropped; confident mug kept

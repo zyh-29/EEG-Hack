@@ -28,6 +28,7 @@ class HealthResponse(BaseModel):
     llm_mode: str
     vision_status: str
     vision_error: str | None = None
+    semantic_search: str = "off"  # off | not_loaded | ready | error
     dev_auth: bool
     errors: list[str]
 
@@ -70,6 +71,7 @@ def health(container: AppContainer) -> HealthResponse:
         llm_mode=settings.llm_mode,
         vision_status=container.vision.status,
         vision_error=container.vision.error,
+        semantic_search=container.matcher.status if container.matcher else "off",
         dev_auth=settings.dev_auth_enabled,
         errors=errors,
     )

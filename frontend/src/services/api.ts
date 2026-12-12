@@ -12,7 +12,9 @@ import type {
   Stats,
 } from "@/types";
 
-export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
+// Empty = same origin: requests go to /api/* and Next proxies them to the
+// backend (see next.config.ts). Set NEXT_PUBLIC_API_URL to call a backend directly.
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/$/, "");
 
 export class ApiError extends Error {
   constructor(
@@ -37,15 +39,19 @@ function messageFrom(body: ErrorBody | null, status: number): string {
   return `Request failed with status ${status}`;
 }
 
+const UNREACHABLE = `Cannot reach the backend${API_URL ? ` at ${API_URL}` : ""}. Is it running on port 8000?`;
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`${API_URL}${path}`, { cache: "no-store", ...init });
   } catch {
-    throw new ApiError(`Cannot reach the backend at ${API_URL}. Is it running?`, 0);
+    throw new ApiError(UNREACHABLE, 0);
   }
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as ErrorBody | null;
+    // The dev proxy answers 500 with a non-JSON body when FastAPI is down.
+    if (!body && res.status >= 500) throw new ApiError(UNREACHABLE, res.status);
     throw new ApiError(messageFrom(body, res.status), res.status);
   }
   if (res.status === 204) return undefined as T;
