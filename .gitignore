@@ -1,0 +1,51 @@
+# --- Environment files (never commit real secrets) ---
+.env
+.env.*
+!.env.example
+!.env.local.example
+
+# --- Node / Next.js ---
+node_modules/
+.next/
+out/
+build/
+*.tsbuildinfo
+.netlify/
+.vercel/
+
+# --- Python ---
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# --- Local databases & user-generated content ---
+backend/data/
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+captures/
+uploads/
+
+# --- Logs ---
+logs/
+*.log
+npm-debug.log*
+
+# --- OS / editor ---
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# --- Secrets that sometimes land in repos ---
+*.pem
+credentials.json
+
+# --- Claude Code personal settings ---
+.claude/settings.local.json

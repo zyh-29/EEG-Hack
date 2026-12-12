@@ -1,0 +1,14 @@
+# Web framework
+fastapi==0.167.0
+uvicorn[standard]==0.56.0
+python-multipart==0.0.34
+
+# Validation & configuration
+pydantic==2.14.4
+pydantic-settings==2.16.4
+
+# Image validation
+pillow==13.0.0
+
+# Supabase (Postgres + Storage)
+supabase==2.34.1

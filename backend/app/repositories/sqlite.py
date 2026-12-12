@@ -1,0 +1,158 @@
+"""Local SQLite database used when STORAGE_MODE=local.
+
+The schema mirrors supabase/migrations/001_initial_schema.sql closely enough
+that services behave identically in both modes.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from app.repositories.base import Row
+
+logger = logging.getLogger(__name__)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS objects (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    category TEXT,
+    color TEXT,
+    description TEXT,
+    metadata TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_objects_user_name ON objects (user_id, lower(name));
+
+CREATE TABLE IF NOT EXISTS frames (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    storage_path TEXT NOT NULL,
+    captured_at TEXT NOT NULL,
+    location_name TEXT,
+    width INTEGER NOT NULL CHECK (width > 0),
+    height INTEGER NOT NULL CHECK (height > 0),
+    processing_status TEXT NOT NULL DEFAULT 'pending',
+    metadata TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    UNIQUE (id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_frames_user_captured ON frames (user_id, captured_at DESC);
+
+CREATE TABLE IF NOT EXISTS observations (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    object_id TEXT NOT NULL,
+    frame_id TEXT NOT NULL,
+    location_description TEXT,
+    nearby_objects TEXT NOT NULL DEFAULT '[]',
+    bounding_box TEXT,
+    confidence REAL NOT NULL CHECK (confidence >= 0 AND confidence <= 1),
+    source TEXT NOT NULL DEFAULT 'manual',
+    observed_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (object_id, user_id) REFERENCES objects (id, user_id) ON DELETE CASCADE,
+    FOREIGN KEY (frame_id, user_id) REFERENCES frames (id, user_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_obs_user_object_time ON observations (user_id, object_id, observed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_obs_frame ON observations (frame_id);
+CREATE INDEX IF NOT EXISTS idx_obs_user_time ON observations (user_id, observed_at DESC);
+
+CREATE TABLE IF NOT EXISTS search_history (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    query TEXT NOT NULL,
+    response TEXT,
+    related_observation_ids TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_search_user_time ON search_history (user_id, created_at DESC);
+"""
+
+JSON_COLUMNS = {"metadata", "nearby_objects", "bounding_box", "related_observation_ids"}
+
+
+class LocalDatabase:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self.connect() as conn:
+            conn.executescript(SCHEMA)
+        logger.info("Local SQLite database ready at %s", path)
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def ping(self) -> None:
+        with self.connect() as conn:
+            conn.execute("SELECT 1").fetchone()
+
+    # --- helpers -----------------------------------------------------------
+    def fetch_all(self, sql: str, params: tuple[Any, ...] = ()) -> list[Row]:
+        with self.connect() as conn:
+            return [decode_row(r) for r in conn.execute(sql, params).fetchall()]
+
+    def fetch_one(self, sql: str, params: tuple[Any, ...] = ()) -> Row | None:
+        with self.connect() as conn:
+            row = conn.execute(sql, params).fetchone()
+            return decode_row(row) if row else None
+
+    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> int:
+        with self.connect() as conn:
+            return conn.execute(sql, params).rowcount
+
+    def insert(self, table: str, row: Row) -> Row:
+        self.insert_many(table, [row])
+        return row
+
+    def insert_many(self, table: str, rows: list[Row]) -> list[Row]:
+        if not rows:
+            return []
+        columns = list(rows[0].keys())
+        sql = (
+            f"INSERT INTO {table} ({', '.join(columns)}) "
+            f"VALUES ({', '.join('?' for _ in columns)})"
+        )
+        with self.connect() as conn:  # single transaction
+            conn.executemany(sql, [tuple(encode(c, r[c]) for c in columns) for r in rows])
+        return rows
+
+
+def encode(column: str, value: Any) -> Any:
+    if column in JSON_COLUMNS and value is not None:
+        return json.dumps(value)
+    return value
+
+
+def decode_row(row: sqlite3.Row) -> Row:
+    out: Row = {}
+    for key in row.keys():
+        value = row[key]
+        if key in JSON_COLUMNS and isinstance(value, str):
+            value = json.loads(value)
+        out[key] = value
+    return out
+
+
+def placeholders(n: int) -> str:
+    return ", ".join("?" for _ in range(n))
