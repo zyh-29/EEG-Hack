@@ -23,8 +23,11 @@ import {
 } from "./sim";
 import { matchItems } from "./search";
 import { drawFloor, readPalette, viewTransform, type Palette } from "./draw";
+import { House3D } from "./house-3d";
+import type { HouseScene } from "./scene3d";
 
 type View = "1" | "2" | "both";
+type Mode = "3d" | "2d";
 type Speed = "1" | "10" | "60";
 
 interface UiSnapshot {
@@ -65,7 +68,8 @@ interface Result {
 export function HomeSimulator() {
   const [sim] = useState(() => createSim(20261212));
   const [ui, setUi] = useState<UiSnapshot>(() => snapshot(sim));
-  const [view, setView] = useState<View>("1");
+  const [mode, setMode] = useState<Mode>("3d");
+  const [view, setView] = useState<View>("both");
   const [speed, setSpeed] = useState<Speed>("10");
   const [paused, setPaused] = useState(false);
   const [showTruth, setShowTruth] = useState(true);
@@ -75,6 +79,7 @@ export function HomeSimulator() {
 
   const canvases = useRef(new Map<string, HTMLCanvasElement>());
   const snapRef = useRef<HTMLCanvasElement | null>(null);
+  const sceneRef = useRef<HouseScene | null>(null);
   const opts = useRef({ speed: 10, paused: false, showTruth: true, itemId: null as string | null });
 
   useEffect(() => {
@@ -105,6 +110,8 @@ export function HomeSimulator() {
 
       const k = o.itemId ? sim.knowledge[o.itemId] : null;
       const highlight = k && o.itemId ? { itemId: o.itemId, floor: k.floor, x: k.x, y: k.y } : null;
+
+      sceneRef.current?.frame(sim, { showTruth: o.showTruth, itemId: o.itemId, knowledge: k ?? null, now });
 
       for (const [key, canvas] of canvases.current) {
         palette ??= readPalette(canvas);
@@ -181,10 +188,17 @@ export function HomeSimulator() {
     (itemId: string, query: string, alternatives: string[] = []) => {
       setResult({ query, itemId, alternatives });
       const k = sim.knowledge[itemId];
-      if (k) setView((v) => (v === "both" ? v : (String(k.floor) as View)));
+      if (!k) return;
+      if (mode === "3d") {
+        // Fly to the spot first, so the floor switch doesn't reframe the camera.
+        sceneRef.current?.focus(k);
+        setView(String(k.floor) as View);
+      } else setView((v) => (v === "both" ? v : (String(k.floor) as View)));
     },
-    [sim],
+    [sim, mode],
   );
+
+  const pickFromView = useCallback((id: string) => showItem(id, ITEM_BY_ID[id].name), [showItem]);
 
   const search = (query: string) => {
     const matches = matchItems(query);
@@ -306,37 +320,63 @@ export function HomeSimulator() {
         {/* Floor plan */}
         <div className="min-w-0 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <Segmented<View>
-              label="Floor"
-              value={view}
-              onChange={setView}
-              options={[
-                { value: "1", label: "Floor 1" },
-                { value: "2", label: "Floor 2" },
-                { value: "both", label: "Both" },
-              ]}
-              className="w-64"
-            />
+            <div className="flex flex-wrap items-center gap-2">
+              <Segmented<Mode>
+                label="View"
+                value={mode}
+                onChange={setMode}
+                options={[
+                  { value: "3d", label: "3D" },
+                  { value: "2d", label: "2D" },
+                ]}
+                className="w-28"
+              />
+              <Segmented<View>
+                label="Floor"
+                value={view}
+                onChange={setView}
+                options={
+                  mode === "3d"
+                    ? [
+                        { value: "both", label: "Both floors" },
+                        { value: "1", label: "Floor 1" },
+                        { value: "2", label: "Floor 2" },
+                      ]
+                    : [
+                        { value: "1", label: "Floor 1" },
+                        { value: "2", label: "Floor 2" },
+                        { value: "both", label: "Both" },
+                      ]
+                }
+                className="w-72 max-w-full"
+              />
+            </div>
             <label className="flex items-center gap-2 text-xs text-muted">
               <input type="checkbox" checked={showTruth} onChange={(e) => setShowTruth(e.target.checked)} className="accent-[var(--accent)]" />
               Show where things really are
             </label>
           </div>
-          <div className={cn("grid gap-3", view === "both" && "xl:grid-cols-2")}>
-            {floors.map((floor) => (
-              <Card key={`${view}-${floor}`} className="overflow-hidden p-2">
-                {view === "both" && <div className="px-2 pt-1 pb-2 text-xs font-medium text-muted">Floor {floor}</div>}
-                <canvas
-                  ref={(el) => registerCanvas(`${floor}:${view}`, el)}
-                  onClick={(e) => onCanvasClick(floor, e)}
-                  className="block w-full cursor-pointer rounded-xl"
-                  style={{ aspectRatio: ASPECT }}
-                  aria-label={`Floor ${floor} plan`}
-                />
-              </Card>
-            ))}
-          </div>
-          <Legend />
+          {mode === "3d" ? (
+            <Card className="overflow-hidden p-2">
+              <House3D sceneRef={sceneRef} view={view} onPick={pickFromView} />
+            </Card>
+          ) : (
+            <div className={cn("grid gap-3", view === "both" && "xl:grid-cols-2")}>
+              {floors.map((floor) => (
+                <Card key={`${view}-${floor}`} className="overflow-hidden p-2">
+                  {view === "both" && <div className="px-2 pt-1 pb-2 text-xs font-medium text-muted">Floor {floor}</div>}
+                  <canvas
+                    ref={(el) => registerCanvas(`${floor}:${view}`, el)}
+                    onClick={(e) => onCanvasClick(floor, e)}
+                    className="block w-full cursor-pointer rounded-xl"
+                    style={{ aspectRatio: ASPECT }}
+                    aria-label={`Floor ${floor} plan`}
+                  />
+                </Card>
+              ))}
+            </div>
+          )}
+          <Legend mode={mode} />
           <Card>
             <CardHeader title="Who's where" />
             <ul className="grid gap-x-4 gap-y-1.5 px-5 pb-4 sm:grid-cols-2">
@@ -510,7 +550,26 @@ function MemoryFeed({ memory, onPick }: { memory: MemoryEntry[]; onPick: (id: st
   );
 }
 
-function Legend() {
+function Legend({ mode }: { mode: Mode }) {
+  if (mode === "3d") {
+    return (
+      <div className="flex flex-wrap gap-x-4 gap-y-1.5 px-1 text-[12px] text-subtle">
+        <span className="flex items-center gap-1.5">
+          <span className="size-2.5 rounded-sm bg-accent" /> Camera and its view cone
+        </span>
+        <span className="flex items-center gap-1.5">
+          <span className="size-2.5 rounded-full bg-danger" /> Pin: Recall&apos;s last-known spot
+        </span>
+        <span className="flex items-center gap-1.5">
+          <span className="size-2.5 rounded-full border-2 border-warning" /> Ring: where it really is
+        </span>
+        <span className="flex items-center gap-1.5">
+          <span className="size-2.5 border border-fg" /> Box and name: a camera sees them
+        </span>
+        <span>Striped rooms: no camera (purple: private on purpose).</span>
+      </div>
+    );
+  }
   return (
     <div className="flex flex-wrap gap-x-4 gap-y-1.5 px-1 text-[12px] text-subtle">
       <span className="flex items-center gap-1.5">
