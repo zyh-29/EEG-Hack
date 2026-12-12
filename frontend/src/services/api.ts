@@ -128,6 +128,15 @@ export const api = {
     if (cameraName?.trim()) form.append("camera_name", cameraName.trim());
     return request<WatchFrameResponse>("/api/watch/frame", { method: "POST", body: form });
   },
+  /** Extra small frame for the live view while someone watches (not analyzed or stored). */
+  watchLiveFrame: (image: Blob, deviceId: string) => {
+    const form = new FormData();
+    form.append("image", image, "live.jpg");
+    form.append("device_id", deviceId);
+    return request<{ live_viewer: boolean }>("/api/watch/live-frame", { method: "POST", body: form });
+  },
+  /** MJPEG stream URL of a camera's live view (play it in an <img>). */
+  cameraStreamUrl: (deviceId: string) => `${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/stream`,
   listCameras: () => request<CameraList>("/api/watch/cameras"),
   forgetCamera: (deviceId: string) =>
     request<void>(`/api/watch/cameras/${encodeURIComponent(deviceId)}`, { method: "DELETE" }),

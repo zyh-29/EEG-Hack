@@ -53,11 +53,15 @@ def open_source(source: str) -> cv2.VideoCapture:
     return cap
 
 
-def encode(frame, max_width: int) -> bytes:
+LIVE_FRAME_SECONDS = 0.1  # ~10 frames/s for the live view while someone watches
+LIVE_MAX_WIDTH = 640
+
+
+def encode(frame, max_width: int, quality: int = 80) -> bytes:
     h, w = frame.shape[:2]
     if w > max_width:
         frame = cv2.resize(frame, (max_width, round(h * max_width / w)), interpolation=cv2.INTER_AREA)
-    ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not ok:
         raise RuntimeError("JPEG encoding failed")
     return buf.tobytes()
@@ -82,6 +86,7 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _stop)
 
     url = f"{args.api.rstrip('/')}/api/watch/frame"
+    live_url = f"{args.api.rstrip('/')}/api/watch/live-frame"
     form = {"device_id": args.id, "camera_name": args.name or "", "location_name": args.location or ""}
     session = requests.Session()
     cap: cv2.VideoCapture | None = None
@@ -132,9 +137,25 @@ def main() -> int:
             time.sleep(3)
             continue
 
-        # Someone is watching live on the Cameras page: send faster (max 2 fps).
-        interval = min(args.interval, 0.5) if watched else args.interval
-        time.sleep(max(0.0, interval - (time.monotonic() - started)))
+        # Someone is watching live on the Cameras page: until the next analysis
+        # frame is due, send small video-only frames (~10/s, not analyzed).
+        while watched and running and time.monotonic() - started < args.interval:
+            tick = time.monotonic()
+            cap.grab()
+            ok, frame = cap.retrieve()
+            if not ok or frame is None:
+                break
+            try:
+                res = session.post(
+                    live_url, data={"device_id": args.id},
+                    files={"image": ("live.jpg", encode(frame, LIVE_MAX_WIDTH, 60), "image/jpeg")}, timeout=5,
+                )
+                res.raise_for_status()
+                watched = bool(res.json().get("live_viewer"))
+            except (requests.RequestException, ValueError):
+                break
+            time.sleep(max(0.0, LIVE_FRAME_SECONDS - (time.monotonic() - tick)))
+        time.sleep(max(0.0, args.interval - (time.monotonic() - started)))
 
     if cap is not None:
         cap.release()

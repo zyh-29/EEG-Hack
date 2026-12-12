@@ -82,7 +82,7 @@ The station page is built to run unattended:
 - It restarts the camera if it drops, and keeps retrying if the computer goes offline.
 - It remembers its name and ID across reloads.
 - **Dim** blacks out the display to save power while it keeps watching.
-- **Watch live:** on the **Cameras** page, click a camera to watch it (about 2 frames/s while you watch). People are blurred and live frames are never saved. The phone shows **Viewed live** while someone is watching.
+- **Watch live:** on the **Cameras** page, click a camera to watch it. While you watch, the camera sends extra small frames (about 10/s) that the laptop receives as a stream, separate from the 1/s analysis. Live frames are never saved; people are blurred only if `PRIVACY_BLUR_PEOPLE` is on. The phone shows **Viewed live** while someone is watching.
 
 Phones pause the camera for background tabs, so leave the page open and on screen. If the screen still sleeps, turn off auto-lock.
 

@@ -58,7 +58,8 @@ logger = logging.getLogger(__name__)
 MAX_DEVICES = 100  # cameras kept in memory per user; the longest-silent one is dropped first
 DETECTION_RETRY_SECONDS = 30.0
 RELABEL_IOU = 0.6  # a differently-labeled box overlapping this much is the same object
-LIVE_VIEWER_SECONDS = 5.0  # a live viewer counts as present this long after its last fetch
+LIVE_VIEWER_SECONDS = 5.0
+STREAM_MAX_SECONDS = 600.0  # a live viewer counts as present this long after its last fetch
 LIVE_MAX_WIDTH = 960  # after a detector error, wait before auto-retrying small changes
 ONLINE_SECONDS = 15  # a camera that sent a frame this recently counts as online
 THUMB_SIZE = (160, 120)  # enough resolution to notice an AirPods-sized change
@@ -98,6 +99,8 @@ class DeviceState:
     live_jpeg: tuple[int, bytes] | None = None
     live_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     viewer_until: float = 0.0  # monotonic; someone watched the live view recently
+    # Set (and replaced) whenever a new frame arrives; live streams wait on it.
+    frame_event: asyncio.Event = field(default_factory=asyncio.Event)
     generation: int = 0  # bumped by reset(); an analysis started earlier is discarded
     retry_after: float = 0.0  # monotonic time; set after a detector failure
 
@@ -305,6 +308,51 @@ class WatchService:
         out.sort(key=lambda c: (not c.online, (c.name or c.device_id).lower()))
         return CameraList(cameras=out, online_seconds=ONLINE_SECONDS)
 
+    @staticmethod
+    def _publish(state: DeviceState, image: ValidatedImage) -> None:
+        """Make `image` the camera's newest frame and wake any live streams."""
+        state.latest = image
+        state.latest_seq += 1
+        event, state.frame_event = state.frame_event, asyncio.Event()
+        event.set()
+
+    def live_state(self, user_id: str, device_id: str) -> DeviceState | None:
+        return self._devices.get((user_id, device_id))
+
+    def live_frame(self, user_id: str, device_id: str, image: ValidatedImage) -> bool:
+        """A frame for the live view only (sent ~10/s while someone watches):
+        no motion check, no detection, nothing stored. Returns whether anyone
+        is still watching, so the camera knows when to stop sending them.
+        Only cameras already running Watch mode are accepted."""
+        state = self._devices.get((user_id, device_id))
+        if state is None:
+            return False
+        state.last_seen = datetime.now(UTC)
+        self._publish(state, image)
+        return time.monotonic() < state.viewer_until
+
+    async def stream(self, user_id: str, device_id: str):
+        """Yield each new live-view JPEG as it arrives (for an MJPEG stream).
+        Ends when the camera goes away or after STREAM_MAX_SECONDS (the viewer
+        reconnects); the HTTP layer stops it when the viewer disconnects."""
+        last_seq = -1
+        deadline = time.monotonic() + STREAM_MAX_SECONDS
+        while time.monotonic() < deadline:
+            state = self._devices.get((user_id, device_id))
+            if state is None:
+                return
+            state.viewer_until = time.monotonic() + LIVE_VIEWER_SECONDS
+            if state.latest is not None and state.latest_seq != last_seq:
+                last_seq = state.latest_seq
+                data = await self.live(user_id, device_id)
+                if data:
+                    yield data
+                continue
+            try:
+                await asyncio.wait_for(state.frame_event.wait(), timeout=2.0)
+            except TimeoutError:
+                pass  # no frame for a while; loop to refresh viewer_until
+
     async def live(self, user_id: str, device_id: str) -> bytes | None:
         """Newest frame as a JPEG for the live view, people blurred.
 
@@ -319,6 +367,14 @@ class WatchService:
             seq, image = state.latest_seq, state.latest
             if state.live_jpeg and state.live_jpeg[0] == seq:
                 return state.live_jpeg[1]
+            if (
+                not self.settings.privacy_blur_people
+                and image.format == "JPEG"
+                and image.width <= LIVE_MAX_WIDTH
+            ):
+                # Nothing to blur and already small: forward the camera's JPEG as is.
+                state.live_jpeg = (seq, image.data)
+                return image.data
             people: list = []
             keep: list = []
             if self.settings.privacy_blur_people:
@@ -390,8 +446,7 @@ class WatchService:
         state = self._state(user_id, device_id)
         state.last_seen = datetime.now(UTC)
         state.frames_received += 1
-        state.latest = image
-        state.latest_seq += 1
+        self._publish(state, image)
         state.location_name = location_name or state.location_name
         state.name = camera_name or state.name
         if state.lock.locked():

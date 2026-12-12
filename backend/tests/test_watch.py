@@ -442,3 +442,41 @@ def test_label_flip_on_same_box_is_not_a_change() -> None:
                    person_present=False, confirm_misses=2)
     assert d.changed == [] and d.disappeared == []
     assert [t.name for t in d.scene] == ["phone"]  # keeps the more confident name
+
+
+def test_live_frames_stream_to_viewer(watch_env, make_image: Img) -> None:
+    import asyncio
+
+    client, vision = watch_env
+    vision.detections = [det("laptop", 0.5, 0.3)]
+    form = {"device_id": "phone-1"}
+
+    def live_frame(box):
+        img = make_image(box=box)
+        return client.post("/api/watch/live-frame", files={"image": ("f.jpg", img, "image/jpeg")}, data=form)
+
+    assert client.post("/api/watch/live-frame", files={"image": ("f.jpg", make_image(box=(20, 20)), "image/jpeg")},
+                       data={"device_id": "unknown"}).json() == {"live_viewer": False}  # not watching: ignored
+    send(client, make_image(box=(20, 140)))
+    assert live_frame((30, 30)).json() == {"live_viewer": False}  # nobody watching yet
+    assert client.get("/api/watch/cameras/nope/stream").status_code == 404
+
+    watch = client.app.state.container.watch
+    user = next(iter(watch._devices))[0]
+
+    async def two_frames() -> list[bytes]:
+        gen = watch.stream(user, "phone-1")
+        first = await gen.__anext__()  # current frame right away
+        assert watch.live_frame(user, "phone-1", validate(make_image(box=(60, 60))))  # viewer now active
+        second = await asyncio.wait_for(gen.__anext__(), 2)  # pushed as soon as it arrives
+        await gen.aclose()
+        return [first, second]
+
+    first, second = asyncio.run(two_frames())
+    assert first != second and second[:2] == b"\xff\xd8"
+
+
+def validate(data: bytes):
+    from app.utils.image_processing import validate_image
+
+    return validate_image(data, 10_000_000)

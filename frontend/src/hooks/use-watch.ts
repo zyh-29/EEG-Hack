@@ -6,7 +6,11 @@ import type { ChangeEvent, Frame, TrackedObject, WatchPhase } from "@/types";
 
 const INTERVAL_MS = 1000;
 const ERROR_BACKOFF_MS = 3000;
-const LIVE_INTERVAL_MS = 500; // while someone watches this camera live
+// While someone watches this camera live, a second loop sends small frames
+// just for the video (not analyzed), independent of the 1/s analysis loop.
+const LIVE_FRAME_MS = 100; // up to ~10 frames/s
+const LIVE_MAX_WIDTH = 640;
+const LIVE_QUALITY = 0.6;
 const MAX_WIDTH = 960; // enough for detection, small enough to send every second
 const MAX_LOG = 50;
 
@@ -76,7 +80,6 @@ export function useWatch({ capture, deviceId, locationName, cameraName }: Option
           if (runId.current !== id) return;
           setError(null);
           setLastContact(Date.now());
-          if (res.live_viewer) delay = LIVE_INTERVAL_MS;
           setLiveViewer(res.live_viewer);
           setPhase(res.phase);
           setMotion(res.motion);
@@ -119,6 +122,36 @@ export function useWatch({ capture, deviceId, locationName, cameraName }: Option
     setScene([]);
     setPhase(null);
   }, [deviceId]);
+
+  // Live video loop: runs only while the backend says someone is watching.
+  useEffect(() => {
+    if (!running || !liveViewer) return;
+    let alive = true;
+    const loop = async () => {
+      while (alive) {
+        const started = performance.now();
+        try {
+          const blob = await capture(LIVE_QUALITY, LIVE_MAX_WIDTH);
+          const res = await api.watchLiveFrame(blob, deviceId);
+          if (!alive) return;
+          if (!res.live_viewer) {
+            setLiveViewer(false); // viewer closed: back to analysis frames only
+            return;
+          }
+        } catch {
+          if (!alive) return;
+          await new Promise((r) => setTimeout(r, ERROR_BACKOFF_MS));
+          continue;
+        }
+        const elapsed = performance.now() - started;
+        await new Promise((r) => setTimeout(r, Math.max(0, LIVE_FRAME_MS - elapsed)));
+      }
+    };
+    void loop();
+    return () => {
+      alive = false;
+    };
+  }, [running, liveViewer, capture, deviceId]);
 
   // Stop the loop when the component unmounts (navigating away).
   useEffect(() => () => {
