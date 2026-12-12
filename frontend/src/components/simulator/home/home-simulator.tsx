@@ -282,7 +282,7 @@ export function HomeSimulator() {
         >
           <span>
             {hideState.done
-              ? `${personName(hideState.personId)} put your ${hideItemName} somewhere. Now ask Recall where it is.`
+              ? `${personName(hideState.personId)} put your ${hideItemName} somewhere. Now ask Recall where ${/s$/.test(hideItemName ?? "") ? "they are" : "it is"}.`
               : `${personName(hideState.personId)} is moving your ${hideItemName}…`}
           </span>
           {hideState.done && (
@@ -291,10 +291,10 @@ export function HomeSimulator() {
               variant="secondary"
               onClick={() => {
                 setBarKey((k) => k + 1);
-                search(`Where is my ${hideItemName}?`);
+                search(`Where ${/s$/.test(hideItemName ?? "") ? "are" : "is"} my ${hideItemName}?`);
               }}
             >
-              Where is my {hideItemName}?
+              Where {/s$/.test(hideItemName ?? "") ? "are" : "is"} my {hideItemName}?
             </Button>
           )}
         </div>
