@@ -274,3 +274,14 @@ def test_rebaseline_keeps_camera_listed(watch_env, make_image: Img) -> None:
     assert client.delete("/api/watch/state", params={"device_id": "cam-1"}).status_code == 204
     cam = client.get("/api/watch/cameras").json()["cameras"][0]
     assert cam["name"] == "Desk phone" and cam["scene"] == []
+
+
+def test_camera_registry_is_bounded(watch_env, make_image: Img, monkeypatch) -> None:
+    import app.services.watch_service as ws
+
+    client, vision = watch_env
+    monkeypatch.setattr(ws, "MAX_DEVICES", 3)
+    for i in range(5):
+        _send_as(client, make_image(box=(20, 140)), f"cam-{i}", f"Cam {i}", "Desk")
+    ids = {c["device_id"] for c in client.get("/api/watch/cameras").json()["cameras"]}
+    assert ids == {"cam-2", "cam-3", "cam-4"}  # the oldest two were dropped

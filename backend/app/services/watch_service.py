@@ -53,6 +53,7 @@ from app.utils.spatial import center_distance, containment, describe_position, i
 
 logger = logging.getLogger(__name__)
 
+MAX_DEVICES = 100  # cameras kept in memory; the longest-silent one is dropped first
 ONLINE_SECONDS = 15  # a camera that sent a frame this recently counts as online
 THUMB_SIZE = (160, 120)  # enough resolution to notice an AirPods-sized change
 
@@ -195,7 +196,15 @@ class WatchService:
         self._devices: dict[tuple[str, str], DeviceState] = {}
 
     def _state(self, user_id: str, device_id: str) -> DeviceState:
-        return self._devices.setdefault((user_id, device_id), DeviceState())
+        key = (user_id, device_id)
+        if key not in self._devices and len(self._devices) >= MAX_DEVICES:
+            # Bound memory: drop the camera that has been silent the longest
+            # (never one that is mid-analysis).
+            idle = [k for k, st in self._devices.items() if not st.lock.locked()]
+            if idle:
+                oldest = min(idle, key=lambda k: self._devices[k].last_seen or datetime.min.replace(tzinfo=UTC))
+                del self._devices[oldest]
+        return self._devices.setdefault(key, DeviceState())
 
     def reset(self, user_id: str, device_id: str) -> None:
         """Forget the tracked scene (next frame = new baseline); keep the camera listed."""
