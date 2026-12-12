@@ -2,7 +2,9 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
+  Box,
   Cctv,
+  Map as MapIcon,
   Eye,
   Library,
   EyeOff,
@@ -33,6 +35,7 @@ export function WarehouseSimulator() {
   const [engine] = useState(() => new WarehouseEngine());
   const snap = useSyncExternalStore(engine.subscribe, engine.getSnapshot, () => null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const host3dRef = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<Tab>("locate");
 
   useEffect(() => engine.start(), [engine]);
@@ -40,8 +43,13 @@ export function WarehouseSimulator() {
     const c = canvasRef.current;
     return c ? engine.attach(c) : undefined;
   }, [engine]);
+  useEffect(() => {
+    const h = host3dRef.current;
+    return h ? engine.attach3d(h) : undefined;
+  }, [engine]);
 
   const drawing = snap?.mode === "draw";
+  const show3d = !drawing && (snap?.view ?? "3d") === "3d";
   useEffect(() => {
     if (!drawing) return;
     const onKey = (e: KeyboardEvent) => {
@@ -88,6 +96,17 @@ export function WarehouseSimulator() {
             />
           </>
         )}
+        {!drawing && snap?.webgl !== false && (
+          <Segmented
+            label="View"
+            value={snap?.view ?? "3d"}
+            onChange={(v) => engine.setView(v)}
+            options={[
+              { value: "3d", label: "3D", icon: <Box className="size-3.5" /> },
+              { value: "2d", label: "2D", icon: <MapIcon className="size-3.5" /> },
+            ]}
+          />
+        )}
         <div className="ml-auto flex items-center gap-4 text-xs">
           <span className="text-subtle">
             Sim time <span className="font-mono text-sm font-semibold text-fg tabular-nums">{snap ? formatClock(snap.t) : "--:--:--"}</span>
@@ -100,7 +119,24 @@ export function WarehouseSimulator() {
           {drawing && snap && <DrawBar snap={snap} engine={engine} />}
 
           <Card className="overflow-hidden p-2 sm:p-3">
-            <div className="relative">
+            <div className={cn("relative aspect-[4/3] max-h-[78vh] min-h-72 w-full overflow-hidden rounded-xl", !show3d && "hidden")}>
+              <div ref={host3dRef} className="absolute inset-0" aria-label="3D model of the simulated warehouse" role="img" />
+              {snap && (
+                <div className="absolute top-2 left-2 flex gap-1">
+                  <ViewButton onClick={() => engine.preset("overview")}>Overview</ViewButton>
+                  <ViewButton onClick={() => engine.preset("iso")}>Isometric</ViewButton>
+                </div>
+              )}
+              <p className="pointer-events-none absolute right-2 bottom-2 hidden rounded-full bg-surface/80 px-2 py-1 text-[11px] text-subtle sm:block">
+                Drag to orbit · pinch or scroll to zoom · right-drag or two fingers to pan · tap a rack
+              </p>
+              {!snap && (
+                <div className="absolute inset-0 flex items-center justify-center">
+                  <Spinner className="size-5" />
+                </div>
+              )}
+            </div>
+            <div className={cn("relative", show3d && "hidden")}>
               <canvas
                 ref={canvasRef}
                 className={cn("block w-full", drawing ? "cursor-crosshair touch-none" : "cursor-pointer")}
@@ -319,6 +355,14 @@ function DrawBar({ snap, engine }: { snap: Snapshot; engine: WarehouseEngine }) 
         {hint} Coverage now: <span className="font-semibold text-fg">{Math.round(snap.coverage * 100)}%</span> of bays.
       </p>
     </Card>
+  );
+}
+
+function ViewButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+  return (
+    <button type="button" onClick={onClick} className="pressable rounded-full bg-surface/90 px-3 py-1.5 text-xs font-medium text-fg shadow-sm backdrop-blur">
+      {children}
+    </button>
   );
 }
 
