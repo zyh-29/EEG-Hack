@@ -26,11 +26,13 @@ function describeError(err: unknown): string {
  */
 export function useCamera() {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const generation = useRef(0);
   const streamRef = useRef<MediaStream | null>(null);
   const [status, setStatus] = useState<CameraStatus>("idle");
   const [error, setError] = useState<string | null>(null);
 
   const stop = useCallback(() => {
+    generation.current++;
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
@@ -39,6 +41,12 @@ export function useCamera() {
 
   /** Returns true once the stream is live. `facing`: back ("environment") or front ("user") camera. */
   const start = useCallback(async (facing: "environment" | "user" = "environment"): Promise<boolean> => {
+    const id = ++generation.current;
+    if (!window.isSecureContext) {
+      setError("Camera access requires a secure context. Open the trusted HTTPS address for this computer’s LAN IP.");
+      setStatus("error");
+      return false;
+    }
     if (!navigator.mediaDevices?.getUserMedia) {
       setError("This browser does not support camera access. Use an up-to-date Chrome, Safari or Firefox over localhost or HTTPS.");
       setStatus("error");
@@ -51,6 +59,10 @@ export function useCamera() {
         video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: facing },
         audio: false,
       });
+      if (generation.current !== id) {
+        stream.getTracks().forEach((track) => track.stop());
+        return false;
+      }
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = stream;
       // The OS can end the stream (camera taken by another app, device sleep).
@@ -66,9 +78,11 @@ export function useCamera() {
         videoRef.current.srcObject = stream;
         await videoRef.current.play();
       }
+      if (generation.current !== id) return false;
       setStatus("active");
       return true;
     } catch (err) {
+      if (generation.current !== id) return false;
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
       setError(describeError(err));
@@ -78,23 +92,35 @@ export function useCamera() {
   }, []);
 
   /** Grab the current frame as a JPEG blob via an offscreen canvas (optionally downscaled). */
-  const capture = useCallback(async (quality = 0.9, maxWidth?: number): Promise<Blob> => {
+  const captureFrame = useCallback(async (quality = 0.9, maxWidth?: number) => {
     const video = videoRef.current;
-    if (!video || !video.videoWidth) throw new Error("Camera is not ready yet.");
+    if (!video || !streamRef.current?.active || video.readyState < 2 || !video.videoWidth) throw new Error("Camera is not ready yet.");
+    if (streamRef.current.getVideoTracks()[0]?.muted || video.paused) {
+      throw new Error("Camera paused. Unlock the phone and return to the station.");
+    }
     const scale = maxWidth && video.videoWidth > maxWidth ? maxWidth / video.videoWidth : 1;
     const canvas = document.createElement("canvas");
     canvas.width = Math.round(video.videoWidth * scale);
     canvas.height = Math.round(video.videoHeight * scale);
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("Canvas is not supported in this browser.");
+    const capturedAt = new Date().toISOString();
+    const angle = window.screen.orientation?.angle;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    return new Promise((resolve, reject) =>
+    const blob = await new Promise<Blob>((resolve, reject) =>
       canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Could not encode frame."))), "image/jpeg", quality),
     );
+    return { blob, capturedAt, angle, width: canvas.width, height: canvas.height };
   }, []);
 
-  // Stop tracks on unmount (navigating away) so the camera light turns off.
-  useEffect(() => () => streamRef.current?.getTracks().forEach((t) => t.stop()), []);
+  const capture = useCallback(async (quality?: number, maxWidth?: number) =>
+    (await captureFrame(quality, maxWidth)).blob, [captureFrame]);
 
-  return { videoRef, status, error, start, stop, capture };
+  // Stop tracks on unmount (navigating away) so the camera light turns off.
+  useEffect(() => () => {
+    generation.current++;
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+  }, []);
+
+  return { videoRef, status, error, start, stop, capture, captureFrame };
 }

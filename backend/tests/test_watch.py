@@ -480,3 +480,137 @@ def validate(data: bytes):
     from app.utils.image_processing import validate_image
 
     return validate_image(data, 10_000_000)
+
+
+def post_frame(client, image, device="phone-a", **metadata):
+    return client.post("/api/watch/frame", files={"image": ("frame.jpg", image, "image/jpeg")},
+                       data={"device_id": device, **metadata})
+
+
+def test_spatial_provenance_through_motion_idle_and_storage(watch_env, make_image):
+    client, vision = watch_env
+    vision.detections = [det("book", 0.2, 0.3)]
+    meta = dict(capture_session_id="run-a", environment_id="table", camera_role="camera_a",
+                captured_at="2025-01-01T07:00:00+02:00", screen_angle_deg=90)
+    image = make_image(size=(240, 320), box=(20, 20))
+    baseline = post_frame(client, image, frame_sequence=105, **meta).json()
+    src = baseline["latest_analyzed"]
+    assert src == baseline["latest_received"] == baseline["latest_stored"]
+    assert src["captured_at"] == "2025-01-01T05:00:00Z" and src["received_at"] != src["captured_at"]
+    assert (src["frame_width"], src["frame_height"]) == (240, 320)
+    assert src["calibration_ref"] is None and src["calibration_status"] == "uncalibrated"
+    assert baseline["spatial_observations"][0]["source"] == src
+    assert baseline["scene"][0]["source"] == src
+    stored = client.get(f"/api/memories/{baseline['frame']['id']}").json()
+    assert stored["metadata"]["frame_source"] == src
+    assert stored["observations"][0]["frame_id"] == stored["id"]
+    cached = post_frame(client, image, frame_sequence=106, **meta).json()
+    assert cached["latest_received"]["frame_sequence"] == 106
+    assert cached["latest_analyzed"] == cached["latest_stored"] == src
+    assert not cached["analyzed"] and cached["spatial_observations"] == baseline["spatial_observations"]
+    # A tracker may retain a box through occlusion. A measurement must never do so.
+    moved = make_image(size=(240, 320), box=(150, 200))
+    post_frame(client, moved, frame_sequence=107, **meta)
+    vision.detections = [det("person", .5, .5)]
+    occluded = post_frame(client, moved, frame_sequence=108, **meta).json()
+    assert occluded["analyzed"] and not occluded["stored"] and occluded["spatial_observations"] == []
+    assert occluded["scene"][0]["source"] == src and occluded["latest_stored"] == src
+    assert occluded["latest_analyzed"]["frame_sequence"] == 108
+    path = "/api/watch/cameras/phone-a/preview"
+    assert client.get(path, params={"source_received_at": src["received_at"]}).status_code == 409
+    assert client.get(path, params={"source_received_at": occluded["latest_analyzed"]["received_at"]}).status_code == 200
+    client.post("/api/watch/live-frame", files={"image": ("live.jpg", image)}, data={"device_id": "phone-a"})
+    card = client.get("/api/watch/cameras").json()["cameras"][0]
+    assert card["latest_received"] == occluded["latest_analyzed"] and card["frames_received"] == 4
+
+
+def test_admission_order_roles_and_legacy(watch_env, make_image):
+    client, _ = watch_env
+    img = make_image()
+    meta = dict(environment_id="demo", camera_role="camera_a")
+    def post(session, seq, device="a", **override):
+        return post_frame(client, img, device, capture_session_id=session, frame_sequence=seq, **(meta | override))
+    assert post("run1", 8).status_code == 200
+    assert post("run1", 8).status_code == post("run1", 7).status_code == 409
+    assert post("s2", 1, "b").status_code == 409
+    assert post("s2", 1, "b", environment_id="other").status_code == 200
+    assert post("run2", 1).status_code == 200
+    assert post("run1", 99).status_code == 409
+    legacy = post_frame(client, img, "legacy").json()["latest_analyzed"]
+    assert all(legacy[k] is None for k in ("capture_session_id", "frame_sequence", "captured_at", "camera_role"))
+    assert legacy["received_at"] and legacy["frame_width"] == 320
+    for fields in ({"frame_width": 12}, {"frame_sequence": 5}, {"captured_at": "2025-01-02T10:00:00"},
+                   {"camera_role": "camera_b"}, {"camera_role": "x", "environment_id": "zone"}):
+        assert post_frame(client, img, "invalid", **fields).status_code == 422
+    cards = {c["device_id"]: c for c in client.get("/api/watch/cameras").json()["cameras"]}
+    assert set(cards) == {"a", "b", "legacy"} and cards["a"]["frames_received"] == 2
+
+
+def test_three_concurrent_cameras_busy_disconnect_and_reconnect(watch_env, make_image):
+    import asyncio
+    from datetime import UTC, datetime, timedelta
+    from httpx import ASGITransport, AsyncClient
+
+    client, vision = watch_env
+    service = client.app.state.container.watch
+    images = {s: make_image(size=(300 + i * 10, 250)) for i, s in enumerate("abc")}
+    labels = {data: key for key, data in images.items()}
+
+    async def scenario():
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_a(image):
+            if image == images["a"]:
+                entered.set()
+                await release.wait()
+            return [det(labels[image], .2, .3)]
+
+        vision.detect_objects = slow_a
+        async with AsyncClient(transport=ASGITransport(app=client.app), base_url="http://recall") as http:
+            async def send_one(key, seq, session="run"):
+                res = await http.post("/api/watch/frame", files={"image": ("f.jpg", images[key])},
+                                      data={"device_id":key,"frame_sequence":str(seq),"capture_session_id":session,
+                                            "camera_role":"camera_" + key, "environment_id":"table"})
+                res.raise_for_status()
+                return res.json()
+
+            a = asyncio.create_task(send_one("a", 1))
+            await asyncio.wait_for(entered.wait(), 2)
+            try:
+                b, c, busy = await asyncio.wait_for(asyncio.gather(
+                    send_one("b", 1), send_one("c", 1), send_one("a", 2)), 3)
+                assert busy["phase"] == "busy" and busy["latest_analyzed"] is None
+                assert busy["latest_received"]["frame_sequence"] == 2
+                assert [x["spatial_observations"][0]["label"] for x in (b, c)] == ["b", "c"]
+            finally:
+                release.set()
+            done = await a
+            assert done["latest_received"]["frame_sequence"] == 2
+            assert done["latest_stored"]["frame_sequence"] == done["latest_analyzed"]["frame_sequence"] == 1
+            assert done["spatial_observations"][0]["label"] == "a"
+            await http.delete("/api/watch/state", params={"device_id":"b"})
+            uid = str(client.app.state.settings.dev_user_id)
+            service.live_state(uid, "b").last_seen = datetime.now(UTC) - timedelta(minutes=1)
+            cards = {x["device_id"]: x for x in (await http.get("/api/watch/cameras")).json()["cameras"]}
+            assert cards["b"]["analysis_stale"] and not cards["b"]["online"] and not cards["b"]["has_preview"]
+            assert all(cards[k]["online"] and not cards[k]["analysis_stale"] for k in "ac")
+            await asyncio.gather(send_one("a", 3), send_one("c", 2))
+            back = await send_one("b", 1, "reconnected")
+            assert back["analyzed"] and back["latest_analyzed"]["camera_role"] == "camera_b"
+            assert len((await http.get("/api/watch/cameras")).json()["cameras"]) == 3
+
+    asyncio.run(scenario())
+
+
+def test_failed_baseline_is_visible_and_bounded(watch_env, make_image):
+    client, vision = watch_env
+    calls = []
+    async def fail(image):
+        calls.append(1)
+        raise RuntimeError("scripted failure")
+    vision.detect_objects = fail
+    for seq in range(3):
+        body = post_frame(client, make_image(), capture_session_id="run", frame_sequence=seq).json()
+        assert body["analysis_error"] and body["latest_analyzed"] is None
+        assert not body["spatial_observations"] and not body["stored"]
+    assert len(calls) == 1

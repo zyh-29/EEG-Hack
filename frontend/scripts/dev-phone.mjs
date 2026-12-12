@@ -4,16 +4,19 @@
 // Phone browsers only allow camera access on HTTPS pages. This creates a
 // self-signed certificate for this machine's LAN address (once, with openssl,
 // into ./certificates/, which is gitignored) and starts `next dev` with it.
-// Nothing is exposed beyond your Wi-Fi network.
-import { execFileSync, spawn } from "node:child_process";
+// Use only on a trusted private network. The listener binds all interfaces.
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { parseArgs } from "node:util";
 import os from "node:os";
 import path from "node:path";
 
 const PORT = process.env.PORT ?? "3000";
 const dir = path.resolve("certificates");
-const key = path.join(dir, "phone-key.pem");
-const cert = path.join(dir, "phone-cert.pem");
+const { values } = parseArgs({ options: { cert: { type: "string" }, key: { type: "string" } } });
+if (Boolean(values.cert) !== Boolean(values.key)) throw new Error("Supply both --cert and --key.");
+const key = values.key ?? path.join(dir, "phone-key.pem");
+const cert = values.cert ?? path.join(dir, "phone-cert.pem");
 const stamp = path.join(dir, "phone-hosts.txt");
 
 const ips = Object.values(os.networkInterfaces())
@@ -26,7 +29,10 @@ if (!ips.length) {
 }
 
 const hosts = ["localhost", ...ips].join(",");
-const fresh = existsSync(cert) && existsSync(stamp) && readFileSync(stamp, "utf8") === hosts;
+const valid = existsSync(key) && existsSync(cert) &&
+  spawnSync("openssl", ["x509", "-in", cert, "-checkend", "60", "-noout"]).status === 0;
+if (values.cert && !valid) throw new Error("Check the supplied key and certificate paths and certificate expiry.");
+const fresh = values.cert || (valid && existsSync(stamp) && readFileSync(stamp, "utf8") === hosts);
 if (!fresh) {
   mkdirSync(dir, { recursive: true });
   const san = ["DNS:localhost", "IP:127.0.0.1", ...ips.map((ip) => `IP:${ip}`)].join(",");
@@ -42,10 +48,9 @@ if (!fresh) {
 console.log("\n  Stop any other `npm run dev` in this folder first (only one can run).");
 console.log("  Keep the backend running on port 8000.\n");
 console.log("  Open on your phone (same Wi-Fi):");
-for (const ip of ips) console.log(`    https://${ip}:${PORT}/camera`);
-console.log("\n  The certificate is self-signed, so the phone warns once:");
-console.log("    iPhone Safari: Show Details > visit this website");
-console.log("    Android Chrome: Advanced > Proceed\n");
+for (const ip of ips) console.log(`    https://${ip}:${PORT}/station`);
+console.log("  Use a private LAN. Each phone must trust the certificate for its exact LAN address.");
+console.log("  See docs/stage1-multi-camera.md for iOS/Android trust and the three-phone checklist.\n");
 
 const child = spawn(
   "npx",

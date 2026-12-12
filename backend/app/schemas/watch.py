@@ -11,7 +11,29 @@ WatchPhase = Literal["baseline", "idle", "motion", "settling", "analyzed", "busy
 ChangeKind = Literal["appeared", "moved", "disappeared"]
 
 
+CameraRole = Literal["camera_a", "camera_b", "camera_c"]
+
+
+class CameraSpatialConfig(BaseModel):
+    environment_id: str | None = None
+    camera_role: CameraRole | None = None
+    calibration_ref: str | None = None
+    calibration_status: Literal["uncalibrated"] = "uncalibrated"
+
+
+class FrameSource(CameraSpatialConfig):
+    device_id: str
+    capture_session_id: str | None = None
+    frame_sequence: int | None = None
+    captured_at: datetime | None = None
+    received_at: datetime
+    frame_width: int
+    frame_height: int
+    screen_angle_deg: int | None = None
+
+
 class ChangeEvent(BaseModel):
+    source: FrameSource | None = None
     kind: ChangeKind
     object_name: str
     location: str | None = None
@@ -21,13 +43,29 @@ class ChangeEvent(BaseModel):
 
 
 class TrackedObjectOut(BaseModel):
+    source: FrameSource | None = None
     name: str
     confidence: float
     location: str | None = None
     bounding_box: BoundingBox
 
 
-class WatchFrameResponse(BaseModel):
+class SpatialObservation(BaseModel):
+    source: FrameSource
+    label: str
+    confidence: float = Field(ge=0, le=1)
+    bounding_box: BoundingBox
+
+
+class FrameState(BaseModel):
+    latest_received: FrameSource | None = None
+    latest_analyzed: FrameSource | None = None
+    latest_stored: FrameSource | None = None
+    spatial_observations: list[SpatialObservation] = Field(default_factory=list)
+    analysis_error: str | None = None
+
+
+class WatchFrameResponse(FrameState):
     device_id: str
     phase: WatchPhase
     motion: float = Field(description="Mean pixel change vs. previous frame (0-255)")
@@ -45,7 +83,7 @@ class WatchFrameResponse(BaseModel):
     )
 
 
-class WatchStatus(BaseModel):
+class WatchStatus(FrameState):
     device_id: str
     active: bool
     phase: WatchPhase | None = None
@@ -53,7 +91,7 @@ class WatchStatus(BaseModel):
     seconds_since_analysis: float | None = None
 
 
-class CameraOut(BaseModel):
+class CameraOut(FrameState):
     """One watching camera (phone browser or CCTV/IP stream) as the backend sees it."""
 
     device_id: str
@@ -69,6 +107,8 @@ class CameraOut(BaseModel):
     person_present: bool = False
     scene: list[TrackedObjectOut] = Field(default_factory=list)
     has_preview: bool = False
+    analysis_busy: bool = False
+    analysis_stale: bool = True
 
 
 class CameraList(BaseModel):
