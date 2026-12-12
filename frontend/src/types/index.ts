@@ -90,8 +90,65 @@ export interface SearchResponse {
   bounding_box: BoundingBox | null;
   source: ObservationSource | null;
   keywords: string[];
+  matched_by: "name" | "meaning" | null;
   llm_mode: string;
   related_observations: Observation[];
+  camera: SightingCamera | null;
+}
+
+/** An alerted item moved or disappeared on a camera. */
+export interface AlertEvent {
+  id: string;
+  object_name: string;
+  kind: "disappeared" | "moved";
+  location: string | null;
+  previous_location: string | null;
+  camera_name: string | null;
+  location_name: string | null;
+  frame_id: string;
+  at: string;
+}
+
+export interface AlertFeed {
+  rules: string[];
+  events: AlertEvent[];
+  cursor: string | null;
+}
+
+/** One reference photo of an item the user taught Recall. */
+export interface ItemSample {
+  id: string;
+  image_url: string;
+  source: "photo" | "correction";
+  created_at: string;
+}
+
+export interface Item {
+  name: string;
+  samples: ItemSample[];
+}
+
+export interface ItemList {
+  status: "ready" | "not_loaded" | "error" | "disabled";
+  items: Item[];
+}
+
+/** A camera that saved memories (device_id null = manual captures). */
+export interface MemorySource {
+  device_id: string | null;
+  name: string | null;
+  frames: number;
+  last_captured_at: string | null;
+}
+
+/** Camera whose frame holds the latest sighting, and what it sees right now. */
+export interface SightingCamera {
+  device_id: string;
+  name: string | null;
+  location_name: string | null;
+  online: boolean;
+  /** true: in view now · false: camera looked since and it's gone · null: unknown */
+  still_in_view: boolean | null;
 }
 
 export interface HealthResponse {
@@ -106,6 +163,8 @@ export interface HealthResponse {
   llm_mode: string;
   vision_status: "not_loaded" | "loading" | "ready" | "error";
   vision_error: string | null;
+  semantic_search: "off" | "not_loaded" | "ready" | "error";
+  item_recognition: "off" | "not_loaded" | "ready" | "error";
   dev_auth: boolean;
   errors: string[];
 }
@@ -147,6 +206,7 @@ export interface WatchFrameResponse {
   vision_mode: string;
   vision_status: string;
   message: string;
+  live_viewer: boolean;
 }
 
 export interface CaptureInput {
@@ -156,4 +216,25 @@ export interface CaptureInput {
   objectLabel?: string;
   capturedAt?: Date;
   includeDemoDetections?: boolean;
+}
+
+export interface CameraInfo {
+  device_id: string;
+  name: string | null;
+  location_name: string | null;
+  online: boolean;
+  phase: WatchPhase | null;
+  last_seen: string | null;
+  last_analysis: string | null;
+  last_change: string | null;
+  frames_received: number;
+  changes_stored: number;
+  person_present: boolean;
+  scene: TrackedObject[];
+  has_preview: boolean;
+}
+
+export interface CameraList {
+  cameras: CameraInfo[];
+  online_seconds: number;
 }

@@ -9,7 +9,7 @@ from uuid import UUID
 from fastapi import APIRouter, Query, Response, status
 
 from app.api.deps import Memory, UserId
-from app.schemas.observations import FrameOut, MemoryPage
+from app.schemas.observations import FrameOut, MemoryPage, MemorySource
 
 router = APIRouter(prefix="/memories", tags=["memories"])
 
@@ -20,8 +20,18 @@ async def list_memories(
     memory: Memory,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
+    device: Annotated[
+        str | None,
+        Query(pattern=r"^[A-Za-z0-9_-]{1,64}$", description="A camera's device_id, or 'manual'"),
+    ] = None,
 ) -> MemoryPage:
-    return await asyncio.to_thread(memory.get_recent_memories, user_id, limit, offset)
+    return await asyncio.to_thread(memory.get_recent_memories, user_id, limit, offset, device)
+
+
+@router.get("/sources", response_model=list[MemorySource])
+async def memory_sources(user_id: UserId, memory: Memory) -> list[MemorySource]:
+    """Cameras that saved memories (device_id null = manual captures), for filtering."""
+    return await asyncio.to_thread(memory.memory_sources, user_id)
 
 
 @router.get("/{frame_id}", response_model=FrameOut)

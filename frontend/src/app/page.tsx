@@ -3,10 +3,9 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowUpRight, Box, Camera, Images, Server } from "lucide-react";
+import { ArrowUpRight, Box, Camera, Cctv, Images, Server } from "lucide-react";
 import { api } from "@/services/api";
 import { useHealth } from "@/hooks/use-health";
-import { useCameraPermission, type CameraPermission } from "@/hooks/use-camera-permission";
 import { PageHeader } from "@/components/layout/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,18 +17,11 @@ import { MemoryCard } from "@/components/memory/memory-card";
 import { MemoryDetail } from "@/components/memory/memory-detail";
 import { RecentObjects } from "@/components/dashboard/recent-objects";
 import { StatTile } from "@/components/dashboard/stat-tile";
-import type { Frame, RecallObject, Stats } from "@/types";
-
-const CAMERA_LABEL: Record<CameraPermission, string> = {
-  checking: "Checking",
-  granted: "Allowed",
-  prompt: "Not yet allowed",
-  denied: "Blocked",
-  unavailable: "Unavailable",
-};
+import type { CameraInfo, Frame, RecallObject, Stats } from "@/types";
 
 interface DashboardData {
   stats: Stats;
+  cameras: CameraInfo[];
   frames: Frame[];
   objects: RecallObject[];
 }
@@ -37,15 +29,19 @@ interface DashboardData {
 export default function DashboardPage() {
   const router = useRouter();
   const { health, error: healthError, loading: healthLoading } = useHealth();
-  const camera = useCameraPermission();
   const [data, setData] = useState<DashboardData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Frame | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const [stats, memories, objects] = await Promise.all([api.stats(), api.listMemories(6), api.listObjects()]);
-      setData({ stats, frames: memories.items, objects: objects.items.slice(0, 8) });
+      const [stats, memories, objects, cameras] = await Promise.all([
+        api.stats(),
+        api.listMemories(6),
+        api.listObjects(),
+        api.listCameras().catch(() => ({ cameras: [] as CameraInfo[], online_seconds: 15 })),
+      ]);
+      setData({ stats, cameras: cameras.cameras, frames: memories.items, objects: objects.items.slice(0, 8) });
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not load dashboard");
@@ -54,8 +50,13 @@ export default function DashboardPage() {
 
   useEffect(() => {
     const t = setTimeout(load, 0);
-    return () => clearTimeout(t);
+    const poll = setInterval(load, 10_000); // keep camera status and new memories fresh
+    return () => {
+      clearTimeout(t);
+      clearInterval(poll);
+    };
   }, [load]);
+  const camerasOnline = data?.cameras.filter((c) => c.online).length ?? 0;
 
   const backendTone = healthLoading ? "neutral" : !health ? "danger" : health.status === "healthy" ? "success" : "warning";
   const loading = !data && !error;
@@ -84,17 +85,24 @@ export default function DashboardPage() {
           }
           detail={health ? `db ${health.database} · storage ${health.storage}` : healthError ?? undefined}
         />
-        <StatTile
-          label="Camera"
-          icon={<Camera className="size-3.5" />}
-          value={
-            <span className="flex items-center gap-2 text-base font-medium">
-              <StatusDot tone={camera === "granted" ? "success" : camera === "denied" || camera === "unavailable" ? "danger" : "neutral"} />
-              {CAMERA_LABEL[camera]}
-            </span>
-          }
-          detail="Permission only; the camera is off until you start it"
-        />
+        <Link href="/cameras" className="block h-full rounded-xl transition-opacity hover:opacity-90">
+          <StatTile
+            label="Cameras"
+            icon={<Cctv className="size-3.5" />}
+            loading={loading}
+            value={
+              <span className="flex items-center gap-2 text-base font-medium">
+                <StatusDot tone={camerasOnline > 0 ? "success" : "neutral"} pulse={camerasOnline > 0} />
+                {camerasOnline} online
+              </span>
+            }
+            detail={
+              data?.cameras.length
+                ? `${data.cameras.length} connected since start · view all`
+                : "No cameras watching yet · add one"
+            }
+          />
+        </Link>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-[1.6fr_1fr]">
@@ -182,6 +190,10 @@ export default function DashboardPage() {
         onClose={() => setSelected(null)}
         onDeleted={() => {
           setSelected(null);
+          load();
+        }}
+        onUpdated={(f) => {
+          setSelected(f);
           load();
         }}
       />

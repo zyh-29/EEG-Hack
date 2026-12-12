@@ -10,7 +10,8 @@ import { Card } from "@/components/ui/card";
 import { EmptyState, ErrorState, Skeleton } from "@/components/ui/state";
 import { MemoryCard } from "@/components/memory/memory-card";
 import { MemoryDetail } from "@/components/memory/memory-detail";
-import type { Frame } from "@/types";
+import { cn } from "@/lib/cn";
+import type { Frame, MemorySource } from "@/types";
 
 const PAGE_SIZE = 24;
 
@@ -21,12 +22,16 @@ export default function MemoriesPage() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Frame | null>(null);
+  // undefined = all; "manual" = manual captures; otherwise a camera's device_id
+  const [device, setDevice] = useState<string | undefined>(undefined);
+  const [sources, setSources] = useState<MemorySource[]>([]);
+  const [names, setNames] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const page = await api.listMemories(PAGE_SIZE, 0);
+      const page = await api.listMemories(PAGE_SIZE, 0, device);
       setFrames(page.items);
       setTotal(page.total);
     } catch (e) {
@@ -34,7 +39,16 @@ export default function MemoriesPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+    // Filter chips: cameras that saved memories, named from the live camera list
+    // when older frames don't carry a name. Failures here only hide the chips.
+    try {
+      const [src, cams] = await Promise.all([api.memorySources(), api.listCameras().catch(() => null)]);
+      setSources(src);
+      if (cams) setNames(Object.fromEntries(cams.cameras.filter((c) => c.name).map((c) => [c.device_id, c.name!])));
+    } catch {
+      setSources([]);
+    }
+  }, [device]);
 
   useEffect(() => {
     const t = setTimeout(load, 0);
@@ -44,7 +58,7 @@ export default function MemoriesPage() {
   const loadMore = async () => {
     setLoadingMore(true);
     try {
-      const page = await api.listMemories(PAGE_SIZE, frames.length);
+      const page = await api.listMemories(PAGE_SIZE, frames.length, device);
       setFrames((prev) => [...prev, ...page.items]);
       setTotal(page.total);
     } catch (e) {
@@ -70,6 +84,23 @@ export default function MemoriesPage() {
           </Button>
         }
       />
+
+      {sources.length > 1 && (
+        <div className="mb-6 flex flex-wrap gap-2" role="group" aria-label="Filter by camera">
+          <FilterChip active={device === undefined} onClick={() => setDevice(undefined)}>
+            All
+          </FilterChip>
+          {sources.map((s) => {
+            const key = s.device_id ?? "manual";
+            const label = s.device_id ? (s.name ?? names[s.device_id] ?? s.device_id) : "Manual captures";
+            return (
+              <FilterChip key={key} active={device === key} onClick={() => setDevice(key)}>
+                {label} <span className="text-subtle">{s.frames}</span>
+              </FilterChip>
+            );
+          })}
+        </div>
+      )}
 
       {error && <ErrorState message={error} onRetry={load} className="mb-6" />}
 
@@ -111,7 +142,41 @@ export default function MemoriesPage() {
         </>
       )}
 
-      <MemoryDetail frame={selected} onClose={() => setSelected(null)} onDeleted={onDeleted} />
+      <MemoryDetail
+        frame={selected}
+        onClose={() => setSelected(null)}
+        onDeleted={onDeleted}
+        onUpdated={(f) => {
+          setSelected(f);
+          setFrames((prev) => prev.map((p) => (p.id === f.id ? f : p)));
+        }}
+      />
     </>
+  );
+}
+
+function FilterChip({
+  active,
+  onClick,
+  children,
+}: {
+  active: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onClick}
+      className={cn(
+        "flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition-colors",
+        active
+          ? "border-fg bg-fg text-bg"
+          : "border-border text-muted hover:border-border-strong hover:text-fg",
+      )}
+    >
+      {children}
+    </button>
   );
 }

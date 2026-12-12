@@ -1,18 +1,24 @@
 import type {
+  AlertFeed,
+  CameraList,
   CaptureInput,
   CaptureResponse,
-  WatchFrameResponse,
   Frame,
   HealthResponse,
+  ItemList,
+  ItemSample,
   MemoryPage,
+  MemorySource,
   ObjectHistory,
   ObjectList,
-  RecallObject,
   SearchResponse,
   Stats,
+  WatchFrameResponse,
 } from "@/types";
 
-export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
+// Empty = same origin: requests go to /api/* and Next proxies them to the
+// backend (see next.config.ts). Set NEXT_PUBLIC_API_URL to call a backend directly.
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/$/, "");
 
 export class ApiError extends Error {
   constructor(
@@ -37,15 +43,19 @@ function messageFrom(body: ErrorBody | null, status: number): string {
   return `Request failed with status ${status}`;
 }
 
+const UNREACHABLE = `Cannot reach the backend${API_URL ? ` at ${API_URL}` : ""}. Is it running on port 8000?`;
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`${API_URL}${path}`, { cache: "no-store", ...init });
   } catch {
-    throw new ApiError(`Cannot reach the backend at ${API_URL}. Is it running?`, 0);
+    throw new ApiError(UNREACHABLE, 0);
   }
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as ErrorBody | null;
+    // The dev proxy answers 500 with a non-JSON body when FastAPI is down.
+    if (!body && res.status >= 500) throw new ApiError(UNREACHABLE, res.status);
     throw new ApiError(messageFrom(body, res.status), res.status);
   }
   if (res.status === 204) return undefined as T;
@@ -62,13 +72,44 @@ export const api = {
   health: () => request<HealthResponse>("/api/health"),
   stats: () => request<Stats>("/api/stats"),
 
-  listMemories: (limit = 20, offset = 0) =>
-    request<MemoryPage>(`/api/memories?limit=${limit}&offset=${offset}`),
+  /** device: a camera's device_id, "manual", or undefined for everything. */
+  listMemories: (limit = 20, offset = 0, device?: string) =>
+    request<MemoryPage>(
+      `/api/memories?limit=${limit}&offset=${offset}${device ? `&device=${encodeURIComponent(device)}` : ""}`,
+    ),
+  memorySources: () => request<MemorySource[]>("/api/memories/sources"),
+
+  // Alerts (an item moved or disappeared)
+  alertEvents: (since?: string | null) =>
+    request<AlertFeed>(`/api/alerts/events${since ? `?since=${encodeURIComponent(since)}` : ""}`),
+  addAlertRule: (name: string) =>
+    request<void>(`/api/alerts/rules/${encodeURIComponent(name)}`, { method: "PUT" }),
+  removeAlertRule: (name: string) =>
+    request<void>(`/api/alerts/rules/${encodeURIComponent(name)}`, { method: "DELETE" }),
+
+  // My items (recognizing the user's own things)
+  listItems: () => request<ItemList>("/api/items"),
+  addItemPhoto: (name: string, image: Blob) => {
+    const form = new FormData();
+    form.append("name", name);
+    form.append("image", image, "item.jpg");
+    return request<ItemSample>("/api/items/photos", { method: "POST", body: form });
+  },
+  itemFromObservation: (observationId: string, name: string) =>
+    request<ItemSample>("/api/items/from-observation", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ observation_id: observationId, name }),
+    }),
+  deleteItemSample: (id: string) => request<void>(`/api/items/samples/${id}`, { method: "DELETE" }),
+  deleteItem: (name: string) => request<void>(`/api/items/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  /** Item sample image URLs come back relative to the API. */
+  itemImageUrl: (path: string) => `${API_URL}${path}`,
   getMemory: (id: string) => request<Frame>(`/api/memories/${id}`),
   deleteMemory: (id: string) => request<void>(`/api/memories/${id}`, { method: "DELETE" }),
 
   listObjects: () => request<ObjectList>("/api/objects"),
-  getObject: (id: string) => request<RecallObject>(`/api/objects/${id}`),
+
   getObjectHistory: (id: string) => request<ObjectHistory>(`/api/objects/${id}/history`),
 
   search: (query: string) =>
@@ -78,13 +119,31 @@ export const api = {
       body: JSON.stringify({ query }),
     }),
 
-  watchFrame: (image: Blob, deviceId: string, locationName?: string) => {
+  watchFrame: (image: Blob, deviceId: string, locationName?: string, cameraName?: string) => {
     const form = new FormData();
     form.append("image", image, "frame.jpg");
     form.append("device_id", deviceId);
     if (locationName?.trim()) form.append("location_name", locationName.trim());
+    if (cameraName?.trim()) form.append("camera_name", cameraName.trim());
     return request<WatchFrameResponse>("/api/watch/frame", { method: "POST", body: form });
   },
+  /** Extra small frame for the live view while someone watches (not analyzed or stored). */
+  watchLiveFrame: (image: Blob, deviceId: string) => {
+    const form = new FormData();
+    form.append("image", image, "live.jpg");
+    form.append("device_id", deviceId);
+    return request<{ live_viewer: boolean }>("/api/watch/live-frame", { method: "POST", body: form });
+  },
+  /** MJPEG stream URL of a camera's live view (play it in an <img>). */
+  cameraStreamUrl: (deviceId: string) => `${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/stream`,
+  listCameras: () => request<CameraList>("/api/watch/cameras"),
+  forgetCamera: (deviceId: string) =>
+    request<void>(`/api/watch/cameras/${encodeURIComponent(deviceId)}`, { method: "DELETE" }),
+  /** `version` busts the browser cache when the preview changes. */
+  cameraPreviewUrl: (deviceId: string, version: string | number) =>
+    `${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/preview?v=${encodeURIComponent(String(version))}`,
+  /** Newest frame for the live view (people blurred), or null if the camera hasn't sent one. */
+
   resetWatch: (deviceId: string) =>
     request<void>(`/api/watch/state?device_id=${encodeURIComponent(deviceId)}`, { method: "DELETE" }),
 

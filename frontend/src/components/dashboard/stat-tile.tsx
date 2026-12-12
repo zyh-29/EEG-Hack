@@ -16,7 +16,7 @@ export function StatTile({
   loading?: boolean;
 }) {
   return (
-    <Card className="p-4">
+    <Card className="h-full p-4">
       <div className="flex items-center justify-between text-xs text-subtle">
         {label}
         <span className="text-subtle">{icon}</span>

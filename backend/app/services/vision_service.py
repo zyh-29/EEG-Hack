@@ -9,6 +9,8 @@ Nothing else in the application needs to change.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+
 from abc import ABC, abstractmethod
 
 from app.core.config import Settings
@@ -19,13 +21,47 @@ from app.utils.spatial import describe_position, nearest
 
 # Detected for context (e.g. occlusion handling) but never stored as objects.
 IGNORED_CLASSES = {"person"}
+# Worn items: never left sharp inside a blurred person.
+WEARABLE_ITEMS = {"glasses", "sunglasses", "watch", "headphones", "airpods"}
 
+
+# Async hook that may rename detections (see ItemRecognizer.refine).
+Refine = Callable[[bytes, list[DetectedObject]], Awaitable[list[DetectedObject]]]
 
 class VisionService(ABC):
     name: str = "base"
     status: str = "ready"  # not_loaded | loading | ready | error
     error: str | None = None
     report_confidence: float = 0.0
+    class_thresholds: dict[str, float] = {}
+    person_confidence: float = 0.3
+
+    def add_classes(self, names: list[str]) -> list[str]:
+        """Extend the detector vocabulary (open-vocabulary detectors only)."""
+        return []
+
+    def sharp_boxes(self, objects: list[DetectedObject]) -> list:
+        """Item boxes to keep un-blurred when blurring people: only items we are
+        confident about, and never things worn on the face/body (a sharp
+        "glasses" box would reveal the eyes)."""
+        return [
+            o.bounding_box
+            for o in objects
+            if o.bounding_box
+            and o.name not in WEARABLE_ITEMS
+            and o.confidence >= self.min_confidence(o.name)
+        ]
+
+    def people(self, detections: list[DetectedObject]) -> list[DetectedObject]:
+        """Confident person detections (never stored as objects)."""
+        return [
+            d for d in detections
+            if d.name in IGNORED_CLASSES and d.bounding_box and d.confidence >= self.person_confidence
+        ]
+
+    def min_confidence(self, name: str) -> float:
+        """Confidence needed before a detection of `name` is reported/stored."""
+        return self.class_thresholds.get(name, self.report_confidence)
 
     def load(self) -> None:
         """Load model weights ahead of the first request (no-op for mocks)."""
@@ -49,17 +85,25 @@ class VisionService(ABC):
                     relations.append(SpatialRelationship(subject=a.name, relation=relation, target=b.name))
         return relations
 
-    async def analyze_frame(self, image: bytes, *, include_demo: bool = False) -> VisionResult:
-        """Detect, drop people and low-confidence hits, and add coarse location wording."""
+    async def analyze_frame(
+        self, image: bytes, *, include_demo: bool = False, refine: Refine | None = None
+    ) -> VisionResult:
+        """Detect, drop people and low-confidence hits, and add coarse location wording.
+
+        `refine` (e.g. the user's item recognizer) may rename detections before
+        the confidence filter, so a recognized item isn't dropped as "weak"."""
         detections = await self.detect_objects(image)
+        if refine is not None:
+            detections = await refine(image, detections)
         objects = annotate_locations(
             [
                 d
                 for d in detections
-                if d.name not in IGNORED_CLASSES and d.confidence >= self.report_confidence
+                if d.name not in IGNORED_CLASSES and d.confidence >= self.min_confidence(d.name)
             ]
         )
         return VisionResult(
+            people=[d.bounding_box for d in self.people(detections) if d.bounding_box],
             provider=self.name,
             analyzed=True,
             scene_description=await self.describe_scene(image),
@@ -85,7 +129,9 @@ class MockVisionService(VisionService):
     async def describe_scene(self, image: bytes) -> str | None:
         return None
 
-    async def analyze_frame(self, image: bytes, *, include_demo: bool = False) -> VisionResult:
+    async def analyze_frame(
+        self, image: bytes, *, include_demo: bool = False, refine: Refine | None = None
+    ) -> VisionResult:
         if not include_demo:
             return VisionResult(
                 provider=self.name,
@@ -176,5 +222,7 @@ def build_vision_service(settings: Settings) -> VisionService:
 
         service = YoloWorldVisionService(settings)
         service.report_confidence = settings.vision_confidence
+        service.class_thresholds = settings.vision_thresholds
+        service.person_confidence = settings.person_confidence
         return service
     raise ValueError(f"Unsupported VISION_MODE: {settings.vision_mode}")

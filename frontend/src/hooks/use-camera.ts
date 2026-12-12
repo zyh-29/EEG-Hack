@@ -37,8 +37,8 @@ export function useCamera() {
     setStatus("idle");
   }, []);
 
-  /** Returns true once the stream is live. */
-  const start = useCallback(async (): Promise<boolean> => {
+  /** Returns true once the stream is live. `facing`: back ("environment") or front ("user") camera. */
+  const start = useCallback(async (facing: "environment" | "user" = "environment"): Promise<boolean> => {
     if (!navigator.mediaDevices?.getUserMedia) {
       setError("This browser does not support camera access. Use an up-to-date Chrome, Safari or Firefox over localhost or HTTPS.");
       setStatus("error");
@@ -48,10 +48,20 @@ export function useCamera() {
     setStatus("starting");
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "environment" },
+        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: facing },
         audio: false,
       });
+      streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = stream;
+      // The OS can end the stream (camera taken by another app, device sleep).
+      stream.getVideoTracks().forEach((track) =>
+        track.addEventListener("ended", () => {
+          if (streamRef.current !== stream) return;
+          streamRef.current = null;
+          setError("The camera stopped.");
+          setStatus("error");
+        }),
+      );
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play();

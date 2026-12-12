@@ -55,6 +55,15 @@ class FrameOut(BaseModel):
     observations: list[ObservationOut] = Field(default_factory=list)
 
 
+class MemorySource(BaseModel):
+    """A camera (or manual captures, device_id None) that saved memories."""
+
+    device_id: str | None
+    name: str | None = None
+    frames: int
+    last_captured_at: datetime | None = None
+
+
 class MemoryPage(BaseModel):
     items: list[FrameOut]
     total: int

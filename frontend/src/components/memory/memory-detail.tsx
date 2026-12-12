@@ -1,15 +1,18 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { History, MapPin, Trash2 } from "lucide-react";
+import { EyeOff, History, MapPin, Trash2 } from "lucide-react";
 import { api } from "@/services/api";
 import { formatFull } from "@/lib/format";
+import { frameChanges } from "@/lib/frame-changes";
+import { ChangeRow } from "@/components/camera/change-log";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { ErrorState, LoadingState } from "@/components/ui/state";
 import type { Frame, ObjectHistory, Observation } from "@/types";
 import { AnnotatedImage, type Annotation } from "./annotated-image";
 import { ObservationList } from "./observation-list";
+import { FixLabel } from "./fix-label";
 
 function annotationsFor(observations: Observation[], highlightId?: string): Annotation[] {
   return observations
@@ -56,15 +59,19 @@ export function MemoryDetail({
   frame,
   onClose,
   onDeleted,
+  onUpdated,
 }: {
   frame: Frame | null;
   onClose: () => void;
   onDeleted: (id: string) => void;
+  /** Called with the re-fetched frame after a label fix. */
+  onUpdated?: (frame: Frame) => void;
 }) {
   const [selectedObject, setSelectedObject] = useState<string | undefined>();
   const [confirming, setConfirming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const selectedObservation = frame?.observations.find((o) => o.object_id === selectedObject);
 
   const close = () => {
     setSelectedObject(undefined);
@@ -109,7 +116,23 @@ export function MemoryDetail({
             <span className="font-mono">
               {frame.width}×{frame.height}
             </span>
+            {frameChanges(frame).peopleBlurred > 0 && (
+              <span className="flex items-center gap-1">
+                <EyeOff className="size-3" /> {frameChanges(frame).peopleBlurred} person(s) blurred
+              </span>
+            )}
           </div>
+
+          {frameChanges(frame).changes.length > 0 && (
+            <section className="space-y-2">
+              <h3 className="text-xs font-medium tracking-wide text-muted uppercase">What changed</h3>
+              <ul className="space-y-2">
+                {frameChanges(frame).changes.map((c, i) => (
+                  <ChangeRow key={`${c.object_name}-${i}`} change={c} />
+                ))}
+              </ul>
+            </section>
+          )}
 
           <section className="space-y-2">
             <h3 className="text-xs font-medium tracking-wide text-muted uppercase">Observations</h3>
@@ -125,6 +148,19 @@ export function MemoryDetail({
               </p>
             )}
           </section>
+
+          {selectedObservation && onUpdated && (
+            <FixLabel
+              key={selectedObservation.id}
+              observation={selectedObservation}
+              onFixed={async () => {
+                const fresh = await api.getMemory(frame.id);
+                const relabeled = fresh.observations.find((o) => o.id === selectedObservation.id);
+                setSelectedObject(relabeled?.object_id);
+                onUpdated(fresh);
+              }}
+            />
+          )}
 
           {selectedObject && (
             <section className="space-y-2 border-t border-border pt-4">

@@ -30,8 +30,6 @@ class Settings(BaseSettings):
     app_env: AppEnv = "production"
     app_name: str = "Recall"
     app_version: str = "0.1.0"
-    backend_host: str = "127.0.0.1"
-    backend_port: int = 8000
     frontend_url: str = "http://localhost:3000"
 
     storage_mode: StorageMode = "local"
@@ -47,20 +45,55 @@ class Settings(BaseSettings):
     supabase_storage_bucket: str = "recall-frames"
 
     # --- Object detection (VISION_MODE=yolo_world) ---------------------------
-    vision_model: str = "yolov8s-worldv2.pt"
-    # Comma-separated open-vocabulary prompts. "person" is always detected too
-    # (to avoid recording occluded objects as missing) but never stored.
+    # yolov8{s,m,l,x}-worldv2.pt. Measured on an M-series GPU: s ~14 ms, l ~37 ms,
+    # x ~50 ms per analysis. x was the only size that told an AirPods case from a
+    # phone in real test frames, and it only runs after the scene changes.
+    vision_model: str = "yolov8x-worldv2.pt"
+    # Comma-separated items to track. Each item may list several prompts the
+    # detector should try, merged under the first name:
+    #   name=prompt one|prompt two
+    # "person" is always detected too (occlusion handling, blurring) but never stored.
     vision_classes: str = (
-        "wallet,keys,phone,airpods case,earbuds,headphones,laptop,laptop charger,"
-        "charging cable,glasses,sunglasses,watch,water bottle,mug,backpack,handbag,"
-        "book,notebook,pen,remote control,umbrella,passport,id card,tablet"
+        "wallet=wallet|leather wallet,keys=keys|keychain|car key,"
+        "phone=phone|cell phone|smartphone,"
+        "airpods=airpods|airpods case|white airpods case|earbuds case|wireless earbuds,"
+        "headphones,laptop,laptop charger=laptop charger|power adapter,"
+        "charging cable=charging cable|usb cable,glasses=glasses|eyeglasses,sunglasses,"
+        "watch=watch|wristwatch|smartwatch,water bottle,mug=mug|coffee cup,backpack,"
+        "handbag=handbag|purse,book,notebook,pen,remote control,umbrella,passport,"
+        "id card=id card|credit card,tablet=tablet|ipad,computer mouse=computer mouse|mouse"
     )
     vision_confidence: float = Field(default=0.25, ge=0.01, le=0.99)
+    # People: confidence needed to count as "someone is in view" (pauses
+    # disappearance) and to be blurred in stored frames.
+    person_confidence: float = Field(default=0.3, ge=0.01, le=0.99)
+    privacy_blur_people: bool = True
+    # Recognize the user's own items (My items) with DINOv2 image matching.
+    item_recognition: bool = True
+    # Meaning-based search fallback with the local CLIP text model (yolo_world only).
+    semantic_search: bool = True
+    # Per-item overrides for small/hard objects: "airpods=0.15,keys=0.15"
+    vision_class_thresholds: str = "airpods=0.2,keys=0.18,pen=0.18,id card=0.18,charging cable=0.18"
     vision_device: str = "auto"  # auto | mps | cpu | cuda
     vision_models_dir: Path = Field(default=Path("./models"))
 
     # --- Watch mode (continuous camera) --------------------------------------
     watch_motion_threshold: float = Field(default=6.0, gt=0)  # mean abs pixel diff (0-255)
+    # Per-pixel change (0-255, after brightness correction) that counts as "changed",
+    # and how many changed pixels (on a 160x120 thumbnail) mean:
+    watch_pixel_delta: float = Field(default=25.0, gt=0)
+    watch_motion_pixels: int = Field(default=40, ge=1)  # ...something is moving (hand)
+    watch_change_pixels: int = Field(default=15, ge=1)  # ...scene differs from last analysis
+    # Optional: detections mostly inside a person's box need this confidence in
+    # watch mode. Off (0) by default: it also discarded items held up to the
+    # camera (wallet, ID, phone score ~0.3-0.4 when held).
+    watch_held_min_confidence: float = Field(default=0.0, ge=0, le=1)
+    # Analyses in a row that must miss an item before it is reported "disappeared"
+    # (1 = immediately). 2 avoids false disappear alerts from one bad detection.
+    watch_confirm_misses: int = Field(default=2, ge=1, le=5)
+    # Delete Watch-mode frames older than this many days (0 = keep forever).
+    # Manual captures and the latest sighting of every item are always kept.
+    watch_retention_days: int = Field(default=0, ge=0, le=3650)
     watch_settle_seconds: float = Field(default=2.0, ge=0)
     watch_heartbeat_seconds: float = Field(default=300.0, ge=10)
     watch_move_threshold: float = Field(default=0.08, gt=0, le=1)  # center shift, frame fraction
@@ -88,13 +121,28 @@ class Settings(BaseSettings):
         return self.app_env in ("development", "test")
 
     @property
-    def vision_class_list(self) -> list[str]:
-        seen: dict[str, None] = {}
+    def vision_prompts(self) -> dict[str, list[str]]:
+        """Canonical item name -> detector prompts (the name itself is always one)."""
+        out: dict[str, list[str]] = {}
         for raw in self.vision_classes.split(","):
-            name = " ".join(raw.strip().lower().split())
-            if name:
-                seen[name] = None
-        return list(seen)
+            name, _, prompts = raw.partition("=")
+            name = _norm(name)
+            if not name:
+                continue
+            variants = [_norm(p) for p in prompts.split("|")] if prompts else []
+            out[name] = list(dict.fromkeys([name, *[v for v in variants if v]]))
+        return out
+
+    @property
+    def vision_thresholds(self) -> dict[str, float]:
+        out: dict[str, float] = {}
+        for raw in self.vision_class_thresholds.split(","):
+            name, _, value = raw.partition("=")
+            try:
+                out[_norm(name)] = min(0.99, max(0.01, float(value)))
+            except ValueError:
+                continue
+        return out
 
     @property
     def max_upload_bytes(self) -> int:
@@ -110,6 +158,10 @@ class Settings(BaseSettings):
         if self.app_env != "production":
             origins.update({"http://localhost:3000", "http://127.0.0.1:3000"})
         return sorted(origins)
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.strip().lower().split())
 
 
 @lru_cache

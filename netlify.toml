@@ -1,0 +1,11 @@
+# Frontend build settings for Netlify (configuration only; nothing here deploys).
+# The FastAPI backend must be hosted separately. Set BACKEND_URL in the Netlify
+# site's environment so /api/* is proxied to it (see frontend/next.config.ts).
+[build]
+  base = "frontend"
+  command = "npm run build"
+  publish = ".next"
+
+[build.environment]
+  NODE_VERSION = "20"
+  NEXT_TELEMETRY_DISABLED = "1"

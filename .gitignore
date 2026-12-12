@@ -53,3 +53,6 @@ credentials.json
 # --- Model weights (downloaded on first use) ---
 backend/models/
 *.pt
+
+# Ultralytics global weights dir (CLIP text model for YOLO-World)
+weights/

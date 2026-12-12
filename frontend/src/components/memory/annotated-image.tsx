@@ -14,6 +14,24 @@ export interface Annotation {
   demo?: boolean;
 }
 
+const LABEL_PX = 20;
+
+/** Where each box's label goes: above the box normally; inside it when the box
+ *  touches the top edge (it would be clipped) or when another label already
+ *  sits at nearly the same spot (stacked downwards so none overlap). */
+function labelOffsets(annotations: Annotation[]): Map<string, number> {
+  const placed: { x: number; y: number }[] = [];
+  const out = new Map<string, number>();
+  for (const a of [...annotations].sort((p, q) => p.box.y - q.box.y || p.box.x - q.box.x)) {
+    const clash = placed.filter((p) => Math.abs(p.x - a.box.x) < 0.12 && Math.abs(p.y - a.box.y) < 0.05).length;
+    const nearTop = a.box.y < 0.06;
+    // negative = above the box (outside); >= 0 = px down from the box's top, inside
+    out.set(a.id, !nearTop && clash === 0 ? -LABEL_PX - 2 : (clash - (nearTop ? 0 : 1)) * LABEL_PX + 2);
+    placed.push({ x: a.box.x, y: a.box.y });
+  }
+  return out;
+}
+
 /**
  * Image with normalized (0-1) bounding boxes drawn on top. Boxes are positioned
  * in percentages, so they stay aligned at any rendered size.
@@ -33,6 +51,9 @@ export function AnnotatedImage({
 }) {
   const [failed, setFailed] = useState(false);
   const url = resolveImageUrl(src);
+  const offsets = labelOffsets(annotations);
+  // Highlighted box last, so it draws on top.
+  const ordered = [...annotations].sort((a, b) => Number(!!a.highlight) - Number(!!b.highlight));
 
   return (
     <div
@@ -48,7 +69,7 @@ export function AnnotatedImage({
         </div>
       )}
       {!failed &&
-        annotations.map((a) => (
+        ordered.map((a) => (
           <div
             key={a.id}
             className={cn(
@@ -65,9 +86,10 @@ export function AnnotatedImage({
           >
             <span
               className={cn(
-                "absolute -top-[22px] left-[-2px] rounded-sm px-1.5 py-0.5 text-[10.5px] font-medium whitespace-nowrap",
+                "absolute left-[-2px] rounded-sm px-1.5 py-0.5 text-[10.5px] font-medium whitespace-nowrap",
                 a.highlight ? "bg-accent text-bg" : "bg-white/85 text-bg",
               )}
+              style={{ top: offsets.get(a.id) }}
             >
               {a.label}
               {a.demo && " (demo)"}

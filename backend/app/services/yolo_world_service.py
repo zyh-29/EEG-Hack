@@ -20,6 +20,7 @@ from app.core.config import Settings
 from app.schemas.observations import BoundingBox
 from app.schemas.vision import DetectedObject
 from app.services.vision_service import VisionService
+from app.utils.spatial import iou
 
 logger = logging.getLogger(__name__)
 
@@ -41,15 +42,40 @@ CATEGORIES: dict[str, str] = {
 }  # fmt: skip
 
 
+def merge_aliases(detections: list[DetectedObject], overlap: float = 0.5) -> list[DetectedObject]:
+    """Several prompts ("airpods", "earbuds case") can fire on the same object.
+
+    Scores are independent sigmoids, so aliases don't compete; keep the most
+    confident box per item and drop same-item boxes that overlap it.
+    """
+    kept: list[DetectedObject] = []
+    for det in sorted(detections, key=lambda d: d.confidence, reverse=True):
+        if det.bounding_box is None:
+            continue
+        if any(
+            k.name == det.name and k.bounding_box and iou(k.bounding_box, det.bounding_box) > overlap
+            for k in kept
+        ):
+            continue
+        kept.append(det)
+    return kept
+
+
 class YoloWorldVisionService(VisionService):
     name = "yolo_world"
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self.classes = list(dict.fromkeys([*settings.vision_class_list, "person"]))
-        # Detect a little below the reporting threshold so the watch tracker can
-        # keep following objects whose confidence flickers between frames.
-        self.track_confidence = max(0.05, settings.vision_confidence * 0.6)
+        # Every prompt the model sees, mapped back to the item name we store.
+        self.prompt_to_name: dict[str, str] = {"person": "person"}
+        for name, prompts in settings.vision_prompts.items():
+            for prompt in prompts:
+                self.prompt_to_name.setdefault(prompt, name)
+        self.classes = list(self.prompt_to_name)
+        # Detect a little below the lowest reporting threshold so the watch tracker
+        # can keep following objects whose confidence flickers between frames.
+        lowest = min([settings.vision_confidence, *settings.vision_thresholds.values()])
+        self.track_confidence = max(0.05, lowest * 0.6)
         self.status: ModelStatus = "not_loaded"
         self.error: str | None = None
         self.device = "cpu"
@@ -103,6 +129,21 @@ class YoloWorldVisionService(VisionService):
             return "cuda"
         return "cpu"
 
+    def add_classes(self, names: list[str]) -> list[str]:
+        """Add item names (e.g. enrolled "My items") to the detector's vocabulary,
+        so it proposes boxes for them. Returns the names that were new."""
+        new = [n for n in dict.fromkeys(" ".join(x.split()).lower() for x in names) if n and n not in self.prompt_to_name]
+        if not new:
+            return []
+        with self._lock:
+            for n in new:
+                self.prompt_to_name[n] = n
+            self.classes = list(self.prompt_to_name)
+            if self._model is not None:
+                self._model.set_classes(self.classes)
+        logger.info("Detector vocabulary +%s (%d classes)", ", ".join(new), len(self.classes))
+        return new
+
     # --- inference ----------------------------------------------------------
     def _predict(self, image: bytes) -> list[DetectedObject]:
         self.load()
@@ -121,7 +162,8 @@ class YoloWorldVisionService(VisionService):
             x1, y1, x2, y2 = (min(1.0, max(0.0, v)) for v in xyxyn)
             if x2 - x1 <= 0.001 or y2 - y1 <= 0.001:
                 continue
-            name = str(result.names[int(cls)])
+            prompt = str(result.names[int(cls)])
+            name = self.prompt_to_name.get(prompt, prompt)
             detections.append(
                 DetectedObject(
                     name=name,
@@ -131,7 +173,7 @@ class YoloWorldVisionService(VisionService):
                     source="vision",
                 )
             )
-        return detections
+        return merge_aliases(detections)
 
     async def detect_objects(self, image: bytes) -> list[DetectedObject]:
         return await asyncio.to_thread(self._predict, image)

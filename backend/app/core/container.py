@@ -15,8 +15,10 @@ from app.core.errors import ConfigurationError
 from app.repositories import Repositories, build_repositories
 from app.services.llm_service import LLMService, build_llm_service
 from app.services.memory_service import MemoryService
+from app.services.item_recognizer import ItemRecognizer
 from app.services.search_service import SearchService
 from app.services.storage_service import StorageService, build_storage_service
+from app.services.text_matcher import TextMatcher
 from app.services.vision_service import VisionService, build_vision_service
 from app.services.watch_service import WatchService
 
@@ -32,7 +34,9 @@ class Container:
     storage: StorageService | None = None
     memory: MemoryService | None = None
     search: SearchService | None = None
+    recognizer: ItemRecognizer | None = None
     watch: WatchService | None = None
+    matcher: TextMatcher | None = None
     config_errors: list[str] = field(default_factory=list)
 
     def require_memory(self) -> MemoryService:
@@ -66,10 +70,17 @@ def build_container(settings: Settings) -> Container:
     except ConfigurationError as exc:
         container.config_errors.append(exc.message)
 
+    if settings.vision_mode == "yolo_world" and settings.semantic_search:
+        container.matcher = TextMatcher()
     if container.repos and container.storage:
-        container.memory = MemoryService(container.repos, container.storage)
-        container.search = SearchService(container.memory, container.llm)
+        container.memory = MemoryService(
+            container.repos, container.storage, settings.vision_prompts, container.matcher
+        )
         container.watch = WatchService(settings, container.memory, container.vision)
+        if settings.vision_mode == "yolo_world" and settings.item_recognition:
+            container.recognizer = ItemRecognizer(container.repos)
+            container.watch.recognizer = container.recognizer
+        container.search = SearchService(container.memory, container.llm, container.watch)
     else:
         logger.warning("Running without storage: %s", container.config_errors)
     return container

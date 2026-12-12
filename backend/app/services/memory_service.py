@@ -10,16 +10,17 @@ import logging
 import re
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from app.core.errors import NotFoundError
 from app.repositories import Repositories
 from app.repositories.base import Row, to_iso, utc_now_iso
 from app.schemas.objects import ObjectHistory, ObjectList, ObjectOut
-from app.schemas.observations import FrameOut, MemoryPage, ObservationOut
+from app.schemas.observations import FrameOut, MemoryPage, MemorySource, ObservationOut
 from app.schemas.vision import DetectedObject
 from app.services.storage_service import StorageService, build_frame_path
+from app.services.text_matcher import TextMatcher
 from app.utils.image_processing import ValidatedImage
 
 logger = logging.getLogger(__name__)
@@ -29,12 +30,36 @@ logger = logging.getLogger(__name__)
 class ObjectMatch:
     object: Row
     score: float
+    semantic: bool = False  # matched by meaning (CLIP), not by the words themselves
+
+
+# Words in detector prompts too generic to identify an item on their own.
+GENERIC_ALIAS_WORDS = {
+    "case", "wireless", "leather", "computer", "cell", "power", "coffee", "usb", "car",
+    # colours / descriptors from prompts like "white airpods case"
+    "white", "black", "silver", "grey", "gray", "blue", "red", "green", "pink", "brown",
+    "small", "large", "big", "plastic", "metal",
+}
 
 
 class MemoryService:
-    def __init__(self, repos: Repositories, storage: StorageService) -> None:
+    def __init__(
+        self,
+        repos: Repositories,
+        storage: StorageService,
+        aliases: dict[str, list[str]] | None = None,
+        matcher: TextMatcher | None = None,
+    ) -> None:
         self.repos = repos
         self.storage = storage
+        self.matcher = matcher
+        # item name -> extra words that mean it, from the detector prompts
+        # ("airpods" -> earbud, earphone...). Generic words don't count.
+        self.alias_tokens: dict[str, set[str]] = {}
+        for name, prompts in (aliases or {}).items():
+            own = {_singular(t) for t in _tokens(name)}
+            words = {_singular(t) for p in prompts for t in _tokens(p)}
+            self.alias_tokens[name] = words - own - GENERIC_ALIAS_WORDS
 
     # --- capture --------------------------------------------------------
     def create_frame(
@@ -67,9 +92,6 @@ class MemoryService:
             logger.exception("Frame insert failed; removing uploaded image %s", path)
             self._safe_delete_file(path)
             raise
-
-    def save_observation(self, user_id: str, frame: Row, detection: DetectedObject) -> Row:
-        return self.save_observations(user_id, frame, [detection])[0]
 
     def save_observations(
         self, user_id: str, frame: Row, detections: list[DetectedObject]
@@ -131,12 +153,25 @@ class MemoryService:
         )
 
     # --- memories (frames) ----------------------------------------------
-    def get_recent_memories(self, user_id: str, limit: int, offset: int) -> MemoryPage:
-        frames = self.repos.frames.list(user_id, limit, offset)
-        total = self.repos.frames.count(user_id)
+    def get_recent_memories(
+        self, user_id: str, limit: int, offset: int, device: str | None = None
+    ) -> MemoryPage:
+        frames = self.repos.frames.list(user_id, limit, offset, device)
+        total = self.repos.frames.count(user_id, device)
         return MemoryPage(
             items=self._frames_out(user_id, frames), total=total, limit=limit, offset=offset
         )
+
+    def memory_sources(self, user_id: str) -> list[MemorySource]:
+        return [
+            MemorySource(
+                device_id=r["device_id"],
+                name=r.get("camera_name"),
+                frames=int(r["frames"]),
+                last_captured_at=r.get("last_captured_at"),
+            )
+            for r in self.repos.frames.sources(user_id)
+        ]
 
     def get_memory(self, user_id: str, frame_id: str) -> FrameOut:
         frame = self.repos.frames.get(user_id, frame_id)
@@ -163,6 +198,50 @@ class MemoryService:
         self.repos.frames.delete(user_id, frame_id)
         self.repos.objects.delete_orphans(user_id)
         self._safe_delete_file(frame["storage_path"])
+
+    def prune_watch_frames(self, user_id: str, older_than: datetime) -> int:
+        """Delete automatic (Watch-mode) frames captured before `older_than`.
+
+        Never deletes manual captures, or any frame holding the most recent
+        sighting of an item (so "where is my X" keeps its answer)."""
+        protected = {row["frame_id"] for row, _ in self.repos.observations.summaries(user_id).values()}
+        cutoff = older_than if older_than.tzinfo else older_than.replace(tzinfo=UTC)
+        doomed: list[str] = []
+        offset = 0
+        while batch := self.repos.frames.list(user_id, 200, offset):
+            offset += len(batch)
+            for f in batch:
+                captured = f["captured_at"]
+                if isinstance(captured, str):  # SQLite "...Z" or Postgres "+00:00"
+                    captured = datetime.fromisoformat(captured)
+                if captured.tzinfo is None:
+                    captured = captured.replace(tzinfo=UTC)
+                if (
+                    captured < cutoff
+                    and "trigger" in (f.get("metadata") or {})
+                    and f["id"] not in protected
+                ):
+                    doomed.append(f["id"])
+        for frame_id in doomed:
+            try:
+                self.delete_memory(user_id, frame_id)
+            except NotFoundError:
+                pass
+        return len(doomed)
+
+    def relabel_observation(self, user_id: str, observation_id: str, name: str) -> Row:
+        """The user says this sighting is `name` (correcting the detector)."""
+        obs = self.repos.observations.get(user_id, observation_id)
+        if not obs:
+            raise NotFoundError("Observation not found.")
+        target = self._get_or_create_object(
+            user_id, DetectedObject(name=name, confidence=1.0, source="manual")
+        )
+        if target["id"] != obs["object_id"]:
+            self.repos.observations.set_object(user_id, observation_id, target["id"])
+            self.repos.objects.touch(user_id, target["id"])
+            self.repos.objects.delete_orphans(user_id)
+        return obs
 
     # --- objects --------------------------------------------------------
     def list_objects(self, user_id: str) -> ObjectList:
@@ -199,18 +278,39 @@ class MemoryService:
             object=self._object_out(obj, count=len(history), latest=latest), observations=history
         )
 
-    def get_latest_observation(self, user_id: str, object_id: str) -> ObservationOut | None:
-        history = self.get_object_history(user_id, object_id).observations
-        return history[-1] if history else None
-
     def find_matching_objects(self, user_id: str, keywords: list[str]) -> list[ObjectMatch]:
-        """Keyword scoring against object names (strong), categories and descriptions (weak)."""
+        """Score objects against the query words.
+
+        1. exact: object name (strong), detector aliases, category/description (weak)
+        2. fallback when nothing matched: CLIP meaning match ("spectacles" -> glasses)
+        """
         terms = {_singular(k) for k in keywords if k}
         if not terms:
             return []
+        objects = self.repos.objects.list(user_id)
+        matches = self._keyword_matches(objects, keywords, terms)
+        if matches or self.matcher is None:
+            return matches
+
+        by_name: dict[str, list[Row]] = {}
+        for obj in objects:
+            by_name.setdefault(obj["name"].lower(), []).append(obj)
+        if not by_name:
+            return []
+        phrases = list(dict.fromkeys([*keywords, " ".join(keywords)]))
+        vocabulary = [*self.alias_tokens.keys(), *by_name.keys()]
+        for name, similarity in self.matcher.match(phrases, vocabulary):
+            for obj in by_name.get(name, []):
+                matches.append(ObjectMatch(obj, round(similarity * 2, 3), semantic=True))
+        matches.sort(key=lambda m: m.score, reverse=True)
+        return matches
+
+    def _keyword_matches(
+        self, objects: list[Row], keywords: list[str], terms: set[str]
+    ) -> list[ObjectMatch]:
         phrase = " ".join(keywords)
         matches: list[ObjectMatch] = []
-        for obj in self.repos.objects.list(user_id):
+        for obj in objects:
             name = obj["name"].lower()
             name_tokens = {_singular(t) for t in _tokens(name)}
             other_tokens = {
@@ -222,6 +322,7 @@ class MemoryService:
             if f" {name} " in f" {phrase} ":
                 score += 3
             score += 2 * len(terms & name_tokens)
+            score += 1.5 * len((terms - name_tokens) & self.alias_tokens.get(name, set()))
             score += 0.5 * len(terms & other_tokens)
             if name_tokens and name_tokens <= terms:
                 score += 1  # every word of the object name appears in the query

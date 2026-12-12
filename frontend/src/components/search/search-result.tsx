@@ -5,6 +5,9 @@ import { EmptyState } from "@/components/ui/state";
 import { AnnotatedImage } from "@/components/memory/annotated-image";
 import { ObservationList } from "@/components/memory/observation-list";
 import { SourceBadge } from "@/components/memory/source-badge";
+import { Badge } from "@/components/ui/badge";
+import { CameraStatus } from "@/components/search/camera-status";
+import { AlertToggle } from "@/components/ui/alert-toggle";
 import type { SearchResponse } from "@/types";
 
 function Fact({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
@@ -65,9 +68,16 @@ export function SearchResult({ result }: { result: SearchResponse }) {
               <div className="flex items-center gap-2">
                 <h2 className="text-lg font-semibold tracking-tight">{titleCase(result.object_name ?? "")}</h2>
                 {result.source && <SourceBadge source={result.source} />}
+                {result.matched_by === "meaning" && <Badge tone="accent">Matched by meaning</Badge>}
+                {result.object_name && (
+                  <span className="ml-auto">
+                    <AlertToggle name={result.object_name} />
+                  </span>
+                )}
               </div>
               <p className="text-sm leading-relaxed text-muted">{result.answer}</p>
             </div>
+            {result.camera && <CameraStatus camera={result.camera} />}
             <dl className="grid grid-cols-2 gap-4 border-t border-border pt-4">
               {result.last_seen && (
                 <Fact icon={<Clock className="size-3" />} label="Last seen" value={formatFull(result.last_seen)} />

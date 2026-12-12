@@ -54,9 +54,6 @@ class LLMService(ABC):
         history: list[ObservationOut],
     ) -> str: ...
 
-    @abstractmethod
-    async def summarize_observations(self, observations: list[ObservationOut]) -> str: ...
-
 
 class MockLLMService(LLMService):
     """Rule-based stand-in for an LLM. Deterministic and evidence-only."""
@@ -81,15 +78,15 @@ class MockLLMService(LLMService):
         if latest is None or object_name is None:
             subject = " ".join(interpretation.keywords) or "that"
             return (
-                f"I haven't observed {_article(subject)} yet. Capture it with the camera "
-                "and label it, and I'll remember where it is."
+                f"I haven't observed {_article(subject)} yet. Put it where a camera can see it "
+                "(or capture and label it), and I'll remember where it is."
             )
 
-        when = _fmt_time(latest.observed_at)
+        when = _ago(latest.observed_at)
         where = latest.location_description
-        sentence = f"Your {object_name} was last seen"
+        sentence = f"Your {object_name} {'were' if _is_plural(object_name) else 'was'} last seen"
         sentence += f" at {where}" if where else " (no location recorded)"
-        sentence += f" on {when}."
+        sentence += f" {when}."
 
         if interpretation.intent == "history" and len(history) > 1:
             sentence += f" It has been observed {len(history)} times in total."
@@ -101,16 +98,19 @@ class MockLLMService(LLMService):
             sentence += " Note: this is demo data from mock vision mode, not a real detection."
         return sentence
 
-    async def summarize_observations(self, observations: list[ObservationOut]) -> str:
-        if not observations:
-            return "No observations recorded."
-        names = sorted({o.object_name or "unknown object" for o in observations})
-        first = min(o.observed_at for o in observations)
-        last = max(o.observed_at for o in observations)
-        return (
-            f"{len(observations)} observations of {', '.join(names)} "
-            f"between {_fmt_time(first)} and {_fmt_time(last)}."
-        )
+def _ago(value: datetime, now: datetime | None = None) -> str:
+    """Timezone-free phrasing ("5 minutes ago"); the UI shows the exact local time."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    seconds = max(0, int(((now or datetime.now(UTC)) - value).total_seconds()))
+    if seconds < 60:
+        return "just now"
+    for unit, size in (("minute", 60), ("hour", 3600), ("day", 86400)):
+        n = seconds // size
+        nxt = {"minute": 60, "hour": 24, "day": 7}[unit]
+        if n < nxt:
+            return f"{n} {unit}{'' if n == 1 else 's'} ago"
+    return f"on {value.astimezone(UTC).strftime('%b %d, %Y').replace(' 0', ' ')}"
 
 
 def _fmt_time(value: datetime) -> str:
@@ -125,3 +125,13 @@ def build_llm_service(settings: Settings) -> LLMService:
     if settings.llm_mode == "mock":
         return MockLLMService()
     raise ValueError(f"Unsupported LLM_MODE: {settings.llm_mode}")
+
+
+# Singular nouns that end in "s" (so they don't read as plural).
+_SINGULAR_S = {"glass", "bus", "lens", "compass", "canvas", "iris", "atlas", "pass", "dress", "mattress"}
+
+
+def _is_plural(name: str) -> bool:
+    """'keys', 'airpods', 'glasses', 'headphones' -> True; 'wallet', 'compass' -> False."""
+    last = name.strip().lower().split()[-1] if name.strip() else ""
+    return last.endswith("s") and not last.endswith(("ss", "us", "is")) and last not in _SINGULAR_S
