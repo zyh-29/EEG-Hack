@@ -114,6 +114,10 @@ The detector knows generic classes ("phone", "computer mouse") and often guesses
 
 A match needs similarity ≥ 0.50 and a 0.10 lead over your next item. On real frames this recognized 85% of sightings from 2 photos per item, with no wrong names and no false claims on other objects. Turn it off with `ITEM_RECOGNITION=false`.
 
+## Alerts
+
+Click the bell (**Alert me**) on a search result or a My items card. While Recall is open in a browser, you get a toast, and a system notification if the tab is in the background, when that item **moves or disappears** on any camera. Allow notifications when the browser asks. Camera stations (`/station`) never show alerts.
+
 ## How detection works
 
 ```
