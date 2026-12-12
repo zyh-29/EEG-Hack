@@ -22,6 +22,8 @@ import type {
   SearchResponse,
   Shelf,
   SpaceState,
+  RigAction,
+  RigStatus,
   Stats,
   StockEvents,
   TierId,
@@ -290,6 +292,11 @@ export const api = {
     withToken(`${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/live?v=${encodeURIComponent(String(version))}`),
 
   // 3D space (polling the state keeps the model updating)
+  rig: (action: RigAction, environment_id: string, height_m: number, device_id?: string) =>
+    request<RigStatus>("/api/space/rig", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, environment_id, height_m, device_id }),
+    }),
   spaceState: () => request<SpaceState>("/api/space"),
   spaceSurface: async (): Promise<{ version: number; data: ArrayBuffer }> => {
     const res = await authFetch("/api/space/surface");

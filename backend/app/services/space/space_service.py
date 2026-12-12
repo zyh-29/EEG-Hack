@@ -115,6 +115,8 @@ class Session:
     scale_objects: list[str] = field(default_factory=list)
     triangles: dict[str, int] = field(default_factory=dict)
     recorder: Recorder | None = None
+    draft: object | None = None
+    calibration_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 class SpaceService:

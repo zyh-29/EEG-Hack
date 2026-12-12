@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Response, status
+import asyncio
 
-from app.api.deps import Space, UserId
-from app.schemas.space import SpaceState
+from fastapi import APIRouter, HTTPException, Response, status
+
+from app.api.deps import AppContainer, Space, UserId
+from app.schemas.space import RigCommand, SpaceState
 
 router = APIRouter(prefix="/space", tags=["space"])
 
@@ -34,3 +36,36 @@ async def reset_space(user_id: UserId, space: Space) -> Response:
     """Throw the model away and rebuild it from what the cameras see now."""
     space.reset(user_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/rig")
+async def calibration(command: RigCommand, user_id: UserId, space: Space, container: AppContainer):
+    try:
+        import cv2
+        from app.services.space.rig import RigDraft
+    except (ImportError, AttributeError) as exc:
+        raise HTTPException(503, "Fixed rig requires OpenCV with ArUco support.") from exc
+    env = command.environment_id
+    session = space._session(user_id)
+    async with session.calibration_lock:
+        repo = container.repos.calibrations
+        draft = session.draft
+        if draft is None or draft.environment != env:
+            draft = session.draft = RigDraft(env, await asyncio.to_thread(repo.load, user_id, env))
+        live = space.watch.rig_images(user_id, env)
+        try:
+            if command.action in ("lens", "reset_lens"):
+                camera = next((c for c in live if c.device_id == command.device_id), None)
+                if not camera:
+                    raise ValueError("No recent fixed frame. Check Station, role and environment.")
+                await asyncio.to_thread(draft.lens, camera, command.action == "reset_lens")
+            elif command.action == "pose":
+                profiles = await asyncio.to_thread(draft.shared, live, command.height_m)
+                if profiles:
+                    await asyncio.to_thread(repo.save, user_id, env, profiles)
+                    draft.profiles = profiles
+            return draft.status(live)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except cv2.error as exc:
+            raise HTTPException(422, "Unusable calibration image. Check focus and board visibility.") from exc

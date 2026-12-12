@@ -240,6 +240,7 @@ export interface FrameSource {
   calibration_ref: string | null;
   calibration_status: "uncalibrated";
   screen_angle_deg: number | null;
+  rig_config?: string | null;
 }
 
 /** Multipart text fields emitted by the browser capture loop. */
@@ -253,6 +254,7 @@ export interface CaptureMetadata {
   environment_id?: string;
   calibration_ref?: string;
   screen_angle_deg?: string;
+  rig_config?: string;
 }
 
 export interface SpatialObservation {
@@ -457,6 +459,18 @@ export interface SpaceCoverage {
   /** Middle of the widest unseen stretch, radians. */
   gap_bearing: number | null;
   gap_slices: number;
+}
+
+export type RigAction = "status" | "lens" | "reset_lens" | "pose";
+
+export interface RigStatus {
+  environment: string;
+  rounds: number;
+  cameras: {
+    device: string; role: string; size: number[]; samples: number; mismatch: boolean;
+    lens: { k: number[][]; rms_px: number; distortion: number[] } | null;
+    pose: { c2w: number[][]; worst_px: number; height: number } | null;
+  }[];
 }
 
 export interface SpaceState {

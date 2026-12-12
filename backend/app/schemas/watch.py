@@ -30,6 +30,7 @@ class FrameSource(CameraSpatialConfig):
     frame_width: int
     frame_height: int
     screen_angle_deg: int | None = None
+    rig_config: str | None = None
 
 
 class ChangeEvent(BaseModel):

@@ -83,9 +83,9 @@ export default function StationPage() {
       setLive(true);
       setArmed(true);
       void wakeRequest();
-      if (await camStart(facing)) watchStart();
+      if (await camStart(facing, identity?.fixedRig)) watchStart();
     },
-    [camStart, wakeRequest, watchStart],
+    [camStart, wakeRequest, watchStart, identity?.fixedRig],
   );
 
   const shutdown = useCallback(() => {
@@ -104,7 +104,7 @@ export default function StationPage() {
     const interrupted = camError === "The camera stopped." || camError === "The camera is in use by another application.";
     if (!live || hidden || !identity || camStatus !== "error" || !interrupted) return;
     const t = setTimeout(async () => {
-      if (await camStart(identity.facing)) watchStart();
+      if (await camStart(identity.facing, identity.fixedRig)) watchStart();
     }, RECOVER_MS);
     return () => clearTimeout(t);
   }, [live, hidden, identity, camStatus, camError, camStart, watchStart]);
@@ -121,7 +121,7 @@ export default function StationPage() {
     setIdentity(next);
     saveIdentity(next);
     watchStop();
-    if (await camStart(next.facing)) {
+    if (await camStart(next.facing, next.fixedRig)) {
       await watchReset().catch(() => undefined); // new view = new baseline
       if (stationRun.current === run) watchStart();
     }
@@ -317,11 +317,17 @@ function Setup({
         <label className="block space-y-1 text-xs text-muted">
           <span>Camera role</span>
           <select className="block w-full rounded-md border border-border bg-bg p-2 text-fg"
-            value={identity.cameraRole}
+            required={identity.fixedRig} value={identity.cameraRole}
             onChange={(e) => onChange({ ...identity, cameraRole: e.target.value as CameraIdentity["cameraRole"] })}>
             <option value="">Unassigned</option>
             {(["camera_a", "camera_b", "camera_c"] as const).map(role => <option key={role}>{role}</option>)}
           </select>
+        </label>
+        <label className="block text-sm">
+          <input type="checkbox" checked={!!identity.fixedRig} className="mr-2"
+            onChange={e => onChange({ ...identity, fixedRig: e.target.checked })} />
+          Fixed rig · full-resolution frames
+          <span className="mt-1 block text-xs text-muted">Use a stand. Keep the same orientation, lens and zoom. Higher network usage.</span>
         </label>
         <Input label="Calibration reference (optional)" value={identity.calibrationRef} maxLength={120}
           onChange={(e) => onChange({ ...identity, calibrationRef: e.target.value })} />

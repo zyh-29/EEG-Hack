@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Box, Eye, Link2, RotateCcw, Search, Smartphone, Unlink, X } from "lucide-react";
+import { RigSetup } from "./rig-setup";
 import { Diagnostics } from "./diagnostics";
 import { defaultLayers } from "@/lib/space/scene";
 import { useSpace } from "@/hooks/use-space";
@@ -115,6 +116,7 @@ export function SpaceView() {
         </aside>
       )}
 
+      <RigSetup />
       {state && <Diagnostics state={state} layers={layers} onChange={setLayers} />}
       {picked && <Details object={picked} names={names} onClose={() => setSelected(null)} />}
     </div>
