@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { CoverageRing } from "./coverage";
 import { buildModel, disposeTree } from "./models";
 import { Room } from "./room";
 import type { SpaceCamera, SpaceObject, SpaceState } from "@/types";
@@ -55,6 +56,7 @@ export class SpaceScene {
   private entities = new Map<number, Entity>();
   private cameras = new Map<string, CameraMark>();
   private room = new Room();
+  private coverage = new CoverageRing();
   private surface: THREE.Mesh | null = null;
   private surfaceData: { positions: Float32Array; indices: Uint32Array; colors: Uint8Array } | null = null;
   private style: SurfaceStyle = "model";
@@ -100,6 +102,7 @@ export class SpaceScene {
     ground.position.y = -0.04;
     ground.receiveShadow = true;
     this.scene.add(ground, this.room.group);
+    this.room.solid.add(this.coverage.group); // the Model view only
 
     this.camera.position.set(2.5, 2.4, 3.5);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -150,6 +153,7 @@ export class SpaceScene {
     for (const [id, e] of this.entities) if (!seen.has(id)) e.leaving = true;
 
     this.room.update(state.layout);
+    this.coverage.update(state.coverage ?? null);
 
     const present = new Set<string>();
     state.cameras.forEach((c, i) => {
@@ -474,6 +478,7 @@ export class SpaceScene {
       m.root.quaternion.slerp(m.rotation, ease(6));
     }
     this.room.animate(ease, this.camera.position);
+    this.coverage.animate(ease, now);
     this.moveView(ease);
     this.placeLabels();
     this.renderer.render(this.scene, this.camera);

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { ArrowLeft, Eye, Moon, Power, RefreshCw, SwitchCamera, Video } from "lucide-react";
 import { useCamera } from "@/hooks/use-camera";
@@ -21,7 +21,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { StatusDot } from "@/components/ui/status-dot";
 import { PhaseBadge } from "@/components/camera/watch-status";
-import { LiveOverlay } from "@/components/camera/live-overlay";
 
 const RECOVER_MS = 5000; // retry the camera this often after it drops
 const STALE_MS = 15000; // no answer from the backend for this long = offline
@@ -34,6 +33,8 @@ const STALE_MS = 15000; // no answer from the backend for this long = offline
  * everything it sees lands in the shared Memories and Search.
  */
 export default function StationPage() {
+  const stationRun = useRef(0);
+  useEffect(() => () => { stationRun.current += 1; }, []);
   const [identity, setIdentity] = useState<CameraIdentity | null>(null);
   const [resumable, setResumable] = useState(false);
   const [live, setLive] = useState(false);
@@ -42,14 +43,16 @@ export default function StationPage() {
   const [now, setNow] = useState(0); // set after mount (no clock reads during prerender)
   const [aspect, setAspect] = useState(16 / 9);
 
-  const { videoRef, status: camStatus, error: camError, start: camStart, stop: camStop, capture } = useCamera();
+  const { videoRef, status: camStatus, error: camError, start: camStart, stop: camStop, captureFrame } = useCamera();
   const { active: wakeActive, request: wakeRequest, release: wakeRelease } = useWakeLock();
   const { health } = useHealth();
   const watch = useWatch({
-    capture,
+    capture: captureFrame,
+    identity,
     deviceId: identity?.id ?? "pending",
     locationName: identity?.location ?? "",
     cameraName: identity?.name || undefined,
+    kind: "station",
   });
 
   // Load this browser's camera identity (client only).
@@ -76,6 +79,7 @@ export default function StationPage() {
 
   const goLive = useCallback(
     async (facing: Facing) => {
+      stationRun.current++;
       setLive(true);
       setArmed(true);
       void wakeRequest();
@@ -85,6 +89,7 @@ export default function StationPage() {
   );
 
   const shutdown = useCallback(() => {
+    stationRun.current++;
     watchStop();
     camStop();
     void wakeRelease();
@@ -96,12 +101,13 @@ export default function StationPage() {
 
   // Self-healing: if the camera drops while live, keep trying to bring it back.
   useEffect(() => {
-    if (!live || !identity || camStatus !== "error") return;
+    const interrupted = camError === "The camera stopped." || camError === "The camera is in use by another application.";
+    if (!live || hidden || !identity || camStatus !== "error" || !interrupted) return;
     const t = setTimeout(async () => {
       if (await camStart(identity.facing)) watchStart();
     }, RECOVER_MS);
     return () => clearTimeout(t);
-  }, [live, identity, camStatus, camStart, watchStart]);
+  }, [live, hidden, identity, camStatus, camError, camStart, watchStart]);
 
   // Coming back to the page: browsers may have paused the video.
   useEffect(() => {
@@ -110,22 +116,18 @@ export default function StationPage() {
 
   const flip = async () => {
     if (!identity) return;
+    const run = ++stationRun.current;
     const next: CameraIdentity = { ...identity, facing: identity.facing === "user" ? "environment" : "user" };
     setIdentity(next);
     saveIdentity(next);
     watchStop();
     if (await camStart(next.facing)) {
       await watchReset().catch(() => undefined); // new view = new baseline
-      watchStart();
+      if (stationRun.current === run) watchStart();
     }
   };
 
   const connected = watch.lastContact !== null && now - watch.lastContact < STALE_MS;
-  const recent = useMemo(() => {
-    const latest = watch.log[0]?.at;
-    return new Set(watch.log.filter((e) => e.at === latest).map((e) => e.object_name));
-  }, [watch.log]);
-
   if (!identity) return null;
 
   if (!live) {
@@ -143,7 +145,9 @@ export default function StationPage() {
     );
   }
 
-  const status = !connected
+  const status = camError || watch.error
+    ? { tone: "danger" as const, text: camError ?? watch.error }
+    : !connected
     ? { tone: "danger" as const, text: watch.error ?? "Connecting to Recall…" }
     : camStatus !== "active"
       ? { tone: "warning" as const, text: camError ?? "Starting camera…" }
@@ -169,7 +173,7 @@ export default function StationPage() {
             }}
             className="size-full"
           />
-          {!dim && <LiveOverlay scene={watch.scene} highlight={recent} />}
+
         </div>
       </div>
 
@@ -178,7 +182,7 @@ export default function StationPage() {
         <StatusDot tone={status.tone} pulse={status.tone === "success"} />
         <div className="min-w-0 flex-1">
           <p className="truncate font-medium">{identity.name || identity.id}</p>
-          <p className="truncate text-muted">
+          <p className="text-muted">
             {status.text}
             {identity.location && ` · ${identity.location}`}
           </p>
@@ -307,6 +311,20 @@ function Setup({
           maxLength={120}
           onChange={(e) => onChange({ ...identity, location: e.target.value })}
         />
+        <Input label="Shared environment ID" value={identity.environmentId} required
+          pattern="[A-Za-z0-9_\-]{1,64}" maxLength={64} hint="Use the same ID on the three phones."
+          onChange={(e) => onChange({ ...identity, environmentId: e.target.value })} />
+        <label className="block space-y-1 text-xs text-muted">
+          <span>Camera role</span>
+          <select className="block w-full rounded-md border border-border bg-bg p-2 text-fg"
+            value={identity.cameraRole}
+            onChange={(e) => onChange({ ...identity, cameraRole: e.target.value as CameraIdentity["cameraRole"] })}>
+            <option value="">Unassigned</option>
+            {(["camera_a", "camera_b", "camera_c"] as const).map(role => <option key={role}>{role}</option>)}
+          </select>
+        </label>
+        <Input label="Calibration reference (optional)" value={identity.calibrationRef} maxLength={120}
+          onChange={(e) => onChange({ ...identity, calibrationRef: e.target.value })} />
         <div className="space-y-1.5">
           <span className="text-xs text-muted">Camera</span>
           <div className="flex rounded-lg border border-border bg-bg p-0.5">

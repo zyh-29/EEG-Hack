@@ -14,10 +14,10 @@ from uuid import UUID
 from fastapi import APIRouter, File, Form, Response, UploadFile, status
 from PIL import Image
 
-from app.api.deps import AppContainer, UserId
+from app.api.deps import AppContainer, Billing, UserId
 from app.core.errors import ConfigurationError, InvalidImageError, NotFoundError
 from app.schemas.items import FromObservationRequest, ItemList, ItemOut, ItemSampleOut
-from app.services.item_recognizer import ItemRecognizer, crop
+from app.services.item_recognizer import ItemRecognizer, crop, reference_crop
 from app.utils.image_processing import validate_image
 
 logger = logging.getLogger(__name__)
@@ -70,9 +70,11 @@ async def add_photo(
     container: AppContainer,
     name: Annotated[str, Form(min_length=1, max_length=60)],
     image: Annotated[UploadFile, File(description="Photo of the item (fill most of the frame)")],
+    billing: Billing,
 ) -> ItemSampleOut:
     """Add a reference photo. The item is located with the detector (largest
     confident box that isn't a person); if nothing is found, the centre is used."""
+    await asyncio.to_thread(billing.require, user_id, "my_items")
     rec = await asyncio.to_thread(_recognizer, container)
     settings = container.settings
     data = await image.read(settings.max_upload_bytes + 1)
@@ -81,16 +83,7 @@ async def add_photo(
 
     with Image.open(io.BytesIO(validated.data)) as src:
         img = src.convert("RGB")
-    candidates = [
-        d for d in detections
-        if d.name != "person" and d.bounding_box and d.bounding_box.width * d.bounding_box.height >= 0.01
-    ]
-    if candidates:
-        best = max(candidates, key=lambda d: d.confidence * (d.bounding_box.width * d.bounding_box.height) ** 0.5)
-        item = crop(img, best.bounding_box)
-    else:
-        w, h = img.size
-        item = img.crop((int(w * 0.1), int(h * 0.1), int(w * 0.9), int(h * 0.9)))
+    item = reference_crop(img, detections)
     row = await asyncio.to_thread(
         rec.add_sample, user_id, _clean_name(name), item, "photo", container.storage
     )
@@ -100,10 +93,11 @@ async def add_photo(
 
 @router.post("/from-observation", response_model=ItemSampleOut, status_code=status.HTTP_201_CREATED)
 async def from_observation(
-    body: FromObservationRequest, user_id: UserId, container: AppContainer
+    body: FromObservationRequest, user_id: UserId, container: AppContainer, billing: Billing
 ) -> ItemSampleOut:
     """'This is my <name>': relabel a sighting and keep its crop as a reference photo,
     so the same mistake isn't repeated."""
+    await asyncio.to_thread(billing.require, user_id, "my_items")
     rec = await asyncio.to_thread(_recognizer, container)
     memory = container.memory
     name = _clean_name(body.name)

@@ -20,6 +20,10 @@ def make_settings(tmp_path: Path, **overrides: object) -> Settings:
         "local_data_dir": tmp_path,
         "watch_settle_seconds": 0,
         "log_level": "WARNING",
+        # Plan limits are tested in test_billing.py; elsewhere everything is unlocked.
+        "billing_enforced": False,
+        "whop_api_key": "",
+        "whop_webhook_secret": "",
     }
     base.update(overrides)
     return Settings(_env_file=None, **base)  # type: ignore[arg-type]

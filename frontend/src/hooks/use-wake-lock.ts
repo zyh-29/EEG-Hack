@@ -12,23 +12,32 @@ type WakeLockApi = { request: (type: "screen") => Promise<Sentinel> };
  */
 export function useWakeLock() {
   const sentinel = useRef<Sentinel | null>(null);
+  const acquiring = useRef(false);
   const wanted = useRef(false);
   const [active, setActive] = useState(false);
   const [supported] = useState(() => typeof navigator !== "undefined" && "wakeLock" in navigator);
 
   const acquire = useCallback(async () => {
     const api = (navigator as Navigator & { wakeLock?: WakeLockApi }).wakeLock;
-    if (!api || document.visibilityState !== "visible" || sentinel.current) return;
+    if (!api || document.visibilityState !== "visible" || sentinel.current || acquiring.current) return;
+    acquiring.current = true;
     try {
       const s = await api.request("screen");
+      if (!wanted.current || sentinel.current) {
+        await s.release();
+        return;
+      }
       sentinel.current = s;
       setActive(true);
       s.addEventListener("release", () => {
+        if (sentinel.current !== s) return;
         sentinel.current = null;
         setActive(false);
       });
     } catch {
       setActive(false); // e.g. low battery mode refused it
+    } finally {
+      acquiring.current = false;
     }
   }, []);
 
@@ -50,6 +59,7 @@ export function useWakeLock() {
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
+      wanted.current = false;
       document.removeEventListener("visibilitychange", onVisible);
       void sentinel.current?.release().catch(() => undefined);
     };

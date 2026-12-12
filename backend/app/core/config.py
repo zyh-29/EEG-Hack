@@ -103,6 +103,51 @@ class Settings(BaseSettings):
     watch_heartbeat_seconds: float = Field(default=300.0, ge=10)
     watch_move_threshold: float = Field(default=0.08, gt=0, le=1)  # center shift, frame fraction
 
+    # --- Membership tiers (all limits configurable; 0 = unlimited) ----------
+    # Enforce tier limits. Tests turn this off so older tests see no limits.
+    billing_enforced: bool = True
+    # Level 1 Free (Basic): 1 camera, 3 hand-picked objects, name-only search.
+    tier_free_max_cameras: int = Field(default=1, ge=0)
+    tier_free_max_objects: int = Field(default=3, ge=0)
+    tier_free_questions_per_day: int = Field(default=2, ge=0)
+    tier_free_questions_per_week: int = Field(default=7, ge=0)
+    tier_free_history_days: int = Field(default=3, ge=0)
+    # Level 2 Home: 3 cameras + phone Station, 10 auto-detected objects.
+    tier_home_max_cameras: int = Field(default=3, ge=0)
+    tier_home_max_objects: int = Field(default=10, ge=0)
+    tier_home_questions_per_day: int = Field(default=5, ge=0)
+    tier_home_questions_per_week: int = Field(default=15, ge=0)
+    tier_home_history_days: int = Field(default=3, ge=0)
+    # Level 3 Pro / Shop: unlimited cameras, objects and questions.
+    tier_pro_max_cameras: int = Field(default=0, ge=0)
+    tier_pro_max_objects: int = Field(default=0, ge=0)
+    tier_pro_questions_per_day: int = Field(default=0, ge=0)
+    tier_pro_questions_per_week: int = Field(default=0, ge=0)
+    tier_pro_history_days: int = Field(default=7, ge=0)
+    # Display prices only; Whop charges whatever the plan is set to.
+    tier_home_price_monthly: str = "$4.99"
+    tier_home_price_yearly: str = "$49"
+    tier_pro_price_monthly: str = "$10.99"
+    tier_pro_price_yearly: str = "$109"
+
+    # --- Whop (payments + memberships) ----------------------------------------
+    # Company API key from whop.com/dashboard/developer (server only, never the frontend).
+    whop_api_key: str = ""
+    # Signing secret of the webhook pointing at POST /api/billing/webhook.
+    whop_webhook_secret: str = ""
+    # biz_... id of the Whop business that sells the plans.
+    whop_company_id: str = ""
+    # https://api.whop.com/api/v1, or https://sandbox-api.whop.com/api/v1 for test cards.
+    whop_api_base: str = "https://api.whop.com/api/v1"
+    whop_api_version_date: str = ""  # optional Api-Version-Date pin
+    # plan_... ids of the Whop plans (a.k.a. variants). Yearly ones are optional.
+    whop_plan_home_monthly: str = ""
+    whop_plan_home_yearly: str = ""
+    whop_plan_pro_monthly: str = ""
+    whop_plan_pro_yearly: str = ""
+    # Dev only: lets the Plans page switch tier without paying (demo fallback).
+    billing_dev_override: bool = True
+
     dev_user_id: UUID = UUID("00000000-0000-4000-8000-000000000001")
     local_data_dir: Path = Field(default=Path("./data"))
     max_upload_mb: int = Field(default=10, ge=1, le=50)
@@ -115,7 +160,7 @@ class Settings(BaseSettings):
         # Relative paths are resolved against backend/, not the shell's cwd.
         return value if value.is_absolute() else (BACKEND_ROOT / value).resolve()
 
-    @field_validator("frontend_url")
+    @field_validator("frontend_url", "whop_api_base")
     @classmethod
     def _strip_slash(cls, value: str) -> str:
         # One origin, or several separated by commas (e.g. production + preview).
@@ -149,6 +194,10 @@ class Settings(BaseSettings):
             except ValueError:
                 continue
         return out
+
+    @property
+    def whop_configured(self) -> bool:
+        return bool(self.whop_api_key)
 
     @property
     def max_upload_bytes(self) -> int:

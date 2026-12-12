@@ -9,6 +9,7 @@ from fastapi import Depends, Request
 
 from app.core.auth import get_current_user_id
 from app.core.container import Container
+from app.services.billing_service import BillingService
 from app.services.inventory_service import InventoryService
 from app.services.memory_service import MemoryService
 from app.services.search_service import SearchService
@@ -31,6 +32,10 @@ def get_search_service(request: Request) -> SearchService:
 
 def get_watch_service(request: Request) -> WatchService:
     return get_container(request).require_watch()
+
+
+def get_billing_service(request: Request) -> BillingService:
+    return get_container(request).require_billing()
 
 
 def get_space_service(request: Request) -> SpaceService:
@@ -57,3 +62,4 @@ Space = Annotated[SpaceService, Depends(get_space_service)]
 Stock = Annotated[InventoryService, Depends(get_inventory_service)]
 Watch = Annotated[WatchService, Depends(get_watch_service)]
 AppContainer = Annotated[Container, Depends(get_container)]
+Billing = Annotated[BillingService, Depends(get_billing_service)]

@@ -20,6 +20,11 @@ from app.repositories.base import (
     ItemSampleRepository,
     SearchHistoryRepository,
 )
+from app.repositories.billing_repository import (
+    BillingRepository,
+    SQLiteBillingRepository,
+    SupabaseBillingRepository,
+)
 from app.repositories.frame_repository import SQLiteFrameRepository, SupabaseFrameRepository
 from app.repositories.inventory_repository import SQLiteInventoryRepository, SupabaseInventoryRepository
 from app.repositories.item_sample_repository import (
@@ -46,6 +51,7 @@ class Repositories:
     searches: SearchHistoryRepository
     items: ItemSampleRepository
     alerts: AlertRuleRepository
+    billing: BillingRepository
     inventory: InventoryRepository
     ping: Callable[[], None]
 
@@ -60,6 +66,7 @@ def build_repositories(settings: Settings) -> Repositories:
             searches=SQLiteSearchHistoryRepository(db),
             items=SQLiteItemSampleRepository(db),
             alerts=SQLiteAlertRuleRepository(db),
+            billing=SQLiteBillingRepository(db),
             inventory=SQLiteInventoryRepository(db),
             ping=db.ping,
         )
@@ -76,6 +83,7 @@ def build_repositories(settings: Settings) -> Repositories:
         searches=SupabaseSearchHistoryRepository(client),
         items=SupabaseItemSampleRepository(client),
         alerts=SupabaseAlertRuleRepository(client),
+        billing=SupabaseBillingRepository(client),
         inventory=SupabaseInventoryRepository(client),
         ping=ping,
     )

@@ -155,3 +155,70 @@ def test_two_tables_keep_their_identity_between_scans():
     ids = {s.id for s in layout.slabs}
     layout.update(two)
     assert len(ids) == 2 and {s.id for s in layout.slabs} == ids
+
+
+def test_nothing_floats_and_nobody_stands_in_a_table():
+    table = track(1, "table", "furniture", [0, 0, 0], [2.0, 0.74, 0.9])
+    lamp = track(2, "lamp", "furniture", [3, 1.4, 0], [0.4, 1.5, 0.4])  # seen too high, far away
+    cup = track(3, "mug", "item", [0.3, 1.1, 0.1], [0.1, 0.1, 0.1])  # above the tabletop
+    person = track(4, "person", "person", [0.5, 0, 0.1], [0.48, 1.2, 0.3])
+    shelf = track(5, "bookshelf", "furniture", [-3, 0, 0], [0.8, 1.8, 0.3])
+    book = track(6, "book", "item", [-3, 1.0, 0], [0.16, 0.03, 0.23])  # on a middle shelf
+    objects, _ = arrange([table, lamp, cup, person, shelf, book], Layout())
+    by = {t.id: t for t in objects}
+    assert by[2].position[1] == 0.0
+    assert by[3].position[1] == 0.74
+    assert abs(by[4].position[2]) >= 0.45 + 0.2  # moved out to the long edge
+    assert by[6].position[1] == 1.0
+
+
+def test_a_stub_table_at_the_end_of_a_long_one_is_dropped():
+    long = track(1, "table", "furniture", [0, 0, 0], [3.0, 0.74, 0.9])
+    stub = track(2, "table", "furniture", [1.85, 0, 0.3], [0.5, 0.7, 0.5])
+    apart = track(3, "table", "furniture", [5, 0, 0], [0.5, 0.7, 0.5])
+    objects, _ = arrange([long, stub, apart], Layout())
+    assert sorted(t.id for t in objects) == [1, 3]
+
+
+def test_an_item_on_an_unscanned_desk_keeps_its_height():
+    keyboard = track(1, "keyboard", "item", [4, 0.72, 4], [0.4, 0.03, 0.14])
+    lamp = track(2, "lamp", "furniture", [4, 0.9, 5], [0.4, 1.5, 0.4])
+    by = {t.id: t for t in arrange([keyboard, lamp], Layout())[0]}
+    assert by[1].position[1] == 0.72 and by[2].position[1] == 0.0
+
+
+def test_a_stale_copy_left_by_map_drift_is_dropped_but_two_real_ones_stay():
+    def keyboard(i, x, first, last, visible):
+        return track(i, "keyboard", "item", [x, 0.73, 0], [0.4, 0.03, 0.14], first_seen=first, last_seen=last,
+                     visible=visible)  # fmt: skip
+
+    old, new = keyboard(1, 0.0, 0, 10, False), keyboard(2, 0.9, 10.5, 30, True)
+    assert [t.id for t in arrange([old, new], Layout())[0]] == [2]
+    together = keyboard(1, 0.0, 0, 20, False), keyboard(2, 0.9, 10.5, 30, True)  # once in view at once
+    assert len(arrange(list(together), Layout())[0]) == 2
+    far = keyboard(1, -2.0, 0, 10, False), keyboard(2, 0.9, 10.5, 30, True)
+    assert len(arrange(list(far), Layout())[0]) == 2
+
+
+def test_furniture_through_a_wall_is_pushed_back_in():
+    layout = Layout()
+    layout.update(room())
+    middle = (layout.floor[0] + layout.floor[1]) / 2
+    for wall in layout.walls:
+        a = wall.axis
+        out = 1.0 if middle[a] < wall.offset else -1.0
+        spot = np.empty(2)
+        spot[a], spot[1 - a] = wall.offset - out * 0.1, (wall.lo + wall.hi) / 2  # 0.15 m through
+        x, z = layout.to_space(spot)
+        cabinet = track(1, "cabinet", "furniture", [x, 0, z], [0.5, 0.9, 0.5], yaw=-layout.heading)
+        objects, _ = arrange([cabinet], layout)
+        back = layout.to_room(objects[0].position[[0, 2]])[a]
+        assert abs(out * (back - wall.offset) + 0.25) < 1e-6  # flush, on the inside
+
+
+def test_a_map_nobody_still_sending_was_on_is_given_up_quickly():
+    from app.services.space.space_service import restart_after
+
+    assert restart_after(20, orphaned=True) <= 15  # the cameras that scanned it are gone
+    assert restart_after(1, orphaned=True) == restart_after(1)
+    assert restart_after(20) == 600

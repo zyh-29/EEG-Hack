@@ -1,7 +1,10 @@
 import type {
   AlertFeed,
+  BillingPeriod,
+  BillingStatus,
   CameraList,
   CaptureInput,
+  CaptureMetadata,
   CaptureResponse,
   Frame,
   HealthResponse,
@@ -11,14 +14,19 @@ import type {
   MemoryPage,
   MemorySource,
   ObjectHistory,
+  ObjectJourney,
   ObjectList,
   PhotoKind,
+  PlaceholderFeature,
+  Plan,
   SearchResponse,
   Shelf,
   SpaceState,
   Stats,
   StockEvents,
+  TierId,
   WatchFrameResponse,
+  Watchlist,
   Zone,
 } from "@/types";
 
@@ -30,14 +38,28 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** Set on 402 (plan limit): the plan that unlocks it. */
+    readonly requiredTier: TierId | null = null,
   ) {
     super(message);
     this.name = "ApiError";
   }
+
+  get isUpgrade(): boolean {
+    return this.status === 402;
+  }
+}
+
+/** Fired on window for every 402 so one banner can offer the upgrade anywhere. */
+export const UPGRADE_EVENT = "recall:upgrade";
+export interface UpgradeEventDetail {
+  message: string;
+  requiredTier: TierId | null;
 }
 
 interface ErrorBody {
   detail?: string | { msg: string; loc?: (string | number)[] }[];
+  required_tier?: TierId | null;
 }
 
 function messageFrom(body: ErrorBody | null, status: number): string {
@@ -48,6 +70,8 @@ function messageFrom(body: ErrorBody | null, status: number): string {
   }
   return `Request failed with status ${status}`;
 }
+
+const NETWORK_ERROR = "Cannot reach Recall. Check Wi-Fi, the station HTTPS address and the computer’s firewall.";
 
 // Signed-in user's access token (set by AuthProvider; null in local dev).
 let accessToken: string | null = null;
@@ -82,17 +106,40 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     res = await authFetch(path, init);
   } catch {
-    throw new ApiError(UNREACHABLE, 0);
+    if (init?.signal?.aborted) throw new ApiError("Upload interrupted or timed out. Retrying…", 0);
+    throw new ApiError(NETWORK_ERROR, 0);
   }
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as ErrorBody | null;
     // The dev proxy answers 500 with a non-JSON body when FastAPI is down.
     if (!body && res.status >= 500) throw new ApiError(UNREACHABLE, res.status);
     if (res.status === 401 && accessToken) onUnauthorized?.();
-    throw new ApiError(messageFrom(body, res.status), res.status);
+    const error = new ApiError(messageFrom(body, res.status), res.status, body?.required_tier ?? null);
+    if (error.isUpgrade && typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent<UpgradeEventDetail>(UPGRADE_EVENT, {
+          detail: { message: error.message, requiredTier: error.requiredTier },
+        }),
+      );
+    }
+    throw error;
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
+}
+
+async function upload<T>(path: string, body: FormData, run?: AbortSignal): Promise<T> {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (run?.aborted) cancel();
+  run?.addEventListener("abort", cancel, { once: true });
+  const timer = setTimeout(cancel, 30_000);
+  try {
+    return await request<T>(path, { method: "POST", body, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    run?.removeEventListener("abort", cancel);
+  }
 }
 
 /** Local-mode image URLs are relative API paths; Supabase signed URLs are absolute. */
@@ -168,28 +215,66 @@ export const api = {
   listObjects: () => request<ObjectList>("/api/objects"),
 
   getObjectHistory: (id: string) => request<ObjectHistory>(`/api/objects/${id}/history`),
+  getObjectJourney: (id: string) => request<ObjectJourney>(`/api/objects/${id}/journey`),
 
   search: (query: string) =>
     request<SearchResponse>("/api/search", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query }),
+      // The browser's time zone, so "today" or "this morning" follow the user's clock.
+      body: JSON.stringify({ query, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
     }),
 
-  watchFrame: (image: Blob, deviceId: string, locationName?: string, cameraName?: string) => {
+  // Membership plans (Whop)
+  plans: () => request<Plan[]>("/api/billing/plans"),
+  billing: () => request<BillingStatus>("/api/billing/me"),
+  /** Returns the Whop checkout URL to open. */
+  checkout: (tier: Exclude<TierId, "free">, period: BillingPeriod) =>
+    request<{ url: string }>("/api/billing/checkout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tier, period }),
+    }),
+  syncMembership: (membershipId: string) =>
+    request<BillingStatus>("/api/billing/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ membership_id: membershipId }),
+    }),
+  /** Development only: switch plan without paying. */
+  setDevTier: (tier: TierId) =>
+    request<BillingStatus>("/api/billing/dev-tier", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tier }),
+    }),
+  watchlist: () => request<Watchlist>("/api/watchlist"),
+  addToWatchlist: (name: string) =>
+    request<Watchlist>(`/api/watchlist/${encodeURIComponent(name)}`, { method: "PUT" }),
+  removeFromWatchlist: (name: string) =>
+    request<Watchlist>(`/api/watchlist/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  room3d: () => request<PlaceholderFeature>("/api/features/room-3d"),
+  theftCheck: () => request<PlaceholderFeature>("/api/features/theft-check"),
+  exportUrl: () => withToken(`${API_URL}/api/export`),
+
+  /** kind: "browser" (Camera page) or "station" (phone-as-camera); plans limit both. */
+  watchFrame: (image: Blob, deviceId: string, locationName?: string, cameraName?: string,
+    metadata?: CaptureMetadata, run?: AbortSignal, kind: "browser" | "station" = "browser") => {
     const form = new FormData();
     form.append("image", image, "frame.jpg");
     form.append("device_id", deviceId);
+    form.append("camera_kind", kind);
     if (locationName?.trim()) form.append("location_name", locationName.trim());
     if (cameraName?.trim()) form.append("camera_name", cameraName.trim());
-    return request<WatchFrameResponse>("/api/watch/frame", { method: "POST", body: form });
+    for (const [key, value] of Object.entries(metadata ?? {})) form.set(key, value);
+    return upload<WatchFrameResponse>("/api/watch/frame", form, run);
   },
   /** Extra small frame for the live view while someone watches (not analyzed or stored). */
-  watchLiveFrame: (image: Blob, deviceId: string) => {
+  watchLiveFrame: (image: Blob, deviceId: string, run?: AbortSignal) => {
     const form = new FormData();
     form.append("image", image, "live.jpg");
     form.append("device_id", deviceId);
-    return request<{ live_viewer: boolean }>("/api/watch/live-frame", { method: "POST", body: form });
+    return upload<{ live_viewer: boolean }>("/api/watch/live-frame", form, run);
   },
   /** MJPEG stream URL of a camera's live view (play it in an <img>). */
   cameraStreamUrl: (deviceId: string) => withToken(`${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/stream`),
@@ -197,8 +282,8 @@ export const api = {
   forgetCamera: (deviceId: string) =>
     request<void>(`/api/watch/cameras/${encodeURIComponent(deviceId)}`, { method: "DELETE" }),
   /** `version` busts the browser cache when the preview changes. */
-  cameraPreviewUrl: (deviceId: string, version: string | number) =>
-    withToken(`${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/preview?v=${encodeURIComponent(String(version))}`),
+  cameraPreviewUrl: (deviceId: string, version: string | number, sourceTime?: string) =>
+    withToken(`${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/preview?v=${encodeURIComponent(String(version))}${sourceTime ? `&source_received_at=${encodeURIComponent(sourceTime)}` : ""}`),
 
   /** One current frame (people blurred). */
   cameraLiveUrl: (deviceId: string, version: string | number) =>

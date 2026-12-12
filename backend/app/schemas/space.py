@@ -65,6 +65,20 @@ class SpaceLayout(BaseModel):
     tables: list[SpaceTable] = Field(default_factory=list)
 
 
+class SpaceCoverage(BaseModel):
+    """Which directions around the room's middle have been scanned."""
+
+    center: tuple[float, float] = Field(description="x, z of the room's middle")
+    seen: list[bool] = Field(
+        description="Equal slices around the middle; slice i spans bearings i to i + 1 times 2 pi / len, "
+        "a bearing being the angle from +x toward +z"
+    )
+    reach: list[float] = Field(description="Meters from the middle to the room's edge, mid-slice")
+    scanned: float = Field(description="Share of slices seen, 0-1")
+    gap_bearing: float | None = Field(default=None, description="Middle of the widest unseen run, radians")
+    gap_slices: int = 0
+
+
 class SpaceState(BaseModel):
     status: SpaceStatus
     message: str = ""
@@ -75,3 +89,4 @@ class SpaceState(BaseModel):
     cameras: list[SpaceCamera] = Field(default_factory=list)
     objects: list[SpaceObject] = Field(default_factory=list)
     layout: SpaceLayout | None = None
+    coverage: SpaceCoverage | None = None

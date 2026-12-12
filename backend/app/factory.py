@@ -11,7 +11,21 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api import alerts, camera, health, inventory, items, memories, objects, search, space, stats, watch
+from app.api import (
+    alerts,
+    billing,
+    camera,
+    features,
+    health,
+    inventory,
+    items,
+    memories,
+    objects,
+    search,
+    space,
+    stats,
+    watch,
+)
 from app.core.config import Settings, get_settings
 from app.core.container import build_container
 from app.core.errors import RecallError
@@ -46,7 +60,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         warmup = asyncio.create_task(asyncio.to_thread(warm))
         retention = (
             asyncio.create_task(_retention_loop(container, settings))
-            if settings.watch_retention_days > 0
+            if settings.watch_retention_days > 0 or (settings.billing_enforced and container.billing)
             else None
         )
         if container.inventory:
@@ -84,9 +98,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def _recall_error(_: Request, exc: RecallError) -> JSONResponse:
         if exc.status_code >= 500:
             logger.error("%s: %s", exc.code, exc.message)
-        return JSONResponse(
-            status_code=exc.status_code, content={"error": exc.code, "detail": exc.message}
-        )
+        content = {"error": exc.code, "detail": exc.message}
+        if hasattr(exc, "required_tier"):
+            content["required_tier"] = exc.required_tier  # 402: which plan unlocks it
+        return JSONResponse(status_code=exc.status_code, content=content)
 
     @app.exception_handler(Exception)
     async def _unhandled(_: Request, exc: Exception) -> JSONResponse:
@@ -95,7 +110,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status_code=500, content={"error": "internal_error", "detail": "Internal server error."}
         )
 
-    for module in (health, stats, camera, watch, objects, memories, search, items, alerts, space, inventory):
+    for module in (
+        health, stats, camera, watch, objects, memories, search, items, alerts, space, inventory, billing, features,
+    ):  # fmt: skip
         app.include_router(module.router, prefix="/api")
 
     @app.get("/", include_in_schema=False)
@@ -118,15 +135,26 @@ RETENTION_INTERVAL_SECONDS = 3600
 
 
 def prune_once(container, settings) -> int:
-    """One retention pass over every user with a camera (plus the dev user)."""
+    """One retention pass over every user with a camera or a plan (plus the dev user).
+
+    History length comes from the user's plan (3 days / 3 days / 1 week by
+    default) when plans are enforced, else from WATCH_RETENTION_DAYS."""
     from datetime import UTC, datetime, timedelta
 
-    cutoff = datetime.now(UTC) - timedelta(days=settings.watch_retention_days)
     users = {k[0] for k in container.watch._devices}
     if settings.dev_auth_enabled:
         users.add(str(settings.dev_user_id))
+    billing = container.billing if settings.billing_enforced else None
+    if billing:
+        users |= billing.billing_users()
     removed = 0
     for user_id in users:
+        days = billing.history_days(user_id) if billing else settings.watch_retention_days
+        if settings.watch_retention_days and (days is None or days > settings.watch_retention_days):
+            days = settings.watch_retention_days  # a global cap still applies
+        if not days:
+            continue
+        cutoff = datetime.now(UTC) - timedelta(days=days)
         removed += container.memory.prune_watch_frames(user_id, cutoff)
     return removed
 

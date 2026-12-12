@@ -13,7 +13,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Path, Query, Response, status
 from pydantic import BaseModel
 
-from app.api.deps import AppContainer, UserId
+from app.api.deps import AppContainer, Billing, UserId
 
 router = APIRouter(prefix="/alerts", tags=["alerts"])
 
@@ -51,7 +51,8 @@ async def list_rules(user_id: UserId, container: AppContainer) -> list[str]:
 
 
 @router.put("/rules/{name}", status_code=status.HTTP_204_NO_CONTENT)
-async def add_rule(name: Name, user_id: UserId, container: AppContainer) -> Response:
+async def add_rule(name: Name, user_id: UserId, container: AppContainer, billing: Billing) -> Response:
+    await asyncio.to_thread(billing.require, user_id, "alerts")
     await asyncio.to_thread(container.repos.alerts.add, user_id, _norm(name))
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -65,11 +66,15 @@ async def remove_rule(name: Name, user_id: UserId, container: AppContainer) -> R
 @router.get("/events", response_model=AlertFeed)
 async def events(
     user_id: UserId,
+    billing: Billing,
     container: AppContainer,
     since: Annotated[datetime | None, Query(description="Only events after this time")] = None,
 ) -> AlertFeed:
     """Moves/disappearances of alerted items. Without `since`, returns no events
     and a cursor (so a freshly opened app doesn't replay old alerts)."""
+    if not await asyncio.to_thread(billing.has, user_id, "alerts"):
+        # Free plan: keep the app's poller quiet instead of erroring every few seconds.
+        return AlertFeed(rules=[], events=[], cursor=since)
     return await asyncio.to_thread(_feed, container, user_id, since)
 
 

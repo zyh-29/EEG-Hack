@@ -6,29 +6,64 @@ import {
   Box,
   Camera,
   Cctv,
+  CreditCard,
   Images,
   LayoutDashboard,
+  Lock,
   LogOut,
   Package,
   Search,
+  ShieldAlert,
   Tag,
 } from "lucide-react";
 import { useHealth } from "@/hooks/use-health";
 import { useAuth } from "@/hooks/use-auth";
+import { usePlan } from "@/hooks/use-plan";
+import { PlanBadge } from "@/components/billing/plan-badge";
 import { cn } from "@/lib/cn";
 import { StatusDot, type DotTone } from "@/components/ui/status-dot";
 import { Logo } from "./logo";
 
-const NAV = [
+// `feature`: the plan feature a page needs (shows a lock when the plan lacks it).
+const NAV: { href: string; label: string; icon: typeof Camera; feature?: string }[] = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
   { href: "/camera", label: "Camera", icon: Camera },
   { href: "/cameras", label: "Cameras", icon: Cctv },
   { href: "/inventory", label: "Inventory", icon: Package },
   { href: "/space", label: "3D space", icon: Box },
   { href: "/memories", label: "Memories", icon: Images },
-  { href: "/items", label: "My items", icon: Tag },
+  { href: "/items", label: "My items", icon: Tag, feature: "my_items" },
   { href: "/search", label: "Search", icon: Search },
-] as const;
+  { href: "/room-3d", label: "3D room", icon: Box, feature: "room_3d" },
+  { href: "/theft", label: "Theft check", icon: ShieldAlert, feature: "theft_check" },
+  { href: "/plan", label: "Plan", icon: CreditCard },
+];
+
+function useLocked() {
+  const { status } = usePlan();
+  return (feature?: string) =>
+    !!feature && !!status && status.enforced && !status.plan.features.includes(feature);
+}
+
+function PlanSummary() {
+  const { status } = usePlan();
+  if (!status) return null;
+  const q = status.questions;
+  const left =
+    q.day_limit === null ? null : Math.max(0, Math.min(q.day_limit - q.today, (q.week_limit ?? Infinity) - q.this_week));
+  return (
+    <Link
+      href="/plan"
+      className="mb-2 flex items-center justify-between rounded-lg border border-border bg-bg/60 px-3 py-2 text-xs text-muted hover:border-border-strong"
+    >
+      <span className="flex items-center gap-2">
+        <PlanBadge tier={status.plan.id} name={status.plan.name} />
+        plan
+      </span>
+      <span className="font-mono text-[10.5px]">{left === null ? "∞ questions" : `${left} question${left === 1 ? "" : "s"} left`}</span>
+    </Link>
+  );
+}
 
 function isActive(pathname: string, href: string) {
   return href === "/"
@@ -119,6 +154,7 @@ function AccountRow({ compact = false }: { compact?: boolean }) {
 
 export function Sidebar() {
   const pathname = usePathname();
+  const isLocked = useLocked();
   return (
     <>
       {/* Desktop */}
@@ -127,7 +163,7 @@ export function Sidebar() {
           <Logo />
         </Link>
         <nav className="flex flex-col gap-0.5" aria-label="Main">
-          {NAV.map(({ href, label, icon: Icon }) => {
+          {NAV.map(({ href, label, icon: Icon, feature }) => {
             const active = isActive(pathname, href);
             return (
               <Link
@@ -143,12 +179,14 @@ export function Sidebar() {
               >
                 <Icon className="size-4" strokeWidth={1.75} />
                 {label}
+                {isLocked(feature) && <Lock className="ml-auto size-3 text-subtle" aria-label="Upgrade to unlock" />}
               </Link>
             );
           })}
         </nav>
         <div className="mt-auto">
           <AccountRow />
+          <PlanSummary />
           <BackendStatus />
         </div>
       </aside>
@@ -164,7 +202,7 @@ export function Sidebar() {
           </div>
         </div>
         <nav className="flex gap-1 overflow-x-auto px-3 pb-2" aria-label="Main">
-          {NAV.map(({ href, label, icon: Icon }) => {
+          {NAV.map(({ href, label, icon: Icon, feature }) => {
             const active = isActive(pathname, href);
             return (
               <Link
@@ -178,6 +216,7 @@ export function Sidebar() {
               >
                 <Icon className="size-3.5" />
                 {label}
+                {isLocked(feature) && <Lock className="size-2.5 text-subtle" />}
               </Link>
             );
           })}

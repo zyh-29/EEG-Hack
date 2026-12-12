@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { Aperture, Eye, EyeOff, RotateCcw, Smartphone, Square, UserRound } from "lucide-react";
 import { useCamera } from "@/hooks/use-camera";
@@ -17,9 +17,8 @@ import { EmptyState, ErrorState } from "@/components/ui/state";
 import { CameraView } from "@/components/camera/camera-view";
 import { CaptureResult } from "@/components/camera/capture-result";
 import { ChangeLog } from "@/components/camera/change-log";
-import { LiveOverlay } from "@/components/camera/live-overlay";
 import { MotionMeter, PhaseBadge } from "@/components/camera/watch-status";
-import { loadIdentity } from "@/lib/camera-identity";
+import { loadIdentity, type CameraIdentity } from "@/lib/camera-identity";
 import type { CaptureResponse } from "@/types";
 
 type Mode = "watch" | "manual";
@@ -53,25 +52,20 @@ export default function CameraPage() {
   const [demo, setDemo] = useState(false);
   const [upload, setUpload] = useState<UploadState>({ kind: "idle" });
   // Same per-browser camera ID as the station page, so this view also shows up on Cameras.
-  const [identity, setIdentity] = useState<{ id: string; name: string } | null>(null);
+  const [identity, setIdentity] = useState<CameraIdentity | null>(null);
   useEffect(() => {
-    const { id, name } = loadIdentity();
     // eslint-disable-next-line react-hooks/set-state-in-effect -- localStorage is client-only
-    setIdentity({ id, name });
+    setIdentity(loadIdentity());
   }, []);
   const watch = useWatch({
-    capture: camera.capture,
+    capture: camera.captureFrame,
+    identity,
     deviceId: identity?.id ?? "browser",
     locationName: location,
     cameraName: identity?.name || undefined,
   });
 
   const active = camera.status === "active";
-  const recent = useMemo(() => {
-    const latest = watch.log[0]?.at;
-    return new Set(watch.log.filter((e) => e.at === latest).map((e) => e.object_name));
-  }, [watch.log]);
-
   const startWatching = async () => {
     if (!active && !(await camera.start())) return;
     watch.start();
@@ -153,7 +147,6 @@ export default function CameraPage() {
             status={camera.status}
             error={camera.error}
             onStart={mode === "watch" ? startWatching : camera.start}
-            overlay={mode === "watch" && watch.running ? <LiveOverlay scene={watch.scene} highlight={recent} /> : null}
             badge={mode === "watch" && watch.running ? <PhaseBadge phase={watch.phase} /> : null}
           />
 

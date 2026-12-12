@@ -26,14 +26,17 @@ import asyncio
 import io
 import logging
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
 from datetime import UTC, datetime
 
 import numpy as np
 from PIL import Image
 
 from app.core.config import Settings
+from app.core.errors import CameraConflictError, ConfigurationError
 from app.repositories.base import Row
 from app.schemas.observations import BoundingBox
 from app.schemas.vision import DetectedObject
@@ -43,12 +46,17 @@ from app.schemas.watch import (
     CameraList,
     CameraOut,
     ChangeEvent,
+    FrameSource,
+    SpatialObservation,
     TrackedObjectOut,
     WatchFrameResponse,
     WatchPhase,
     WatchStatus,
 )
 from app.services.memory_service import MemoryService
+
+if TYPE_CHECKING:
+    from app.services.billing_service import BillingService
 from app.services.vision_service import IGNORED_CLASSES, VisionService, annotate_locations
 from app.utils.image_processing import ValidatedImage, blur_regions, preview_jpeg
 from app.utils.spatial import center_distance, containment, describe_position, iou
@@ -72,10 +80,19 @@ class Tracked:
     confidence: float
     location: str
     missed: int = 0  # consecutive analyses that didn't see it (disappearance pending)
+    source: FrameSource | None = None
 
 
 @dataclass
 class DeviceState:
+    latest_received: FrameSource | None = None
+    latest_analyzed: FrameSource | None = None
+    latest_stored: FrameSource | None = None
+    spatial_observations: list[SpatialObservation] = field(default_factory=list)
+    analysis_error: str | None = None
+    session_id: str | None = None
+    sequence: int | None = None
+    retired_sessions: deque[str] = field(default_factory=lambda: deque(maxlen=32))
     prev_thumb: np.ndarray | None = None
     analyzed_thumb: np.ndarray | None = None
     phase: WatchPhase = "baseline"
@@ -174,6 +191,7 @@ def diff_scene(
     move_threshold: float,
     person_present: bool,
     confirm_misses: int = 1,
+    source: FrameSource | None = None,
 ) -> SceneDiff:
     """Match detections to tracked objects by name, then by nearest position.
 
@@ -214,15 +232,15 @@ def diff_scene(
         if id(det) in relabeled:
             # Same object, new label: follow the more confident name, no event.
             name = det.name if det.confidence >= match.confidence else match.name
-            new_scene.append(Tracked(name, box, max(det.confidence, match.confidence * 0.9), location))
+            new_scene.append(Tracked(name, box, max(det.confidence, match.confidence * 0.9), location, source=source))
             continue
 
         if match is None:
             if det.confidence < min_confidence(det.name):
                 continue  # weak, untracked hit: ignore rather than flicker
-            new_scene.append(Tracked(det.name, box, det.confidence, location))
+            new_scene.append(Tracked(det.name, box, det.confidence, location, source=source))
             changed.append(
-                (det, ChangeEvent(kind="appeared", object_name=det.name, location=location,
+                (det, ChangeEvent(kind="appeared", source=source, object_name=det.name, location=location,
                                   confidence=det.confidence, bounding_box=box))
             )
             continue
@@ -232,10 +250,10 @@ def diff_scene(
             and iou(match.box, box) < 0.5
             and det.confidence >= min_confidence(det.name)
         )
-        new_scene.append(Tracked(det.name, box, max(det.confidence, match.confidence * 0.9), location))
+        new_scene.append(Tracked(det.name, box, max(det.confidence, match.confidence * 0.9), location, source=source))
         if moved:
             changed.append(
-                (det, ChangeEvent(kind="moved", object_name=det.name, location=location,
+                (det, ChangeEvent(kind="moved", source=source, object_name=det.name, location=location,
                                   previous_location=match.location, confidence=det.confidence,
                                   bounding_box=box))
             )
@@ -249,7 +267,7 @@ def diff_scene(
             new_scene.append(replace(lost, missed=lost.missed + 1))
         else:
             disappeared.append(
-                ChangeEvent(kind="disappeared", object_name=lost.name,
+                ChangeEvent(kind="disappeared", source=lost.source, object_name=lost.name,
                             previous_location=lost.location, bounding_box=lost.box)
             )
     return SceneDiff(new_scene, changed, disappeared)
@@ -266,6 +284,8 @@ class WatchService:
         self.memory = memory
         self.vision = vision
         self.recognizer: ItemRecognizer | None = None  # set by the container when available
+        # Membership limits (set by the container): which objects to track, My items.
+        self.billing: BillingService | None = None
         self._devices: dict[tuple[str, str], DeviceState] = {}
 
     def _state(self, user_id: str, device_id: str) -> DeviceState:
@@ -276,11 +296,10 @@ class WatchService:
             mine = [k for k in self._devices if k[0] == user_id]
             if len(mine) >= MAX_DEVICES:
                 idle = [k for k in mine if not self._devices[k].lock.locked()]
-                if idle:
-                    oldest = min(
-                        idle, key=lambda k: self._devices[k].last_seen or datetime.min.replace(tzinfo=UTC)
-                    )
-                    del self._devices[oldest]
+                if not idle:
+                    raise ConfigurationError("Camera registry is busy. Retry shortly.")
+                oldest = min(idle, key=lambda k: self._devices[k].last_seen or datetime.min.replace(tzinfo=UTC))
+                del self._devices[oldest]
         return self._devices.setdefault(key, DeviceState())
 
     def reset(self, user_id: str, device_id: str) -> None:
@@ -297,10 +316,23 @@ class WatchService:
         state.phase = "baseline"
         state.last_motion_at = 0.0
         state.last_analysis_at = None
+        state.last_analysis = None
+        state.latest_analyzed = None
+        state.spatial_observations = []
+        state.analysis_error = None
         state.scene = []
         state.person_present = False
         state.preview = None
         state.retry_after = 0.0
+
+    def active_devices(self, user_id: str, within_seconds: float = 60.0) -> set[str]:
+        """Cameras of this user that sent a frame recently (for plan camera limits)."""
+        now = datetime.now(UTC)
+        return {
+            d
+            for (u, d), st in self._devices.items()
+            if u == user_id and st.last_seen and (now - st.last_seen).total_seconds() <= within_seconds
+        }
 
     def forget(self, user_id: str, device_id: str) -> None:
         """Remove a camera from the list (its stored memories stay)."""
@@ -311,6 +343,15 @@ class WatchService:
         out = [
             CameraOut(
                 device_id=device_id,
+                **_frame_state(st),
+                analysis_busy=st.lock.locked(),
+                analysis_stale=bool(
+                    st.latest_analyzed is None or st.analysis_error or st.latest_received is None
+                    or st.last_seen is None or (now - st.last_seen).total_seconds() > ONLINE_SECONDS
+                    or (now - st.latest_received.received_at).total_seconds() > ONLINE_SECONDS
+                    or (now - st.latest_analyzed.received_at).total_seconds()
+                    > self.settings.watch_heartbeat_seconds + ONLINE_SECONDS
+                ),
                 name=st.name,
                 location_name=st.location_name,
                 online=bool(st.last_seen and (now - st.last_seen).total_seconds() <= ONLINE_SECONDS),
@@ -471,6 +512,7 @@ class WatchService:
         return WatchStatus(
             device_id=device_id,
             active=True,
+            **_frame_state(state),
             phase=state.phase,
             scene=_scene_out(state.scene),
             seconds_since_analysis=(
@@ -487,8 +529,36 @@ class WatchService:
         image: ValidatedImage,
         location_name: str | None,
         camera_name: str | None = None,
+        *,
+        source: FrameSource | None = None,
     ) -> WatchFrameResponse:
+        source = source or FrameSource(device_id=device_id, received_at=datetime.now(UTC),
+                                       frame_width=image.width, frame_height=image.height)
+        # All admission checks and the reservation run on one event loop before any await.
+        if source.camera_role:
+            for (owner, other_id), other in self._devices.items():
+                previous = other.latest_received
+                if (owner == user_id and other_id != device_id and previous
+                        and previous.environment_id == source.environment_id
+                        and previous.camera_role == source.camera_role):
+                    raise CameraConflictError(f"{source.camera_role} in {source.environment_id} belongs to {other_id}")
         state = self._state(user_id, device_id)
+        if state.latest_received and source.received_at < state.latest_received.received_at:
+            raise CameraConflictError("A newer frame was already admitted during validation")
+        session, sequence = source.capture_session_id, source.frame_sequence
+        if session:
+            if session in state.retired_sessions:
+                raise CameraConflictError("Capture session has ended")
+            if session == state.session_id and sequence is not None and state.sequence is not None:
+                if sequence <= state.sequence:
+                    raise CameraConflictError("Duplicate or out-of-order frame sequence")
+            if session != state.session_id:
+                if state.session_id:
+                    state.retired_sessions.append(state.session_id)
+                state.session_id, state.sequence = session, None
+            if sequence is not None:
+                state.sequence = sequence
+        state.latest_received = source
         state.last_seen = datetime.now(UTC)
         state.frames_received += 1
         self._publish(state, image)
@@ -498,7 +568,7 @@ class WatchService:
             # Previous frame is still being analyzed; drop this one.
             return self._response(device_id, state, "busy", 0.0, message="Still analyzing previous frame")
         async with state.lock:
-            return await self._process(user_id, device_id, state, image, location_name)
+            return await self._process(user_id, device_id, state, image, location_name, source)
 
     async def _process(
         self,
@@ -507,10 +577,14 @@ class WatchService:
         state: DeviceState,
         image: ValidatedImage,
         location_name: str | None,
+        source: FrameSource,
     ) -> WatchFrameResponse:
         now = time.monotonic()
         cfg = self.settings
+        generation = state.generation
         thumb = await asyncio.to_thread(thumbnail, image.data)
+        if generation != state.generation:
+            return self._response(device_id, state, "baseline", 0.0, message="Reset during capture")
         motion, moving_px = frame_change(thumb, state.prev_thumb, cfg.watch_pixel_delta, tolerant=True)
         state.prev_thumb = thumb
 
@@ -545,7 +619,9 @@ class WatchService:
                 state.phase = "idle"
                 return self._response(device_id, state, "idle", motion)
 
-        return await self._analyze(user_id, device_id, state, image, location_name, thumb, motion, first)
+        if now < state.retry_after:
+            return self._response(device_id, state, "idle", motion, message="Waiting to retry detection")
+        return await self._analyze(user_id, device_id, state, image, location_name, thumb, motion, first, source)
 
     def _changed_since_analysis(self, state: DeviceState, thumb: np.ndarray) -> bool:
         cfg = self.settings
@@ -562,36 +638,36 @@ class WatchService:
         thumb: np.ndarray,
         motion: float,
         first: bool,
+        source: FrameSource,
     ) -> WatchFrameResponse:
         generation = state.generation
         try:
             detections = await self.vision.detect_objects(image.data)
-            if self.recognizer is not None:
+            if self.recognizer is not None and (self.billing is None or self.billing.has(user_id, "my_items")):
                 detections = await self.recognizer.refine(user_id, image.data, detections)
         except Exception as exc:
+            if state.generation != generation:
+                return self._response(device_id, state, "baseline", motion, message="Reset during analysis")
             logger.exception("Detection failed for device %s", device_id)
             state.phase = "idle"
             # Don't re-trigger the (expensive) detector every settle period.
+            state.analysis_error = f"Detection failed: {exc}"
             state.retry_after = time.monotonic() + DETECTION_RETRY_SECONDS
             return self._response(device_id, state, "idle", motion, message=f"Detection failed: {exc}")
         if state.generation != generation:
             # The scene was reset while we were analyzing; this result is stale.
             return self._response(device_id, state, "baseline", motion, message="Reset during analysis")
 
-        state.last_analysis_at = time.monotonic()
-        state.last_analysis = datetime.now(UTC)
-        state.analyzed_thumb = thumb
-        state.phase = "idle"
         people = self.vision.people(detections)
         person_present = bool(people)
-        state.person_present = person_present
         try:
-            state.preview = await asyncio.to_thread(
+            preview = await asyncio.to_thread(
                 preview_jpeg,
                 image,
                 [p.bounding_box for p in people if p.bounding_box] if self.settings.privacy_blur_people else [],
             )
         except Exception:
+            preview = None
             logger.warning("Could not build preview for device %s", device_id, exc_info=True)
         person_boxes = [p.bounding_box for p in people if p.bounding_box]
         held_min = self.settings.watch_held_min_confidence
@@ -608,6 +684,10 @@ class WatchService:
             ]
         )
 
+        if self.billing is not None:
+            keep = await asyncio.to_thread(self.billing.filter_objects, user_id, [o.name for o in objects])
+            objects = [o for o in objects if o.name in keep]
+
         diff = diff_scene(
             state.scene,
             objects,
@@ -615,7 +695,25 @@ class WatchService:
             move_threshold=self.settings.watch_move_threshold,
             person_present=person_present,
             confirm_misses=self.settings.watch_confirm_misses,
+            source=source,
         )
+        if state.generation != generation:
+            return self._response(device_id, state, "baseline", motion, message="Reset during preview")
+        # Commit the snapshot together. Trackers can retain occluded objects; fusion
+        # receives only boxes actually measured by the detector on this image.
+        state.spatial_observations = [
+            SpatialObservation(source=source, label=obj.name, confidence=obj.confidence,
+                               bounding_box=obj.bounding_box)
+            for obj in objects if obj.bounding_box is not None
+        ]
+        state.latest_analyzed = source
+        state.last_analysis_at = time.monotonic()
+        state.last_analysis = datetime.now(UTC)
+        state.analysis_error = None
+        state.analyzed_thumb = thumb
+        state.phase = "idle"
+        state.preview = preview
+        state.person_present = person_present
         state.scene = diff.scene
         events = [e for _, e in diff.changed] + diff.disappeared
         phase: WatchPhase = "baseline" if first else "analyzed"
@@ -623,7 +721,7 @@ class WatchService:
         if not events:
             return self._response(
                 device_id, state, phase, motion, analyzed=True, person_present=person_present,
-                message="No changes" if not first else "Baseline captured: no tracked objects in view",
+                message=self._quiet_message(user_id, first),
             )
 
         blurred = 0
@@ -635,9 +733,12 @@ class WatchService:
                 keep=self.vision.sharp_boxes(objects),
             )
             blurred = len(people)
+        if state.generation != generation:
+            return self._response(device_id, state, "baseline", motion, message="Reset before storage")
         frame = await self._store(
-            user_id, device_id, image, location_name, diff, first, blurred, camera_name=state.name
+            user_id, device_id, image, location_name, diff, first, source, blurred, camera_name=state.name
         )
+        state.latest_stored = source
         state.changes_stored += len(events)
         state.last_change = datetime.now(UTC)
         frame_out = await asyncio.to_thread(self.memory.get_memory, user_id, frame["id"])
@@ -655,6 +756,7 @@ class WatchService:
         location_name: str | None,
         diff: SceneDiff,
         first: bool,
+        source: FrameSource,
         people_blurred: int = 0,
         camera_name: str | None = None,
     ) -> Row:
@@ -670,6 +772,7 @@ class WatchService:
             "trigger": "baseline" if first else "change",
             "device_id": device_id,
             "camera_name": camera_name,
+            "frame_source": source.model_dump(mode="json"),
             "vision_mode": self.vision.name,
             "changes": [e.model_dump(mode="json") for _, e in diff.changed],
             "disappeared": [e.model_dump(mode="json") for e in diff.disappeared],
@@ -678,7 +781,7 @@ class WatchService:
         }
 
         frame = await asyncio.to_thread(
-            self.memory.create_frame, user_id, image, datetime.now(UTC), location_name, metadata
+            self.memory.create_frame, user_id, image, source.captured_at or source.received_at, location_name, metadata
         )
         try:
             await asyncio.to_thread(self.memory.save_observations, user_id, frame, detections)
@@ -687,6 +790,11 @@ class WatchService:
             await asyncio.to_thread(self.memory.discard_frame, user_id, frame)
             raise
         return frame
+
+    def _quiet_message(self, user_id: str, first: bool) -> str:
+        if self.billing is not None and self.billing.tracked_names(user_id) == set():
+            return "No objects picked to watch yet. Choose up to your plan's limit on the Plan page."
+        return "No changes" if not first else "Baseline captured: no tracked objects in view"
 
     def _response(
         self,
@@ -703,6 +811,7 @@ class WatchService:
         message: str = "",
     ) -> WatchFrameResponse:
         return WatchFrameResponse(
+            **_frame_state(state),
             device_id=device_id,
             phase=phase,
             motion=round(motion, 2),
@@ -719,8 +828,14 @@ class WatchService:
         )
 
 
+def _frame_state(state: DeviceState) -> dict:
+    return dict(latest_received=state.latest_received, latest_analyzed=state.latest_analyzed,
+                latest_stored=state.latest_stored, spatial_observations=state.spatial_observations,
+                analysis_error=state.analysis_error)
+
+
 def _scene_out(scene: list[Tracked]) -> list[TrackedObjectOut]:
     return [
-        TrackedObjectOut(name=t.name, confidence=round(t.confidence, 3), location=t.location, bounding_box=t.box)
+        TrackedObjectOut(name=t.name, confidence=round(t.confidence, 3), location=t.location, bounding_box=t.box, source=t.source)
         for t in scene
     ]

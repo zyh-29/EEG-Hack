@@ -68,6 +68,26 @@ export interface ObjectHistory {
   observations: Observation[];
 }
 
+/** A stay in one place (consecutive sightings by one camera). */
+export interface JourneyStop {
+  id: string;
+  device_id: string | null;
+  camera_name: string | null;
+  location: string | null;
+  first_seen: string;
+  last_seen: string;
+  /** When the camera recorded it as gone; null if no camera saw it leave. */
+  left_at: string | null;
+  sightings: number;
+  look_alikes: number;
+  observation: Observation;
+}
+
+export interface ObjectJourney {
+  object: RecallObject;
+  stops: JourneyStop[];
+}
+
 export interface CaptureResponse {
   frame: Frame;
   scene_description: string | null;
@@ -94,6 +114,16 @@ export interface SearchResponse {
   llm_mode: string;
   related_observations: Observation[];
   camera: SightingCamera | null;
+  /** Set when the question named a time ("yesterday", "2 hours ago"); `found` is within it. */
+  time_range: SearchTimeRange | null;
+}
+
+/** "window": sightings between start and end. "as_of": the latest sighting at or before end. */
+export interface SearchTimeRange {
+  label: string;
+  kind: "window" | "as_of";
+  start: string | null;
+  end: string;
 }
 
 /** An alerted item moved or disappeared on a camera. */
@@ -178,6 +208,7 @@ export type WatchPhase = "baseline" | "idle" | "motion" | "settling" | "analyzed
 export type ChangeKind = "appeared" | "moved" | "disappeared";
 
 export interface ChangeEvent {
+  source?: FrameSource | null;
   kind: ChangeKind;
   object_name: string;
   location: string | null;
@@ -187,13 +218,59 @@ export interface ChangeEvent {
 }
 
 export interface TrackedObject {
+  source?: FrameSource | null;
   name: string;
   confidence: number;
   location: string | null;
   bounding_box: BoundingBox;
 }
 
-export interface WatchFrameResponse {
+export type CameraRole = "camera_a" | "camera_b" | "camera_c";
+
+export interface FrameSource {
+  device_id: string;
+  capture_session_id: string | null;
+  frame_sequence: number | null;
+  captured_at: string | null;
+  received_at: string;
+  frame_width: number;
+  frame_height: number;
+  environment_id: string | null;
+  camera_role: CameraRole | null;
+  calibration_ref: string | null;
+  calibration_status: "uncalibrated";
+  screen_angle_deg: number | null;
+}
+
+/** Multipart text fields emitted by the browser capture loop. */
+export interface CaptureMetadata {
+  capture_session_id: string;
+  frame_sequence: string;
+  captured_at: string;
+  frame_width: string;
+  frame_height: string;
+  camera_role?: CameraRole;
+  environment_id?: string;
+  calibration_ref?: string;
+  screen_angle_deg?: string;
+}
+
+export interface SpatialObservation {
+  source: FrameSource;
+  label: string;
+  confidence: number;
+  bounding_box: BoundingBox;
+}
+
+interface FrameState {
+  latest_received: FrameSource | null;
+  latest_analyzed: FrameSource | null;
+  latest_stored: FrameSource | null;
+  spatial_observations: SpatialObservation[];
+  analysis_error: string | null;
+}
+
+export interface WatchFrameResponse extends FrameState {
   device_id: string;
   phase: WatchPhase;
   motion: number;
@@ -218,7 +295,9 @@ export interface CaptureInput {
   includeDemoDetections?: boolean;
 }
 
-export interface CameraInfo {
+export interface CameraInfo extends FrameState {
+  analysis_busy: boolean;
+  analysis_stale: boolean;
   device_id: string;
   name: string | null;
   location_name: string | null;
@@ -237,6 +316,70 @@ export interface CameraInfo {
 export interface CameraList {
   cameras: CameraInfo[];
   online_seconds: number;
+}
+
+// --- Membership plans (Whop) -------------------------------------------------
+
+export type TierId = "free" | "home" | "pro";
+export type BillingPeriod = "monthly" | "yearly";
+
+export interface Plan {
+  id: TierId;
+  level: number;
+  name: string;
+  tagline: string;
+  price_monthly: string | null;
+  price_yearly: string | null;
+  /** Periods with a Whop plan configured (can be bought now). */
+  purchasable: BillingPeriod[];
+  max_cameras: number | null;
+  max_objects: number | null;
+  questions_per_day: number | null;
+  questions_per_week: number | null;
+  history_days: number | null;
+  manual_watchlist: boolean;
+  features: string[];
+  highlights: string[];
+}
+
+export interface BillingStatus {
+  plan: Plan;
+  membership: {
+    id: string;
+    source: "whop" | "dev";
+    status: string;
+    current_period_end: string | null;
+    cancel_at_period_end: boolean;
+    manage_url: string | null;
+  } | null;
+  questions: {
+    today: number;
+    this_week: number;
+    day_limit: number | null;
+    week_limit: number | null;
+    next_reset: string | null;
+  };
+  watchlist: string[];
+  watchlist_limit: number | null;
+  enforced: boolean;
+  whop_configured: boolean;
+  dev_override: boolean;
+  features: Record<string, string>;
+  coming_soon: string[];
+}
+
+export interface Watchlist {
+  names: string[];
+  limit: number | null;
+  manual: boolean;
+  suggestions: string[];
+}
+
+export interface PlaceholderFeature {
+  feature: string;
+  status: string;
+  message: string;
+  objects: { name: string; location: string | null; box: BoundingBox | null; last_seen: string | null }[];
 }
 
 /** Live 3D model. Meters, y up, floor (or lowest surface) at y = 0. */
@@ -287,6 +430,22 @@ export interface SpaceLayout {
   tables: { id: number; position: Vec3; size: Vec3; yaw: number }[];
 }
 
+/** Which directions around the room's middle have been scanned. */
+export interface SpaceCoverage {
+  /** x, z of the room's middle. */
+  center: [number, number];
+  /** Equal slices; slice i spans bearings i..i+1 times 2π / length, a bearing
+   * being the angle from +x toward +z. */
+  seen: boolean[];
+  /** Meters from the middle to the room's edge, mid-slice. */
+  reach: number[];
+  /** Share of slices seen, 0-1. */
+  scanned: number;
+  /** Middle of the widest unseen stretch, radians. */
+  gap_bearing: number | null;
+  gap_slices: number;
+}
+
 export interface SpaceState {
   status: "off" | "loading" | "no_cameras" | "searching" | "live" | "error";
   message: string;
@@ -297,6 +456,8 @@ export interface SpaceState {
   cameras: SpaceCamera[];
   objects: SpaceObject[];
   layout: SpaceLayout | null;
+  /** Missing from older backends. */
+  coverage?: SpaceCoverage | null;
 }
 
 /** Normalized box on a camera's image (0-1). */

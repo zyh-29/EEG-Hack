@@ -1,4 +1,5 @@
-import { Clock, Gauge, MapPin, SearchX } from "lucide-react";
+import Link from "next/link";
+import { Clock, Gauge, MapPin, Route, SearchX } from "lucide-react";
 import { formatConfidence, formatFull, titleCase } from "@/lib/format";
 import { Card, CardHeader } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/state";
@@ -8,7 +9,13 @@ import { SourceBadge } from "@/components/memory/source-badge";
 import { Badge } from "@/components/ui/badge";
 import { CameraStatus } from "@/components/search/camera-status";
 import { AlertToggle } from "@/components/ui/alert-toggle";
-import type { SearchResponse } from "@/types";
+import type { SearchResponse, SearchTimeRange } from "@/types";
+
+/** "yesterday" -> "Yesterday"; "2 hours ago" -> "As of 2 hours ago". */
+function timeLabel(range: SearchTimeRange) {
+  const text = range.kind === "as_of" ? `as of ${range.label}` : range.label;
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
 
 function Fact({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
   return (
@@ -69,6 +76,9 @@ export function SearchResult({ result }: { result: SearchResponse }) {
                 <h2 className="text-lg font-semibold tracking-tight">{titleCase(result.object_name ?? "")}</h2>
                 {result.source && <SourceBadge source={result.source} />}
                 {result.matched_by === "meaning" && <Badge tone="accent">Matched by meaning</Badge>}
+                {result.time_range && (
+                  <Badge>{timeLabel(result.time_range)}</Badge>
+                )}
                 {result.object_name && (
                   <span className="ml-auto">
                     <AlertToggle name={result.object_name} />
@@ -95,6 +105,14 @@ export function SearchResult({ result }: { result: SearchResponse }) {
                 />
               )}
             </dl>
+            {result.object_id && (
+              <Link
+                href={`/journey?item=${result.object_id}`}
+                className="flex items-center gap-1.5 self-start text-xs text-muted transition-colors hover:text-fg"
+              >
+                <Route className="size-3.5" /> See its journey
+              </Link>
+            )}
           </div>
         </div>
       </Card>

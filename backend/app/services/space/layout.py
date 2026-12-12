@@ -21,7 +21,7 @@ from itertools import count
 import numpy as np
 
 from app.services.space.mapper import Surface
-from app.services.space.objects import MEASURED, STANDS_ON_FLOOR, Sighting, Track, face_tables
+from app.services.space.objects import MEASURED, STANDS_ON_FLOOR, Sighting, Track, _rotate, face_tables
 
 UPRIGHT = 0.3  # |normal.y| below this is a wall-like surface
 LEVEL = 0.9  # ...above this a floor- or table-like one
@@ -323,8 +323,13 @@ def ease_slab(old: Slab, new: Slab, t: float = 0.4) -> Slab:
 
 # --- objects on the layout -----------------------------------------------------------
 UNDER_TABLES = {"backpack", "handbag", "box", "potted plant"}  # may well stand on the floor below one
+SHELVES = {"cabinet", "bookshelf"}
+SEAT_GAP = 0.22  # m from a table edge to where a seated person's middle is
+STUB_GAP = 0.3  # m
 SUPPORTS = {"table", "cabinet", "bookshelf"}
 GHOST_REACH = 0.4  # m
+STALE_REACH = 1.2  # m: how far map drift can carry a re-found item from its old copy
+WALL_PUSH = 1.0  # m: furniture further through a wall than this is left alone
 SNAP = 0.25  # an item this close above or below a surface stands on it
 
 
@@ -356,6 +361,9 @@ def arrange(tracks: list[Track], layout: Layout) -> tuple[list[Track], list[Slab
                 t.size = np.array([hit.hi[0] - hit.lo[0], hit.height, hit.hi[1] - hit.lo[1]])
                 t.yaw = -layout.heading
         out.append(t)
+    for t in out:
+        if t.kind == "furniture" and t.name != "table":
+            inside_walls(t, layout)
     out = separate_tables(out)
     tables = [t for t in out if t.name == "table"]
     loose = [s for s in loose if not any(covered(s, t, layout) for t in tables)]
@@ -369,28 +377,91 @@ def arrange(tracks: list[Track], layout: Layout) -> tuple[list[Track], list[Slab
     out = drop_ghosts(out)
     tops = [(t.position, t.size, t.yaw) for t in [*out, *plain] if t.name in SUPPORTS]
     for t in out:
-        if t.kind == "person" or t.name in SUPPORTS or t.name in STANDS_ON_FLOOR:
-            continue
-        below = [p[1] + size[1] for p, size, yaw in tops if _over(t.position, p, size, yaw)]
-        if t.name not in UNDER_TABLES or t.position[1] > SNAP:
-            # Cameras look down on tables: what seems to be inside one lies on top.
-            below = [y for y in below if t.position[1] < y + SNAP]
-        else:
-            below = []
-        if below:
-            t.position[1] = min(below, key=lambda y: abs(y - t.position[1]))
-        elif t.position[1] < SNAP:
-            t.position[1] = 0.0
+        if t.kind == "person":
+            step_out_of_tables(t, [x for x in [*out, *plain] if x.name == "table"])
+        elif t.name not in SUPPORTS and t.name not in STANDS_ON_FLOOR:
+            t.position[1] = resting_height(t, tops, [x for x in out if x.name in SHELVES])
     return out, loose
 
 
+def resting_height(t: Track, tops: list, shelves: list[Track]) -> float:
+    """Nothing floats: a thing stands on the highest surface below it, or on the
+    floor. Depth errors put far-away things too high (a lamp in mid-air) as
+    often as too low. Shelves and cabinets hold things at any height, and a
+    small item over no known surface keeps its height (an unscanned desk)."""
+    if any(_over(t.position, s.position, s.size, s.yaw) and t.position[1] < s.position[1] + s.size[1] for s in shelves):
+        return float(t.position[1])
+    heights = [p[1] + size[1] for p, size, yaw in tops if _over(t.position, p, size, yaw)]
+    if t.name in UNDER_TABLES and t.position[1] < SNAP:
+        return 0.0  # a bag under the table
+    # Cameras look down on tables: what seems to be inside one lies on top.
+    inside = [y for y in heights if y >= t.position[1]]
+    if inside:
+        return min(inside)
+    if heights:
+        return max(heights)
+    if t.kind == "item" and t.position[1] > SNAP:
+        # No known surface below, but it was seen up there: on a desk or shelf the
+        # scan missed. Dropping it to the floor would say the wrong place.
+        return float(t.position[1])
+    return 0.0
+
+
+def inside_walls(t: Track, layout: Layout) -> None:
+    """Furniture stands in the room: a cabinet poking through a scanned wall is
+    pushed back in, flush with it. Depth is least sure right at walls."""
+    if layout.floor is None or not layout.walls:
+        return
+    middle = (layout.floor[0] + layout.floor[1]) / 2
+    turn = t.yaw + (layout.heading or 0.0)
+    c, s = abs(np.cos(turn)), abs(np.sin(turn))
+    half = np.array([c * t.size[0] + s * t.size[2], s * t.size[0] + c * t.size[2]]) / 2  # room x, z
+    xz = layout.to_room(t.position[[0, 2]])
+    for w in layout.walls:
+        a, b = w.axis, 1 - w.axis
+        if not w.lo - half[b] < xz[b] < w.hi + half[b]:
+            continue  # beside the wall, not at it
+        side = 1.0 if middle[a] < w.offset else -1.0  # which way is out
+        through = side * (xz[a] - w.offset) + half[a]
+        if 0 < through < WALL_PUSH:
+            xz[a] -= side * through
+    t.position[[0, 2]] = layout.to_space(xz)
+
+
+def step_out_of_tables(person: Track, tables: list) -> None:
+    """Nobody stands inside a table: someone seen there sits at its nearest edge."""
+    for table in tables:
+        if not _over(person.position, table.position, table.size, table.yaw, 0.0):
+            continue
+        local = _rotate(person.position - table.position, -table.yaw)
+        half = table.size[[0, 2]] / 2
+        gap = half - np.abs(local[[0, 2]])
+        axis = 2 * int(np.argmin(gap))
+        local[axis] = (np.sign(local[axis]) or 1.0) * (half[axis // 2] + SEAT_GAP)
+        place = table.position + _rotate(local, table.yaw)
+        person.position[[0, 2]] = place[[0, 2]]
+
+
 def separate_tables(tracks: list[Track]) -> list[Track]:
-    """Tables can't overlap: of two that do, keep the larger."""
+    """Tables can't overlap: of two that do, keep the larger. A small "table"
+    right at the end of a big one is usually the same table, seen in part."""
     kept: list[Track] = []
     for t in sorted((t for t in tracks if t.name == "table"), key=lambda t: -t.size[0] * t.size[2]):
-        if not any(_over(t.position, k.position, k.size, k.yaw, 0.1) for k in kept):
+        area = t.size[0] * t.size[2]
+        if not any(
+            _over(t.position, k.position, k.size, k.yaw, 0.1)
+            or (area < 0.5 * k.size[0] * k.size[2] and _touches(t, k, STUB_GAP))
+            for k in kept
+        ):
             kept.append(t)
     return [t for t in tracks if t.name != "table" or any(t is k for k in kept)]
+
+
+def _touches(a: Track, b: Track, gap: float) -> bool:
+    """Do two footprints come within `gap` of each other (corners checked)?"""
+    w, d = a.size[0] / 2, a.size[2] / 2
+    corners = [a.position + _rotate(np.array([x, 0.0, z]), a.yaw) for x in (-w, 0, w) for z in (-d, 0, d)]
+    return any(_over(c, b.position, b.size, b.yaw, gap) for c in corners)
 
 
 def covered(s: Slab, table: Track, layout: Layout) -> bool:
@@ -416,7 +487,23 @@ def drop_ghosts(tracks: list[Track]) -> list[Track]:
         )
         if not ghost:
             kept.append(t)
-    return sorted(kept, key=lambda t: t.id)
+    return sorted((t for t in kept if not stale(t, kept)), key=lambda t: t.id)
+
+
+def stale(t: Track, tracks: list[Track]) -> bool:
+    """When the map drifts, a thing seen again may start a new track instead of
+    joining its old one. The old copy stopped being seen just as the new one
+    appeared, nearby: it is the same thing and its old spot is the wrong answer
+    to "where is it?". Two real ones are seen together at some point."""
+    return t.kind == "item" and any(
+        k is not t
+        and k.name == t.name
+        and k.kind == "item"
+        and t.last_seen <= k.first_seen + 1.0
+        and k.last_seen > t.last_seen
+        and np.linalg.norm((k.position - t.position)[[0, 2]]) < STALE_REACH
+        for k in tracks
+    )
 
 
 def square_to_room(yaw: float, heading: float, limit: float = 30) -> float:

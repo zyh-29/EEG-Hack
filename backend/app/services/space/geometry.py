@@ -95,8 +95,9 @@ def depth_edges(depth: np.ndarray, relative: float = 0.04) -> np.ndarray:
 
 
 # --- alignment ------------------------------------------------------------------
-def fit_similarity(src: np.ndarray, dst: np.ndarray) -> Similarity:
-    """Least-squares similarity mapping src -> dst (Umeyama)."""
+def fit_similarity(src: np.ndarray, dst: np.ndarray, scale: float | None = None) -> Similarity:
+    """Least-squares similarity mapping src -> dst (Umeyama). With `scale` given,
+    only rotation and translation are fitted."""
     ms, md = src.mean(0), dst.mean(0)
     a, b = src - ms, dst - md
     u, d, vt = np.linalg.svd(b.T @ a / len(a))
@@ -104,25 +105,34 @@ def fit_similarity(src: np.ndarray, dst: np.ndarray) -> Similarity:
     if np.linalg.det(u @ vt) < 0:
         sign[2] = -1
     r = u @ np.diag(sign) @ vt
-    s = float((d * sign).sum() / max((a**2).sum(1).mean(), 1e-12))
+    s = float((d * sign).sum() / max((a**2).sum(1).mean(), 1e-12)) if scale is None else scale
     return Similarity(s, r, md - s * (r @ ms))
 
 
 def fit_similarity_robust(
-    src: np.ndarray, dst: np.ndarray, spread: np.ndarray, rounds: int = 5
+    src: np.ndarray, dst: np.ndarray, spread: np.ndarray, rounds: int = 5, scale: float | None = None
 ) -> tuple[Similarity, float]:
     """Trimmed fit. `spread` is each point's distance from its camera, so errors
     are judged relative to range. Returns the fit and its median relative error."""
     keep = np.ones(len(src), bool)
     fit, err = Similarity.identity(), np.inf
     for _ in range(rounds):
-        fit = fit_similarity(src[keep], dst[keep])
+        fit = fit_similarity(src[keep], dst[keep], scale)
         residual = np.linalg.norm(fit.points(src) - dst, axis=1) / np.maximum(spread, 1e-9)
         err = float(np.median(residual))
         keep = residual <= max(2.0 * err, 1e-4)
         if keep.sum() < 20:
             break
     return fit, err
+
+
+def depth_scale(stored: list[np.ndarray], solved: list[np.ndarray]) -> float:
+    """Scale between two depth solutions of the same images: the median per-pixel
+    ratio. Unlike the scale of a point-cloud fit it is not pulled off by poses
+    that disagree; that pull put whole keyframes into the map 20-30% too big or
+    small, and the map's size drifted with every one."""
+    ratios = np.concatenate([a / np.maximum(b, 1e-9) for a, b in zip(stored, solved, strict=True)])
+    return float(np.median(ratios)) if len(ratios) else 1.0
 
 
 def rotation_angle(r: np.ndarray) -> float:

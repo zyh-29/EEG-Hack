@@ -62,40 +62,16 @@ It starts the backend and the HTTPS website, waits for the models, compiles ever
 
 **Manual capture** (a second tab on the Camera page) takes a single photo, with an optional hand-typed label.
 
-### Use a phone as the camera
+### Three fixed phone cameras
 
-Phone browsers only allow camera access on HTTPS pages. Stop `npm run dev`, then run:
+1. Use a private LAN or password-protected hotspot that permits device-to-device traffic. Keep the central computer and all three phones on that network. Use a controlled scene with consenting participants.
+2. Complete the quick start above. Run FastAPI on `127.0.0.1:8000` in one terminal. Leave `NEXT_PUBLIC_API_URL` unset so each phone uses the Next.js same-origin proxy.
+3. In `frontend/`, run `npm run dev:phone`. For phones that need a trusted local CA, supply the matching LAN-IP certificate using `npm run dev:phone -- --cert certificates/lan.pem --key certificates/lan-key.pem`. Follow the [certificate and network setup](docs/stage1-multi-camera.md#trusted-https-and-network).
+4. On **each phone** open `https://<computer-lan-ip>:3000/station` in its normal browser. Grant camera access, choose **Back camera**, enter the same environment ID and give each phone its own role, `camera_a`, `camera_b` or `camera_c`. Name the cameras and tap **Start watching**.
+5. Fix the phones at overlapping angles. Keep them powered, unlocked and on the station page. **Dim** darkens the UI. Backgrounding or locking a phone can suspend capture.
+6. Open `/cameras` on the computer. Verify three online IDs and check the received and analyzed times. Click one preview for MJPEG live view. Only scene changes create memories.
 
-```bash
-cd frontend && npm run dev:phone
-```
-
-It prints an address like `https://192.168.1.20:3000/camera`. Open it on a phone on the **same Wi-Fi**. The certificate is self-signed and generated on your machine, so the phone warns once:
-- **iPhone Safari:** Show Details → visit this website.
-- **Android Chrome:** Advanced → Proceed.
-
-The phone talks only to your computer; nothing is exposed to the internet.
-
-On a Mac you can also use an iPhone as the laptop's webcam (Continuity Camera) with the normal `npm run dev`.
-
-## Cameras running 24/7 (phones as CCTV)
-
-Any number of cameras can watch at once. Each one has its own ID and tracks its own scene, and **all of them save into the same Memories and Search**. Ask "where are my keys?" and the answer can come from any camera. **Cameras** in the sidebar lists them all, with online status, what each one sees, and its latest view (people blurred; the preview is held in memory only).
-
-**A phone as a camera (no CCTV hardware needed):**
-1. On the Recall computer, run `npm run dev:phone` in `frontend/` instead of `npm run dev`.
-2. On each phone (same Wi-Fi), open `https://<computer-ip>:3000/station` (the command prints the address) and accept the certificate warning once.
-3. Give it a name ("Kitchen phone") and say what it's watching ("Kitchen counter"). Then choose the back camera and tap **Start watching**.
-4. Prop it up facing the area and **plug it in**.
-
-The station page is built to run unattended:
-- It keeps the screen awake (where the browser supports it).
-- It restarts the camera if it drops, and keeps retrying if the computer goes offline.
-- It remembers its name and ID across reloads.
-- **Dim** blacks out the display to save power while it keeps watching.
-- **Watch live:** on the **Cameras** page, click a camera to watch it. While you watch, the camera sends extra small frames (about 10/s) that the laptop receives as a stream, separate from the 1/s analysis. Live frames are never saved; people are blurred only if `PRIVACY_BLUR_PEOPLE` is on. The phone shows **Viewed live** while someone is watching.
-
-Phones pause the camera for background tabs, so leave the page open and on screen. If the screen still sleeps, turn off auto-lock.
+The [Stage 1 guide](docs/stage1-multi-camera.md) contains the frame contract, measured results, limitations and physical acceptance checklist.
 
 **A real CCTV or IP camera:** any RTSP or MJPEG stream works, including NVR channels and "IP camera" phone apps. Run one feed per camera from `backend/`:
 
@@ -168,6 +144,21 @@ The detector knows generic classes ("phone", "computer mouse") and often guesses
 
 A match needs similarity ≥ 0.50 and a 0.10 lead over your next item. On real frames this recognized 85% of sightings from 2 photos per item, with no wrong names and no false claims on other objects. Turn it off with `ITEM_RECOGNITION=false`.
 
+### Check how well it recognises them
+
+Take some new photos (one item in each, the way your cameras see it), sort them into one folder per item named as in My items, and add an `other` folder of things that aren't yours:
+
+```bash
+cd backend
+.venv/bin/python scripts/check_recognition.py ~/Desktop/recall-check
+```
+
+It runs the same detector and matching rule as Watch mode and reports, per item, how many photos were named correctly, given another item's name, or missed. With at least 20 photos of your items and an `other` folder, it also says whether a different matching rule would do better. It only reads: nothing is saved or changed. If My items is empty it compares the photos with each other, which gives a higher score than real use. iPhone HEIC photos need exporting as JPEG first.
+
+## Object journey
+
+Click an item on the dashboard, or **See its journey** on a search result or memory, to follow it through the day: each place it stayed, how long, and a photo. A stop ends with "Gone by" only when a camera recorded the item disappearing. Recall follows items by name, so two mugs share one journey unless yours is taught in My items.
+
 ## Alerts
 
 Click the bell (**Alert me**) on a search result or a My items card. While Recall is open in a browser, you get a toast, and a system notification if the tab is in the background, when that item **moves or disappears** on any camera. Allow notifications when the browser asks. Camera stations (`/station`) never show alerts.
@@ -192,6 +183,7 @@ camera ──1 frame/s──▶ motion check ──still 2 s──▶ YOLO-World
 - **Search:**
   - First by name and by each item's detector aliases ("earbuds" finds AirPods).
   - Then by meaning with the local CLIP text model ("spectacles" finds glasses). These matches are labelled "Matched by meaning".
+  - A time in the question narrows it down: "where were my keys **yesterday**", "this morning", "last night", "in the last 3 hours", "on Monday", "last week". "**2 hours ago**" answers where the item was at that moment. Days follow the browser's time zone. If the item wasn't seen in that time, the answer says so and gives its last sighting.
 
 ### Tuning (in `backend/.env`; restart the backend after changes)
 
@@ -290,3 +282,12 @@ Backend tests use a scripted fake detector, so they run in under a second withou
 - `.env` files are gitignored. Only the `*.example` files are committed, and they contain no secrets.
 - Dev auth, a fixed user ID with no login, works only when `APP_ENV` is `development` or `test`. It defaults to off.
 - Uploads are checked by their content (JPEG, PNG or WebP only, at most 10 MB, with a pixel limit).
+
+## Memberships (Whop)
+
+Recall has Free, Home ($4.99/mo) and Pro ($10.99/mo) plans sold through Whop:
+checkout per plan, webhook-driven membership sync, and server-side limits on
+cameras, watched objects, daily/weekly questions, history and features. See
+[WHOP_SETUP.md](WHOP_SETUP.md) for the plan table, what to create in Whop and
+the `.env` settings. Without Whop keys the app runs on the Free plan, and in
+development the Plan page can switch plans without paying.
