@@ -134,6 +134,10 @@ The first visit downloads the geometry model (Depth Anything 3 Small, Apache 2.0
 
 **How accurate is it?** Measured against ground truth on two TUM RGB-D office sequences with one walking camera: camera position typically 5-10 cm off (median) over 2-5 m, sizes and distances within about 20%, 91-99% of images placed. Unrelated rooms were never matched in 147 tries. It is weaker when a phone walks far from a fixed camera: on a fast out-and-back walk only 62% of its images were placed, and the rest of the time it shows as Not matched. Sizes come from recognized things of known size (laptops, mugs, keyboards), so with none in view the scale is only a guess, and the page says so. Keep views overlapping, well lit and steady.
 
+**From a search:** **Show me where** on a result opens this page, flies to the item and follows it if it has moved. The model only knows what cameras have seen since it was started, so if the item isn't in it yet the page says so instead of pointing somewhere wrong.
+
+**Shelves:** products from Inventory appear as panels where their camera sees them: green in stock, amber low, red out of stock, gray not measured yet. If the camera is moved or someone stands in front, the panel stays where it was.
+
 ## Teaching Recall your own items (My items)
 
 The detector knows generic classes ("phone", "computer mouse") and often guesses wrong on small or similar-looking things: an AirPods case gets called a mouse, a white phone a book. **My items** fixes that for the things you actually lose:

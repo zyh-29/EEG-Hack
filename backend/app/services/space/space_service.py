@@ -20,13 +20,24 @@ import logging
 import struct
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
 from PIL import Image
 
 from app.core.config import Settings
-from app.schemas.space import SpaceCamera, SpaceCoverage, SpaceLayout, SpaceObject, SpaceState, SpaceTable, SpaceWall
+from app.schemas.inventory import ShelfOut
+from app.schemas.space import (
+    SpaceCamera,
+    SpaceCoverage,
+    SpaceLayout,
+    SpaceObject,
+    SpaceShelf,
+    SpaceState,
+    SpaceTable,
+    SpaceWall,
+)
 from app.schemas.vision import DetectedObject
 from app.services.item_recognizer import ItemRecognizer
 from app.services.space import coverage
@@ -51,6 +62,7 @@ from app.services.space.objects import (
     longest_side,
     merge_sightings,
 )
+from app.services.space.shelves import TRUSTED_STATES, panel
 from app.services.vision_service import VisionService
 from app.services.watch_service import LiveImage, WatchService
 
@@ -104,6 +116,8 @@ class Session:
     detected_at: float = -1e9
     poses: dict = field(default_factory=dict)  # (device, seq) -> placement of that frame
     people: dict = field(default_factory=dict)  # device -> (time, person boxes)
+    shelves: list[ShelfOut] = field(default_factory=list)
+    panels: dict[str, np.ndarray] = field(default_factory=dict)  # shelf id -> corners, map frame
     last_map_at: float = 0.0
     map_dirty: bool = False
     map_version: int = 0
@@ -131,6 +145,7 @@ class SpaceService:
         self.vision = vision
         self.model = model
         self.recognizer = recognizer
+        self.list_shelves: Callable[[str], list[ShelfOut]] | None = None  # from Inventory
         self._sessions: dict[str, Session] = {}
 
     @property
@@ -159,6 +174,7 @@ class SpaceService:
             update_ms=s.update_ms,
             cameras=s.cameras,
             objects=[_object_out(t, now) for t in objects],
+            shelves=_shelves_out(s),
             layout=_layout_out(s.layout, tables),
             coverage=s.coverage,
         )
@@ -199,7 +215,7 @@ class SpaceService:
         s.map_bytes, s.map_version, s.coverage = b"", s.map_version + 1, None
         s.tracks, s.cameras, s.last_seq = [], [], {}
         s.mapped_by = set()
-        s.poses, s.people = {}, {}
+        s.poses, s.people, s.panels = {}, {}, {}
         s.last_placed_at = time.monotonic()
 
     # --- loop ------------------------------------------------------------------------
@@ -244,6 +260,8 @@ class SpaceService:
         return True
 
     async def _round(self, user_id: str, s: Session) -> None:
+        if self.list_shelves is not None:
+            s.shelves = self.list_shelves(user_id)
         live = self.watch.live_images(user_id)[:MAX_CAMERAS]
         if not live:
             s.status, s.message = "no_cameras", "No camera is online."
@@ -315,6 +333,12 @@ class SpaceService:
                 s.poses[(c.device_id, c.seq)] = p
         for key in list(s.poses)[:-KEEP_POSES]:
             del s.poses[key]
+        for shelf in s.shelves:
+            p = result.placed.get(shelf.device_id)
+            if p is None or p.moving or shelf.state not in TRUSTED_STATES:
+                continue  # the panel stays where it was
+            if (corners := panel(shelf.zone, p.view)) is not None:
+                s.panels[shelf.id] = corners
         return result
 
     def _solve(self, s: Session, live: list[LiveImage], result, detected):
@@ -472,6 +496,24 @@ def restart_after(keyframes: int, orphaned: bool = False) -> float:
     camera still sending was ever placed on is given up quickly, however big."""
     patience = KEEP_SECONDS if keyframes >= KEEP_KEYFRAMES else RESTART_SECONDS * keyframes
     return min(patience, ORPHAN_SECONDS) if orphaned else patience
+
+
+def _shelves_out(s: Session) -> list[SpaceShelf]:
+    """Shelves whose camera has been placed in the model at some point."""
+    if s.frame is None:
+        return []
+    return [
+        SpaceShelf(
+            id=x.id,
+            product=x.product,
+            status=x.status,
+            level=x.level,
+            state=x.state,
+            corners=tuple(_vec(p) for p in s.frame.points(s.panels[x.id])),
+        )
+        for x in s.shelves
+        if x.id in s.panels
+    ]
 
 
 def worth_showing(t) -> bool:

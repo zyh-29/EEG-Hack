@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.schemas.inventory import ShelfState, StockStatus
+
 SpaceStatus = Literal["off", "loading", "no_cameras", "searching", "live", "error"]
 ScaleSource = Literal["objects", "assumed"]
 Vec3 = tuple[float, float, float]
@@ -79,6 +81,19 @@ class SpaceCoverage(BaseModel):
     gap_slices: int = 0
 
 
+class SpaceShelf(BaseModel):
+    """An Inventory shelf, where its camera sees it."""
+
+    id: str
+    product: str
+    status: StockStatus | None = Field(default=None, description="None until first measured")
+    level: int | None = Field(default=None, description="Percent full")
+    state: ShelfState
+    corners: tuple[Vec3, Vec3, Vec3, Vec3] = Field(
+        description="Top left, top right, bottom right, bottom left as its camera sees it"
+    )
+
+
 class SpaceState(BaseModel):
     status: SpaceStatus
     message: str = ""
@@ -88,5 +103,6 @@ class SpaceState(BaseModel):
     update_ms: float | None = None
     cameras: list[SpaceCamera] = Field(default_factory=list)
     objects: list[SpaceObject] = Field(default_factory=list)
+    shelves: list[SpaceShelf] = Field(default_factory=list)
     layout: SpaceLayout | None = None
     coverage: SpaceCoverage | None = None

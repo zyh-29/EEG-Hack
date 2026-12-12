@@ -34,7 +34,9 @@ IP="$(ipconfig getifaddr en0 2>/dev/null || true)"
 [ -n "$IP" ] || fail "no Wi-Fi address. Connect to the hotspot first."
 
 echo "Starting the backend (loading models)..."
-(cd "$ROOT/backend" && exec caffeinate -dis .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000) >"$LOGS/backend.log" 2>&1 &
+# Keep-alive longer than the website's proxy: otherwise it now and then reuses a
+# connection the backend just closed, and that request fails.
+(cd "$ROOT/backend" && exec caffeinate -dis .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --timeout-keep-alive 75) >"$LOGS/backend.log" 2>&1 &
 BACK=$!
 ready=""
 for _ in $(seq 1 180); do
@@ -59,7 +61,7 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 [ -n "$up" ] || fail "the website did not start." "$LOGS/frontend.log"
-for page in "" station cameras inventory space memories items search; do # compile now, not on stage
+for page in "" station cameras inventory space memories items search journey plan; do # compile now, not on stage
   code="$(curl -sk -m 60 -o /dev/null -w '%{http_code}' "https://127.0.0.1:3000/$page")"
   [ "$code" = 200 ] || fail "page /$page answered $code." "$LOGS/frontend.log"
 done

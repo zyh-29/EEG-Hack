@@ -2,15 +2,17 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Box, Eye, Link2, RotateCcw, Search, Smartphone, Unlink, X } from "lucide-react";
 import { useSpace } from "@/hooks/use-space";
 import { cn } from "@/lib/cn";
 import { CAMERA_COLORS, SpaceScene, type SurfaceStyle, type Viewpoint } from "@/lib/space/scene";
+import { shelfColor, shelfStatus } from "@/lib/space/shelves";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { EmptyState, ErrorState } from "@/components/ui/state";
 import { StatusDot } from "@/components/ui/status-dot";
-import type { SpaceCamera, SpaceCoverage, SpaceObject, SpaceState } from "@/types";
+import type { SpaceCamera, SpaceCoverage, SpaceObject, SpaceShelf, SpaceState, Vec3 } from "@/types";
 
 const STYLES: { value: SurfaceStyle; label: string }[] = [
   { value: "model", label: "Model" },
@@ -18,9 +20,23 @@ const STYLES: { value: SurfaceStyle; label: string }[] = [
 ];
 
 const cameraName = (c: SpaceCamera) => c.name ?? c.location_name ?? c.device_id;
+const MOVED = 0.25; // m; smaller shifts are the model settling
 const WELL_SCANNED = 0.9; // the scan hint goes away from here on
 
+/** The object a search asked for: the one in view now, else the one seen last. */
+function findObject(objects: SpaceObject[], name: string, camera: string | null): SpaceObject | null {
+  const wanted = name.trim().toLowerCase();
+  const rank = (o: SpaceObject) => (camera && o.cameras.includes(camera) ? 2 : o.visible ? 1 : 0);
+  const matches = objects.filter((o) => o.kind !== "person" && o.name.toLowerCase() === wanted);
+  return matches.sort((a, b) => rank(b) - rank(a) || a.seconds_since_seen - b.seconds_since_seen || a.id - b.id)[0] ?? null;
+}
+
 export function SpaceView() {
+  const router = useRouter();
+  const params = useSearchParams();
+  const find = params.get("find");
+  const findCamera = params.get("camera");
+  const flown = useRef<{ find: string; id: number; position: Vec3; released: boolean } | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const scene = useRef<SpaceScene | null>(null);
   const [unsupported, setUnsupported] = useState(false);
@@ -42,6 +58,9 @@ export function SpaceView() {
       return;
     }
     scene.current.onSelect = setSelected;
+    scene.current.onSteer = () => {
+      if (flown.current) flown.current.released = true;
+    };
     return () => {
       scene.current?.dispose();
       scene.current = null;
@@ -59,6 +78,21 @@ export function SpaceView() {
   const activeView = viewpoint === "orbit" || viewpoint === "top" || names.has(viewpoint) ? viewpoint : "orbit";
   useEffect(() => scene.current?.setViewpoint(activeView), [activeView]);
 
+  // Coming from a search: fly to the item as soon as the model has it, and again
+  // when it turns out to be elsewhere (the model first shows where it was before),
+  // until the user takes over the view.
+  const target = find && state ? findObject(state.objects, find, findCamera) : null;
+  useEffect(() => {
+    if (!find || !target) return;
+    const last = flown.current?.find === find ? flown.current : null;
+    if (last?.released) return;
+    const moved = last ? Math.hypot(...target.position.map((v, i) => v - last.position[i])) : Infinity;
+    if (last?.id === target.id && moved < MOVED) return;
+    flown.current = { find, id: target.id, position: target.position, released: false };
+    setSelected(target.id);
+    scene.current?.focus(target);
+  }, [find, target]);
+
   const picked = state?.objects.find((o) => o.id === selected) ?? null;
   const empty = !state?.objects.length && !placed.length;
 
@@ -71,6 +105,22 @@ export function SpaceView() {
           <h1 className="text-lg font-semibold tracking-tight">3D space</h1>
           <StatusLine state={state} />
           {style === "model" && <ScanHint state={state} />}
+          {find && (
+            <Finding
+              name={find}
+              target={target}
+              state={state}
+              camera={findCamera}
+              onShow={() => {
+                if (!target) return;
+                if (flown.current) flown.current.released = false;
+                setViewpoint("orbit");
+                setSelected(target.id);
+                scene.current?.focus(target);
+              }}
+              onClose={() => router.replace("/space", { scroll: false })}
+            />
+          )}
         </div>
         <div className="pointer-events-auto flex flex-wrap items-center gap-2">
           <Segmented label="Show" options={STYLES} value={style} onChange={setStyle} />
@@ -107,11 +157,58 @@ export function SpaceView() {
       {state && state.cameras.length > 0 && (
         <aside className="absolute bottom-4 left-4 w-60 space-y-3 rounded-lg border border-border bg-surface/85 p-3 backdrop-blur max-sm:hidden">
           <CameraList cameras={state.cameras} names={names} />
+          <ShelfList shelves={state.shelves ?? []} />
           <ObjectList objects={state.objects} selected={selected} onSelect={setSelected} />
         </aside>
       )}
 
       {picked && <Details object={picked} names={names} onClose={() => setSelected(null)} />}
+    </div>
+  );
+}
+
+/** What became of "Show me where". The model only knows what the cameras have
+ * seen since it was started, so it says so instead of pointing somewhere wrong. */
+function Finding({
+  name,
+  target,
+  state,
+  camera,
+  onShow,
+  onClose,
+}: {
+  name: string;
+  target: SpaceObject | null;
+  state: SpaceState | null;
+  camera: string | null;
+  onShow: () => void;
+  onClose: () => void;
+}) {
+  const online = !camera || state?.cameras.some((c) => c.device_id === camera);
+  const text = target
+    ? target.visible
+      ? `Your ${name}: in view now`
+      : `Your ${name}: last seen here`
+    : state?.status === "no_cameras" || (state?.status === "live" && !online)
+      ? `The camera that saw your ${name} is offline. Start it to see the place here.`
+      : state?.status === "live"
+        ? `No ${name} in the model yet. Point a camera at where it was last seen.`
+        : `Looking for your ${name}…`;
+  return (
+    <div
+      role="status"
+      className="pointer-events-auto mt-2 flex max-w-sm items-center gap-2 rounded-lg border border-accent/40 bg-surface/90 py-1.5 pr-1.5 pl-3 text-xs backdrop-blur"
+    >
+      <Search className="size-3.5 shrink-0 text-accent" />
+      <span className="min-w-0 flex-1">{text}</span>
+      {target && (
+        <button type="button" onClick={onShow} className="shrink-0 rounded px-1.5 py-1 text-accent hover:bg-white/10">
+          Show
+        </button>
+      )}
+      <button type="button" onClick={onClose} aria-label="Stop looking" className="shrink-0 rounded p-1 text-muted hover:bg-white/10 hover:text-fg">
+        <X className="size-3.5" />
+      </button>
     </div>
   );
 }
@@ -261,6 +358,26 @@ function CameraList({ cameras, names }: { cameras: SpaceCamera[]; names: Map<str
             </li>
           );
         })}
+      </ul>
+    </section>
+  );
+}
+
+function ShelfList({ shelves }: { shelves: SpaceShelf[] }) {
+  if (!shelves.length) return null;
+  return (
+    <section>
+      <h2 className="mb-1 text-[11px] text-subtle">Shelves</h2>
+      <ul className="-mx-1">
+        {shelves.map((s) => (
+          <li key={s.id}>
+            <Link href="/inventory" className="flex items-center gap-2 rounded px-1.5 py-1 text-xs hover:bg-white/5">
+              <span className="size-2 shrink-0 rounded-sm" style={{ background: shelfColor(s) }} />
+              <span className="min-w-0 flex-1 truncate">{s.product}</span>
+              <span className="shrink-0 text-[11px] text-subtle">{shelfStatus(s)}</span>
+            </Link>
+          </li>
+        ))}
       </ul>
     </section>
   );

@@ -446,6 +446,18 @@ export interface SpaceCoverage {
   gap_slices: number;
 }
 
+/** An Inventory shelf, where its camera sees it. */
+export interface SpaceShelf {
+  id: string;
+  product: string;
+  /** Null until first measured. */
+  status: StockStatus | null;
+  level: number | null;
+  state: Shelf["state"];
+  /** Top left, top right, bottom right, bottom left as its camera sees it. */
+  corners: [Vec3, Vec3, Vec3, Vec3];
+}
+
 export interface SpaceState {
   status: "off" | "loading" | "no_cameras" | "searching" | "live" | "error";
   message: string;
@@ -455,6 +467,8 @@ export interface SpaceState {
   update_ms: number | null;
   cameras: SpaceCamera[];
   objects: SpaceObject[];
+  /** Missing from older backends. */
+  shelves?: SpaceShelf[];
   layout: SpaceLayout | null;
   /** Missing from older backends. */
   coverage?: SpaceCoverage | null;

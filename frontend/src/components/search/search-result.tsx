@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Clock, Gauge, MapPin, Route, SearchX } from "lucide-react";
+import { Box, Clock, Gauge, MapPin, Route, SearchX } from "lucide-react";
 import { formatConfidence, formatFull, titleCase } from "@/lib/format";
 import { Card, CardHeader } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/state";
@@ -7,6 +7,7 @@ import { AnnotatedImage } from "@/components/memory/annotated-image";
 import { ObservationList } from "@/components/memory/observation-list";
 import { SourceBadge } from "@/components/memory/source-badge";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { CameraStatus } from "@/components/search/camera-status";
 import { AlertToggle } from "@/components/ui/alert-toggle";
 import type { SearchResponse, SearchTimeRange } from "@/types";
@@ -105,6 +106,16 @@ export function SearchResult({ result }: { result: SearchResponse }) {
                 />
               )}
             </dl>
+            {/* The 3D space shows the present, so not for "where was it yesterday". */}
+            {result.object_name && !result.time_range && (
+              <Link
+                href={`/space?find=${encodeURIComponent(result.object_name)}${result.camera ? `&camera=${encodeURIComponent(result.camera.device_id)}` : ""}`}
+              >
+                <Button variant="primary" size="sm" icon={<Box className="size-3.5" />}>
+                  Show me where
+                </Button>
+              </Link>
+            )}
             {result.object_id && (
               <Link
                 href={`/journey?item=${result.object_id}`}

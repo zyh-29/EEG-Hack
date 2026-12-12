@@ -13,7 +13,6 @@ import {
   LogOut,
   Package,
   Search,
-  ShieldAlert,
   Tag,
 } from "lucide-react";
 import { useHealth } from "@/hooks/use-health";
@@ -34,8 +33,6 @@ const NAV: { href: string; label: string; icon: typeof Camera; feature?: string 
   { href: "/memories", label: "Memories", icon: Images },
   { href: "/items", label: "My items", icon: Tag, feature: "my_items" },
   { href: "/search", label: "Search", icon: Search },
-  { href: "/room-3d", label: "3D room", icon: Box, feature: "room_3d" },
-  { href: "/theft", label: "Theft check", icon: ShieldAlert, feature: "theft_check" },
   { href: "/plan", label: "Plan", icon: CreditCard },
 ];
 
@@ -47,7 +44,7 @@ function useLocked() {
 
 function PlanSummary() {
   const { status } = usePlan();
-  if (!status) return null;
+  if (!status?.enforced) return null; // limits are off: no plan or question count to show
   const q = status.questions;
   const left =
     q.day_limit === null ? null : Math.max(0, Math.min(q.day_limit - q.today, (q.week_limit ?? Infinity) - q.this_week));

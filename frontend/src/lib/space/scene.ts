@@ -3,6 +3,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { CoverageRing } from "./coverage";
 import { buildModel, disposeTree } from "./models";
 import { Room } from "./room";
+import { ShelfPanels } from "./shelves";
 import type { SpaceCamera, SpaceObject, SpaceState } from "@/types";
 
 /** "model": the tidy room. "scan": the raw measured surfaces in real colors. */
@@ -47,12 +48,15 @@ interface CameraMark {
  */
 export class SpaceScene {
   onSelect: (id: number | null) => void = () => {};
+  /** The user moved the view by hand. */
+  onSteer: () => void = () => {};
 
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(45, 1, 0.02, 200);
   private controls: OrbitControls;
   private labels: HTMLDivElement;
+  private shelves: ShelfPanels;
   private entities = new Map<number, Entity>();
   private cameras = new Map<string, CameraMark>();
   private room = new Room();
@@ -81,6 +85,8 @@ export class SpaceScene {
     this.labels = document.createElement("div");
     this.labels.className = "pointer-events-none absolute inset-0 overflow-hidden";
     host.append(this.labels);
+    this.shelves = new ShelfPanels(this.labels);
+    this.scene.add(this.shelves.group);
 
     this.scene.background = new THREE.Color(BACKGROUND);
     this.scene.fog = new THREE.Fog(BACKGROUND, 8, 22);
@@ -114,6 +120,7 @@ export class SpaceScene {
     this.controls.addEventListener("start", () => {
       this.flight = null;
       this.steered = true;
+      this.onSteer();
     });
 
     this.renderer.domElement.addEventListener("click", this.pick);
@@ -152,6 +159,7 @@ export class SpaceScene {
     }
     for (const [id, e] of this.entities) if (!seen.has(id)) e.leaving = true;
 
+    this.shelves.update(state.shelves ?? []);
     this.room.update(state.layout);
     this.coverage.update(state.coverage ?? null);
 
@@ -202,6 +210,17 @@ export class SpaceScene {
 
   setSelected(id: number | null): void {
     this.selected = id;
+  }
+
+  /** Fly to one object, close enough to see what it is next to. */
+  focus(o: SpaceObject): void {
+    const target = new THREE.Vector3(...o.position);
+    target.y += o.size[1] / 2;
+    const away = this.camera.position.clone().sub(target).setY(0);
+    if (away.lengthSq() < 0.01) away.set(0.6, 0, 1);
+    const distance = THREE.MathUtils.clamp(Math.max(...o.size) * 4, 1.1, 3);
+    this.steered = true; // don't re-frame the whole room right after
+    this.flight = { position: target.clone().addScaledVector(away.normalize(), distance).setY(target.y + distance * 0.7), target };
   }
 
   setViewpoint(v: Viewpoint): void {
@@ -479,6 +498,7 @@ export class SpaceScene {
     }
     this.room.animate(ease, this.camera.position);
     this.coverage.animate(ease, now);
+    this.shelves.animate(ease, now);
     this.moveView(ease);
     this.placeLabels();
     this.renderer.render(this.scene, this.camera);
@@ -531,6 +551,7 @@ export class SpaceScene {
       p.project(this.camera);
       return p.z < 1 && Math.abs(p.x) < 1.05 && Math.abs(p.y) < 1.05 ? [((p.x + 1) / 2) * w, ((1 - p.y) / 2) * h] : null;
     };
+    this.shelves.placeLabels(spot, taken);
     for (const e of all) {
       const chosen = e.data.id === this.selected;
       const quiet = !chosen && (!e.data.visible || e.data.kind === "furniture");

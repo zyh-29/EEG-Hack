@@ -111,6 +111,8 @@ def build_container(settings: Settings) -> Container:
         container.inventory = InventoryService(
             settings, container.repos, container.storage, container.watch, container.vision, container.recognizer
         )
+        inventory = container.inventory
+        container.space.list_shelves = lambda user_id: inventory.overview(user_id).shelves
         container.search = SearchService(container.memory, container.llm, container.watch)
     else:
         logger.warning("Running without storage: %s", container.config_errors)
