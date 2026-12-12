@@ -84,9 +84,10 @@ class Settings(BaseSettings):
     watch_pixel_delta: float = Field(default=25.0, gt=0)
     watch_motion_pixels: int = Field(default=40, ge=1)  # ...something is moving (hand)
     watch_change_pixels: int = Field(default=15, ge=1)  # ...scene differs from last analysis
-    # Detections mostly inside a person's box (hands, arms, held items) need this
-    # confidence to be recorded in watch mode; weak hits there are usually hands.
-    watch_held_min_confidence: float = Field(default=0.4, ge=0, le=1)
+    # Optional: detections mostly inside a person's box need this confidence in
+    # watch mode. Off (0) by default: it also discarded items held up to the
+    # camera (wallet, ID, phone score ~0.3-0.4 when held).
+    watch_held_min_confidence: float = Field(default=0.0, ge=0, le=1)
     watch_settle_seconds: float = Field(default=2.0, ge=0)
     watch_heartbeat_seconds: float = Field(default=300.0, ge=10)
     watch_move_threshold: float = Field(default=0.08, gt=0, le=1)  # center shift, frame fraction

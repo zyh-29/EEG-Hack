@@ -82,7 +82,6 @@ camera ──1 frame/s──▶ motion check ──still 2 s──▶ YOLO-World
 - **Change detection:** detections are matched to the tracked scene by name and position. "Moved" needs a shift over 8% of the frame that also doesn't overlap the old box.
 - **People:**
   - While someone is in view, hidden objects are not marked as gone.
-  - Weak detections on a person (usually hands) are ignored, so an item in someone's hand is recorded once it's put down.
   - People are blurred in saved images, but detected items stay sharp.
 - **Locations:** described from the box position ("Desk · lower left of the frame") plus the nearest other items. They are never invented.
 - **Search:**
@@ -102,7 +101,7 @@ camera ──1 frame/s──▶ motion check ──still 2 s──▶ YOLO-World
 | `SEMANTIC_SEARCH` | `true` | CLIP meaning-based search fallback |
 | `WATCH_MOTION_THRESHOLD` | `6` | Average pixel change (0–255) that counts as motion |
 | `WATCH_CHANGE_PIXELS` | `15` | Strongly changed pixels (on a 160×120 thumbnail) that count as "the scene changed". This is what catches small items |
-| `WATCH_HELD_MIN_CONFIDENCE` | `0.4` | Weak detections inside a person's box (usually hands) are ignored below this |
+| `WATCH_HELD_MIN_CONFIDENCE` | `0` (off) | If raised, weak detections inside a person's box are ignored. This filters hands mistaken for objects, but also drops items you hold up |
 | `WATCH_SETTLE_SECONDS` | `2` | Stillness required before analysis |
 | `WATCH_MOVE_THRESHOLD` | `0.08` | Shift (fraction of frame) that counts as "moved" |
 

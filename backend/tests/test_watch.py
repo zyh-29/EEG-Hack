@@ -205,8 +205,9 @@ def test_camera_wobble_is_not_motion(watch_env) -> None:
     assert r["phase"] != "motion"
 
 
-def test_weak_detections_on_a_person_are_ignored(watch_env, make_image: Img) -> None:
+def test_weak_detections_on_a_person_are_ignored_when_enabled(watch_env, make_image: Img) -> None:
     client, vision = watch_env
+    client.app.state.container.watch.settings.watch_held_min_confidence = 0.4
     person = DetectedObject(
         name="person", confidence=0.9, bounding_box=BoundingBox(x=0.0, y=0.0, width=0.6, height=1.0)
     )
@@ -214,3 +215,13 @@ def test_weak_detections_on_a_person_are_ignored(watch_env, make_image: Img) -> 
     r = send(client, make_image(box=(20, 140)))
     names = {c["object_name"] for c in r["changes"]}
     assert names == {"mug"}  # weak "airpods" on the person's hand dropped; confident mug kept
+
+
+def test_held_items_are_recorded_by_default(watch_env, make_image: Img) -> None:
+    client, vision = watch_env
+    person = DetectedObject(
+        name="person", confidence=0.9, bounding_box=BoundingBox(x=0.0, y=0.0, width=0.8, height=1.0)
+    )
+    vision.detections = [person, det("wallet", 0.3, 0.4, conf=0.31)]
+    r = send(client, make_image(box=(20, 140)))
+    assert {c["object_name"] for c in r["changes"]} == {"wallet"}
