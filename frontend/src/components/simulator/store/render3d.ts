@@ -231,7 +231,6 @@ export class StoreScene3D {
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.domElement.className = "block size-full touch-none";
     host.append(this.renderer.domElement);
-    (host as unknown as { __dbg: unknown }).__dbg = this; // TEMP-DEBUG
     this.labels = document.createElement("div");
     this.labels.className = "pointer-events-none absolute inset-0 overflow-hidden";
     host.append(this.labels);
@@ -834,7 +833,7 @@ export class StoreScene3D {
       B.glow.box(px, 5.05, pz, 0.36, 0.14, 0.36, C(0xfff6d8));
       const num = (c.label ?? "").replace(/\D+/g, "") || "•";
       const { tex } = signTexture(num, { bg: "#22262c", fg: "#ffffff", h: 96 });
-      const sign = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
+      const sign = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.42, 0.42), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
       sign.position.set(px, 5.4, pz);
       this.statics.add(sign);
       // Cashier on the other side, facing the customer side.
@@ -847,19 +846,22 @@ export class StoreScene3D {
       B.paint.box(cx, 0.08, cz, 0.84, 0.16, 0.74, kick);
       B.paint.box(cx, 0.95, cz, 0.84, 1.6, 0.74, body);
       B.metal.box(cx, 1.78, cz, 0.88, 0.06, 0.78, steel);
-      B.paint.box(cx, 1.82, cz + 0.05, 0.5, 0.03, 0.4, darkC);
-      B.glow.box(cx, 1.84, cz + 0.05, 0.3, 0.005, 0.03, C(0xff3b30));
-      B.metal.box(cx, 2.15, cz - 0.28, 0.06, 0.7, 0.06, steel);
+      // The customer stands on the +x side (where the engine puts the pay spot).
+      B.paint.box(cx + 0.08, 1.82, cz, 0.4, 0.03, 0.5, darkC);
+      B.glow.box(cx + 0.08, 1.84, cz, 0.03, 0.005, 0.3, C(0xff3b30));
+      B.metal.box(cx - 0.3, 2.15, cz, 0.06, 0.7, 0.06, steel);
       const scr = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.46, 0.04), new THREE.MeshBasicMaterial({ map: screenTexture("self"), toneMapped: false }));
-      scr.position.set(cx, 2.55, cz - 0.22);
-      scr.rotation.x = -0.35;
+      scr.position.set(cx - 0.24, 2.6, cz);
+      scr.rotation.order = "YXZ";
+      scr.rotation.y = Math.PI / 2;
+      scr.rotation.x = -0.4;
       this.statics.add(scr);
-      // Bag stand to the side.
-      B.metal.box(cx - 0.62, 1.4, cz, 0.04, 0.04, 0.5, steel);
-      B.metal.cyl(cx - 0.62, 0, cz, 0.03, 1.42, steel);
-      B.paint.box(cx - 0.62, 1.15, cz, 0.3, 0.5, 0.34, C(0xf7f7f5));
-      B.metal.cyl(cx + 0.35, 1.84, cz - 0.3, 0.025, 1.6, steel);
-      B.glow.box(cx + 0.35, 3.5, cz - 0.3, 0.18, 0.18, 0.18, C(0x34c759));
+      // Bag stand beside it, and a number light on a pole.
+      B.metal.box(cx, 1.4, cz - 0.62, 0.5, 0.04, 0.04, steel);
+      B.metal.cyl(cx, 0, cz - 0.62, 0.03, 1.42, steel);
+      B.paint.box(cx, 1.15, cz - 0.62, 0.34, 0.5, 0.3, C(0xf7f7f5));
+      B.metal.cyl(cx - 0.32, 1.84, cz + 0.3, 0.025, 1.6, steel);
+      B.glow.box(cx - 0.32, 3.5, cz + 0.3, 0.18, 0.18, 0.18, C(0x34c759));
     }
     if (c.label && !lane) this.hangingSign(c.label, c.x + c.w / 2, c.y + c.h / 2, 5.6, { bg: "#22262c", fg: "#ffffff" });
   }
