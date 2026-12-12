@@ -76,3 +76,10 @@ class WhopError(RecallError):
 class WebhookVerificationError(RecallError):
     status_code = 401
     code = "invalid_webhook"
+
+
+class PlanRequiredError(RecallError):
+    """The free trial is over and no paid plan is active: the app is locked."""
+
+    status_code = 402
+    code = "plan_required"

@@ -10,7 +10,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Path, Query, Response,
 from fastapi.responses import StreamingResponse
 from pydantic import AwareDatetime, BaseModel
 
-from app.api.deps import AppContainer, Billing, UserId, Watch
+from app.api.deps import AppContainer, UserId, Watch
 from app.core.errors import NotFoundError
 from app.schemas.watch import CameraList, CameraRole, FrameSource, WatchFrameResponse, WatchStatus
 from app.utils.image_processing import validate_image
@@ -26,7 +26,6 @@ CameraKind = Annotated[str, Form(pattern=r"^(browser|station|stream)$")]
 @router.post("/frame", response_model=WatchFrameResponse)
 async def watch_frame(
     user_id: UserId,
-    billing: Billing,
     watch: Watch,
     container: AppContainer,
     image: Annotated[UploadFile, File(description="Current camera frame (JPEG/PNG/WebP)")],
@@ -46,15 +45,12 @@ async def watch_frame(
     camera_kind: CameraKind = "browser",
 ) -> WatchFrameResponse:
     """Send every frame here (about 1/s). Cheap unless the scene changed.
-    The plan limits how many cameras run at once and which kinds are allowed."""
+    camera_kind (browser / station / stream) is informational; every plan allows all kinds."""
     received_at = datetime.now(UTC)
     if frame_sequence is not None and capture_session_id is None:
         raise HTTPException(422, "frame_sequence requires capture_session_id")
     if camera_role and not environment_id:
         raise HTTPException(422, "A camera role requires an environment ID")
-    await asyncio.to_thread(
-        billing.check_camera, user_id, device_id, camera_kind, watch.active_devices(user_id)
-    )
     max_bytes = container.settings.max_upload_bytes
     data = await image.read(max_bytes + 1)
     validated = await asyncio.to_thread(validate_image, data, max_bytes)

@@ -1,5 +1,5 @@
-"""Plan-gated features. 3D room view and theft check are placeholders for now:
-the endpoints enforce the plan so the frontend and demo flow are real."""
+"""Plan-gated features. Theft check and guide-me are Pro-only placeholders for
+now: the endpoints enforce the plan so the frontend and demo flow are real."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ class PlaceholderFeature(BaseModel):
 
 @router.get("/features/room-3d", response_model=PlaceholderFeature)
 async def room_3d(user_id: UserId, billing: Billing, memory: Memory) -> PlaceholderFeature:
-    """Home and Pro. Returns the known objects and their latest 2D position, which
+    """Every plan. Returns the known objects and their latest 2D position, which
     the future 3D view will place in the room."""
     await asyncio.to_thread(billing.require, user_id, "room_3d")
     objects = await asyncio.to_thread(memory.list_objects, user_id)
@@ -58,9 +58,21 @@ async def theft_check(user_id: UserId, billing: Billing) -> PlaceholderFeature:
     )
 
 
+@router.get("/features/guide-me", response_model=PlaceholderFeature)
+async def guide_me(user_id: UserId, billing: Billing) -> PlaceholderFeature:
+    """Pro only: a path to the searched item, drawn in the live camera view and the
+    3D room, updating as the cameras see the user walk."""
+    await asyncio.to_thread(billing.require, user_id, "guide_me")
+    return PlaceholderFeature(
+        feature="guide_me",
+        status="coming_soon",
+        message="Guide-me is being built. Your plan includes it.",
+    )
+
+
 @router.get("/export")
 async def export(user_id: UserId, billing: Billing, memory: Memory) -> Response:
-    """Pro only: download every object and its sighting history as JSON."""
+    """Every plan: download every object and its sighting history as JSON."""
     await asyncio.to_thread(billing.require, user_id, "export")
 
     def build() -> dict:

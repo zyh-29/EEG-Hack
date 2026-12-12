@@ -136,6 +136,12 @@ CREATE TABLE IF NOT EXISTS watchlist (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_watchlist_user_name ON watchlist (user_id, lower(name));
 
+-- Free trial start per account (3 days of Pro by default, then a paid plan).
+CREATE TABLE IF NOT EXISTS account_trials (
+    user_id TEXT PRIMARY KEY,
+    started_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS webhook_events (
     id TEXT PRIMARY KEY,
     type TEXT,

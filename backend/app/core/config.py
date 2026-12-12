@@ -111,32 +111,16 @@ class Settings(BaseSettings):
     watch_heartbeat_seconds: float = Field(default=300.0, ge=10)
     watch_move_threshold: float = Field(default=0.08, gt=0, le=1)  # center shift, frame fraction
 
-    # --- Membership tiers (all limits configurable; 0 = unlimited) ----------
-    # Enforce tier limits. Tests turn this off so older tests see no limits.
+    # --- Membership plans ------------------------------------------------------
+    # Enforce plans (trial, then a paid plan). Tests turn this off so older tests
+    # see everything unlocked.
     billing_enforced: bool = True
-    # Level 1 Free (Basic): 1 camera, 3 hand-picked objects, name-only search.
-    tier_free_max_cameras: int = Field(default=1, ge=0)
-    tier_free_max_objects: int = Field(default=3, ge=0)
-    tier_free_questions_per_day: int = Field(default=2, ge=0)
-    tier_free_questions_per_week: int = Field(default=7, ge=0)
-    tier_free_history_days: int = Field(default=3, ge=0)
-    # Level 2 Home: 3 cameras + phone Station, 10 auto-detected objects.
-    tier_home_max_cameras: int = Field(default=3, ge=0)
-    tier_home_max_objects: int = Field(default=10, ge=0)
-    tier_home_questions_per_day: int = Field(default=5, ge=0)
-    tier_home_questions_per_week: int = Field(default=15, ge=0)
-    tier_home_history_days: int = Field(default=3, ge=0)
-    # Level 3 Pro / Shop: unlimited cameras, objects and questions.
-    tier_pro_max_cameras: int = Field(default=0, ge=0)
-    tier_pro_max_objects: int = Field(default=0, ge=0)
-    tier_pro_questions_per_day: int = Field(default=0, ge=0)
-    tier_pro_questions_per_week: int = Field(default=0, ge=0)
-    tier_pro_history_days: int = Field(default=7, ge=0)
+    # New accounts get this many days of full (Pro) access without a card;
+    # after that the app locks until they pick Home or Pro.
+    trial_days: float = Field(default=3, ge=0)
     # Display prices only; Whop charges whatever the plan is set to.
-    tier_home_price_monthly: str = "$4.99"
-    tier_home_price_yearly: str = "$49"
-    tier_pro_price_monthly: str = "$10.99"
-    tier_pro_price_yearly: str = "$109"
+    tier_home_price_monthly: str = "$9.99"
+    tier_pro_price_monthly: str = "$199.99"
 
     # --- Whop (payments + memberships) ----------------------------------------
     # Company API key from whop.com/dashboard/developer (server only, never the frontend).
@@ -148,12 +132,11 @@ class Settings(BaseSettings):
     # https://api.whop.com/api/v1, or https://sandbox-api.whop.com/api/v1 for test cards.
     whop_api_base: str = "https://api.whop.com/api/v1"
     whop_api_version_date: str = ""  # optional Api-Version-Date pin
-    # plan_... ids of the Whop plans (a.k.a. variants). Yearly ones are optional.
+    # plan_... ids of the two monthly Whop plans (a.k.a. variants), no free trial
+    # on Whop's side: the 3-day trial is Recall's own, and the card is taken at checkout.
     whop_plan_home_monthly: str = ""
-    whop_plan_home_yearly: str = ""
     whop_plan_pro_monthly: str = ""
-    whop_plan_pro_yearly: str = ""
-    # Dev only: lets the Plans page switch tier without paying (demo fallback).
+    # Not in production: the Plan page can switch plan, restart or end the trial (demo).
     billing_dev_override: bool = True
 
     dev_user_id: UUID = UUID("00000000-0000-4000-8000-000000000001")

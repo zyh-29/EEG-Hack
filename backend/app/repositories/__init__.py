@@ -47,7 +47,7 @@ from app.repositories.supabase_base import SupabaseTable
 # Every table with a user_id. Children first, so each delete is valid on its own.
 USER_TABLES = (
     "stock_events", "shelves", "observations", "frames", "objects", "search_history",
-    "item_samples", "alert_rules", "watchlist", "question_usage", "whop_memberships",
+    "item_samples", "alert_rules", "watchlist", "question_usage", "whop_memberships", "account_trials",
     "camera_calibrations",
 )  # fmt: skip
 

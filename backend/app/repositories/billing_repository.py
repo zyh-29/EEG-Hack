@@ -28,6 +28,10 @@ class BillingRepository(Protocol):
     def watchlist_add(self, user_id: str, name: str) -> None: ...
     def watchlist_remove(self, user_id: str, name: str) -> None: ...
     def all_user_ids(self) -> set[str]: ...
+    def trial_start(self, user_id: str, now_iso: str) -> str:
+        """When the user's free trial started (recorded as `now_iso` the first time)."""
+        ...
+    def set_trial_start(self, user_id: str, started_iso: str) -> None: ...
     def mark_webhook(self, event_id: str, event_type: str) -> bool:
         """True the first time an event id is seen (False = duplicate delivery)."""
         ...
@@ -97,6 +101,20 @@ class SQLiteBillingRepository:
         rows = self.db.fetch_all("SELECT DISTINCT user_id FROM whop_memberships")
         return {r["user_id"] for r in rows}
 
+    def trial_start(self, user_id: str, now_iso: str) -> str:
+        self.db.execute(
+            "INSERT OR IGNORE INTO account_trials (user_id, started_at) VALUES (?, ?)", (user_id, now_iso)
+        )
+        row = self.db.fetch_one("SELECT started_at FROM account_trials WHERE user_id = ?", (user_id,))
+        return row["started_at"] if row else now_iso
+
+    def set_trial_start(self, user_id: str, started_iso: str) -> None:
+        self.db.execute(
+            "INSERT INTO account_trials (user_id, started_at) VALUES (?, ?) "
+            "ON CONFLICT (user_id) DO UPDATE SET started_at = excluded.started_at",
+            (user_id, started_iso),
+        )
+
     def mark_webhook(self, event_id: str, event_type: str) -> bool:
         return (
             self.db.execute(
@@ -113,6 +131,7 @@ class SupabaseBillingRepository:
         self.usage = SupabaseTable(client, "question_usage")
         self.watch = SupabaseTable(client, "watchlist")
         self.events = SupabaseTable(client, "webhook_events")
+        self.trials = SupabaseTable(client, "account_trials")
 
     def upsert_membership(self, row: Row) -> None:
         row = {c: row.get(c) for c in MEMBERSHIP_COLUMNS}
@@ -155,6 +174,19 @@ class SupabaseBillingRepository:
 
     def all_user_ids(self) -> set[str]:
         return {r["user_id"] for r in self.memberships.rows(self.memberships.table().select("user_id"))}
+
+    def trial_start(self, user_id: str, now_iso: str) -> str:
+        row = self.trials.first(self.trials.table().select("started_at").eq("user_id", user_id))
+        if row:
+            return row["started_at"]
+        self.trials.run(
+            self.trials.table().upsert({"user_id": user_id, "started_at": now_iso}, on_conflict="user_id", ignore_duplicates=True)
+        )
+        row = self.trials.first(self.trials.table().select("started_at").eq("user_id", user_id))
+        return row["started_at"] if row else now_iso
+
+    def set_trial_start(self, user_id: str, started_iso: str) -> None:
+        self.trials.run(self.trials.table().upsert({"user_id": user_id, "started_at": started_iso}, on_conflict="user_id"))
 
     def mark_webhook(self, event_id: str, event_type: str) -> bool:
         if self.events.first(self.events.table().select("id").eq("id", event_id)):

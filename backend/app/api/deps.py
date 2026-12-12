@@ -50,8 +50,19 @@ def get_vision_service(request: Request) -> VisionService:
     return get_container(request).vision
 
 
-def get_user_id(user_id: Annotated[UUID, Depends(get_current_user_id)]) -> str:
-    return str(user_id)
+# Reachable after the free trial ends without a plan: picking/paying for a plan,
+# the account itself (incl. deleting it), and health checks.
+UNLOCKED_PREFIXES = ("/api/billing", "/api/account", "/api/health")
+
+
+def get_user_id(request: Request, user_id: Annotated[UUID, Depends(get_current_user_id)]) -> str:
+    """The signed-in user. Once the free trial is over and no plan is active,
+    every other endpoint answers 402 plan_required (the app is locked)."""
+    uid = str(user_id)
+    billing = get_container(request).billing
+    if billing is not None and not request.url.path.startswith(UNLOCKED_PREFIXES):
+        billing.require_access(uid)
+    return uid
 
 
 UserId = Annotated[str, Depends(get_user_id)]

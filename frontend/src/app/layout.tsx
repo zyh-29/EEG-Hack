@@ -4,6 +4,7 @@ import { HealthProvider } from "@/hooks/use-health";
 import { AuthProvider } from "@/hooks/use-auth";
 import { AlertsProvider } from "@/hooks/use-alerts";
 import { PlanProvider } from "@/hooks/use-plan";
+import { PlanGate } from "@/components/billing/plan-gate";
 import { ModeBanner } from "@/components/layout/mode-banner";
 import { Sidebar } from "@/components/layout/sidebar";
 import { TabBar } from "@/components/layout/tab-bar";
@@ -43,7 +44,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
                   <div className="flex min-w-0 flex-1 flex-col">
                     <ModeBanner />
                     <main className="mx-auto w-full max-w-6xl flex-1 px-4 pt-[max(env(safe-area-inset-top),1.5rem)] pb-[calc(var(--tabbar)+2rem)] sm:px-8 md:pt-10">
-                      {children}
+                      <PlanGate>{children}</PlanGate>
                     </main>
                   </div>
                 </div>

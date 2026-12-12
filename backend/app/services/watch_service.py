@@ -287,7 +287,7 @@ class WatchService:
         self.memory = memory
         self.vision = vision
         self.recognizer: ItemRecognizer | None = None  # set by the container when available
-        # Membership limits (set by the container): which objects to track, My items.
+        # Membership plan (set by the container): whether "My items" recognition is on.
         self.billing: BillingService | None = None
         self._devices: dict[tuple[str, str], DeviceState] = {}
 
@@ -694,9 +694,6 @@ class WatchService:
             ]
         )
 
-        if self.billing is not None:
-            keep = await asyncio.to_thread(self.billing.filter_objects, user_id, [o.name for o in objects])
-            objects = [o for o in objects if o.name in keep]
 
         diff = diff_scene(
             state.scene,
@@ -791,8 +788,6 @@ class WatchService:
         return frame
 
     def _quiet_message(self, user_id: str, first: bool) -> str:
-        if self.billing is not None and self.billing.tracked_names(user_id) == set():
-            return "No objects picked to watch yet. Choose up to your plan's limit on the Plan page."
         return "No changes" if not first else "Baseline captured: no tracked objects in view"
 
     def _response(

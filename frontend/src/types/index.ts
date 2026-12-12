@@ -322,8 +322,10 @@ export interface CameraList {
 
 // --- Membership plans (Whop) -------------------------------------------------
 
-export type TierId = "free" | "home" | "pro";
-export type BillingPeriod = "monthly" | "yearly";
+/** trial = the free Pro-level trial every new account gets; home/pro = paid monthly plans. */
+export type TierId = "trial" | "home" | "pro";
+export type PaidTier = Exclude<TierId, "trial">;
+export type AccessState = "trial" | "active" | "locked";
 
 export interface Plan {
   id: TierId;
@@ -331,21 +333,18 @@ export interface Plan {
   name: string;
   tagline: string;
   price_monthly: string | null;
-  price_yearly: string | null;
-  /** Periods with a Whop plan configured (can be bought now). */
-  purchasable: BillingPeriod[];
-  max_cameras: number | null;
-  max_objects: number | null;
-  questions_per_day: number | null;
-  questions_per_week: number | null;
-  history_days: number | null;
-  manual_watchlist: boolean;
+  /** A Whop plan is configured, so it can be bought now. */
+  purchasable: boolean;
   features: string[];
   highlights: string[];
 }
 
 export interface BillingStatus {
-  plan: Plan;
+  /** locked = the trial is over and no plan is active: the app is closed until one is picked. */
+  state: AccessState;
+  plan: Plan | null;
+  trial_days: number;
+  trial_ends_at: string;
   membership: {
     id: string;
     source: "whop" | "dev";
@@ -354,27 +353,11 @@ export interface BillingStatus {
     cancel_at_period_end: boolean;
     manage_url: string | null;
   } | null;
-  questions: {
-    today: number;
-    this_week: number;
-    day_limit: number | null;
-    week_limit: number | null;
-    next_reset: string | null;
-  };
-  watchlist: string[];
-  watchlist_limit: number | null;
   enforced: boolean;
   whop_configured: boolean;
   dev_override: boolean;
   features: Record<string, string>;
   coming_soon: string[];
-}
-
-export interface Watchlist {
-  names: string[];
-  limit: number | null;
-  manual: boolean;
-  suggestions: string[];
 }
 
 export interface PlaceholderFeature {
