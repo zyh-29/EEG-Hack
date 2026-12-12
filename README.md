@@ -41,6 +41,16 @@ cd frontend && npm run dev
 
 On the first start the backend downloads the detector weights (about 140 MB, into `backend/models/`) and the CLIP text model (about 340 MB). After that it starts in about 10 seconds. Wait for `YOLO-World ready` in the backend log.
 
+## Live demo
+
+Connect the Mac and the phones to the same hotspot, then run:
+
+```bash
+scripts/demo.sh
+```
+
+It starts the backend and the HTTPS website, waits for the models, compiles every page, keeps the Mac awake and prints the address for the phones. Ctrl+C stops everything. Run it again if the network changes, because the certificate is tied to the Mac's address.
+
 ## Using it
 
 1. Open **Camera → Watch**, type where the camera is ("Desk", "Hallway shelf"), and press **Start watching**.
