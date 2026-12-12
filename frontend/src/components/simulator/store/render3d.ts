@@ -189,6 +189,9 @@ export class StoreScene3D {
   private doors: { cx: number; cz: number; w: number; left: THREE.Object3D; right: THREE.Object3D; open: number }[] = [];
   private staff: PersonIn[] = [];
   private shelfRects: { x: number; y: number; w: number; h: number }[] = [];
+  /** Hanging signs, so the ones between the camera and what it looks at can fade. */
+  private signs: { mat: THREE.MeshBasicMaterial; box: THREE.Box3 }[] = [];
+  private ray = new THREE.Ray();
 
   private heatCanvas = document.createElement("canvas");
   private heatTex: THREE.CanvasTexture;
@@ -483,6 +486,7 @@ export class StoreScene3D {
     this.conesGroup.clear();
     this.sections = [];
     this.doors = [];
+    this.signs = [];
     this.staff = [];
     this.cameraMeshes = [];
     this.layout = L;
@@ -994,12 +998,14 @@ export class StoreScene3D {
     const h = o.h ?? 0.8;
     const w = h * aspect;
     const g = new THREE.Group();
-    const panel = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.06), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.06), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, transparent: true }));
     panel.rotation.x = -(o.tilt ?? 0.35);
     g.add(panel);
     g.position.set(x, y, z);
     if (o.yaw) g.rotation.y = o.yaw;
     this.statics.add(g);
+    g.updateMatrixWorld(true);
+    this.signs.push({ mat: panel.material, box: new THREE.Box3().setFromObject(panel).expandByScalar(0.1) });
     // Cables up to the ceiling only show with the ceiling (not in the cutaway from above).
     const cables = new THREE.Group();
     const cable = new THREE.CylinderGeometry(0.012, 0.012, CEIL_H - y, 4).translate(0, (CEIL_H - y) / 2, 0);
@@ -1311,6 +1317,15 @@ export class StoreScene3D {
   private buildCeiling(L: StoreLayout, B: Batches) {
     const steel = C(0x5b6068);
     const duct = C(0xb5b9bf);
+    // Roof deck and the walls above the cut line.
+    const deck = C(0x8d9096);
+    B.ceiling.box(L.w / 2, CEIL_H + 0.65, L.h / 2, L.w, 0.1, L.h, deck);
+    const wall = C(0xe4e0d9);
+    const up = CEIL_H + 0.7 - WALL_H;
+    B.ceiling.slab(0, 0, L.w, 0.5, WALL_H, up, wall);
+    B.ceiling.slab(0, 0, 0.5, L.h, WALL_H, up, wall);
+    B.ceiling.slab(L.w - 0.5, 0, 0.5, L.h, WALL_H, up, wall);
+    B.ceiling.slab(0, L.h - 0.5, L.w, 0.5, 5.2, CEIL_H + 0.7 - 5.2, C(0xd8dadd));
     for (let x = 6; x < L.w; x += 8) {
       B.ceiling.box(x, CEIL_H, L.h / 2, 0.18, 0.6, L.h, steel);
       B.ceiling.box(x, CEIL_H - 0.28, L.h / 2, 0.5, 0.05, L.h, steel);
@@ -1699,8 +1714,32 @@ export class StoreScene3D {
     // Cutaway: the ceiling only shows when the camera is down inside the store.
     const cp = this.camera.position;
     this.ceiling.visible = !!this.layout && cp.y < CEIL_H - 0.8 && cp.x > 0 && cp.x < this.layout.w && cp.z > 0 && cp.z < this.layout.h;
+    this.fadeSigns(f.dt);
     this.renderer.render(this.scene, this.camera);
     this.updateLabels(shoppers, f);
+  }
+
+  /** Signs hanging between the camera and its target (or a flagged shopper) turn see-through. */
+  private fadeSigns(dt: number) {
+    const cam = this.camera.position;
+    const goals = [this.controls.target];
+    if (this.followId !== null) goals.push(this.tmpS.copy(this.controls.target).setY(PERSON_H * 0.6));
+    for (const s of this.signs) {
+      let hit = false;
+      for (const g of goals) {
+        this.ray.origin.copy(cam);
+        this.ray.direction.copy(g).sub(cam);
+        const len = this.ray.direction.length();
+        this.ray.direction.divideScalar(len || 1);
+        const p = this.ray.intersectBox(s.box, this.tmpV);
+        if (p && p.distanceTo(cam) < len) {
+          hit = true;
+          break;
+        }
+      }
+      const want = hit ? 0.18 : 1;
+      if (Math.abs(s.mat.opacity - want) > 0.001) s.mat.opacity += (want - s.mat.opacity) * Math.min(1, dt * 6);
+    }
   }
 
   private detachRoute() {

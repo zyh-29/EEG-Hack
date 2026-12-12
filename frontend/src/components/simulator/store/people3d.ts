@@ -129,8 +129,8 @@ function hairGeo(long: boolean) {
   const cap = new THREE.SphereGeometry(0.108, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.56).scale(1.02, 1.18, 0.86).rotateZ(0.42);
   const parts: [THREE.BufferGeometry, THREE.Matrix4?][] = [[cap, new THREE.Matrix4().makeTranslation(-0.008, 1.62, 0)]];
   if (long) {
-    const back = new THREE.BoxGeometry(0.06, 0.26, 0.17);
-    parts.push([back, new THREE.Matrix4().makeTranslation(-0.075, 1.52, 0)]);
+    const back = new THREE.CapsuleGeometry(0.06, 0.16, 3, 10).scale(0.75, 1, 1.35);
+    parts.push([back, new THREE.Matrix4().makeTranslation(-0.06, 1.53, 0)]);
   }
   return merge(parts);
 }
@@ -283,7 +283,7 @@ export class Crowd {
     const cartMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.35, metalness: 0.6 });
     const basketMat = new THREE.MeshStandardMaterial({ roughness: 0.5, color: 0xffffff });
     const goodsMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6 });
-    const blobMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.16, depthWrite: false });
+    const blobMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.1, depthWrite: false });
     this.mats.push(cloth, skin, cartMat, basketMat, goodsMat, blobMat);
 
     const def: [string, THREE.BufferGeometry, THREE.Material, number, boolean][] = [
