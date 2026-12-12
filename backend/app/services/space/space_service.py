@@ -60,6 +60,9 @@ VIEWER_SECONDS = 6.0  # keep updating this long after the page's last request
 MAX_CAMERAS = 5  # solved together per round
 MAP_SECONDS = 3.0  # rebuild the surface map at most this often
 ROUND_SECONDS = 0.15  # shortest round, so the GPU also serves Watch mode
+DETECT_SECONDS = 0.6  # objects are looked for at most this often; the map follows every frame
+PEOPLE_SECONDS = 1.5  # person boxes from a detection this old still mask the map
+KEEP_POSES = 24  # where the cameras were for recent frames, for detections that finish later
 RESTART_SECONDS = 4.0  # no camera recognizes a barely started map for this long: start over
 KEEP_SECONDS = 600.0  # a scanned room is kept much longer (the Rebuild button drops it at once)
 ORPHAN_SECONDS = 12.0  # ...unless no camera that is still sending was ever placed on it
@@ -97,6 +100,10 @@ class Session:
     last_seq: dict[str, int] = field(default_factory=dict)
     last_placed_at: float = 0.0
     mapped_by: set[str] = field(default_factory=set)  # cameras placed on this map at some point
+    detecting: asyncio.Task | None = None  # objects being looked for, in frames already mapped
+    detected_at: float = -1e9
+    poses: dict = field(default_factory=dict)  # (device, seq) -> placement of that frame
+    people: dict = field(default_factory=dict)  # device -> (time, person boxes)
     last_map_at: float = 0.0
     map_dirty: bool = False
     map_version: int = 0
@@ -192,6 +199,7 @@ class SpaceService:
         s.map_bytes, s.map_version, s.coverage = b"", s.map_version + 1, None
         s.tracks, s.cameras, s.last_seq = [], [], {}
         s.mapped_by = set()
+        s.poses, s.people = {}, {}
         s.last_placed_at = time.monotonic()
 
     # --- loop ------------------------------------------------------------------------
@@ -247,8 +255,18 @@ class SpaceService:
         s.last_seq = {c.device_id: c.seq for c in live}
         started = time.monotonic()
         tracker = s.tracker
-        detections = [await self._detect(user_id, c) for c in live]
-        result = await asyncio.to_thread(self._solve, s, live, detections)
+        # The map must see every frame it can (a skipped frame can lose the phone);
+        # objects can wait. So detection runs beside the mapping, at its own pace,
+        # and its finds are placed with the poses of the frames it looked at.
+        if s.detecting is None and time.monotonic() - s.detected_at >= DETECT_SECONDS:
+            s.detected_at = time.monotonic()
+            s.detecting = asyncio.create_task(self._detect_all(user_id, live))
+        mapped = await asyncio.to_thread(self._map, s, live)
+        detected = None
+        if s.detecting is not None and s.detecting.done():
+            task, s.detecting = s.detecting, None
+            detected = task.result()
+        result = await asyncio.to_thread(self._solve, s, live, mapped, detected)
         if s.tracker is not tracker:
             return  # reset while this round was running
         s.cameras, s.tracks, placed = result
@@ -271,53 +289,83 @@ class SpaceService:
         took = (time.monotonic() - started) * 1000
         s.update_ms = round(took if s.update_ms is None else 0.8 * s.update_ms + 0.2 * took, 1)
 
+    async def _detect_all(self, user_id: str, live: list[LiveImage]):
+        return live, [await self._detect(user_id, c) for c in live]
+
     async def _detect(self, user_id: str, camera: LiveImage) -> list[DetectedObject]:
         found = await self.vision.detect_objects(camera.image.data)
         if self.recognizer is not None:
             found = await self.recognizer.refine(user_id, camera.image.data, found)
         return found
 
-    def _solve(self, s: Session, live: list[LiveImage], detections: list[list[DetectedObject]]):
-        """The numeric part of a round; runs in a worker thread."""
+    def _map(self, s: Session, live: list[LiveImage]):
+        """Place the cameras and grow the map; runs in a worker thread."""
+        now = time.monotonic()
         images = []
-        for c, found in zip(live, detections, strict=True):
+        for c in live:
             with Image.open(io.BytesIO(c.image.data)) as img:
                 rgb = img.convert("RGB")
-            people = [
-                (b.x, b.y, b.width, b.height)
-                for d in found
-                if d.name == "person" and d.confidence >= PEOPLE_MASK_CONFIDENCE and (b := d.bounding_box)
-            ]
-            images.append(CameraImage(c.device_id, rgb, people))
-        space_map, tracker, layout = s.map, s.tracker, s.layout
+            seen, people = s.people.get(c.device_id, (-1e9, []))
+            images.append(CameraImage(c.device_id, rgb, people if now - seen < PEOPLE_SECONDS else []))
+        space_map = s.map
         result = space_map.update(images)
         s.map_dirty |= result.map_changed
+        for c in live:
+            if (p := result.placed.get(c.device_id)) is not None:
+                s.poses[(c.device_id, c.seq)] = p
+        for key in list(s.poses)[:-KEEP_POSES]:
+            del s.poses[key]
+        return result
 
-        kept = [clean_detections([d for d in found if self._reportable(d)]) for found in detections]
-        self._collect_scale(s, live, kept, result.placed)
+    def _solve(self, s: Session, live: list[LiveImage], result, detected):
+        """Lift what was detected into the space and track it; runs in a worker
+        thread. `detected` is (cameras, detections) of frames mapped this round
+        or a little earlier, or None while the detector is still busy."""
+        space_map, tracker, layout = s.map, s.tracker, s.layout
         now = time.monotonic()
+        seen_live, kept = [], []
+        if detected is not None:
+            seen_live, detections = detected
+            for c, found in zip(seen_live, detections, strict=True):
+                s.people[c.device_id] = (now, [
+                    (b.x, b.y, b.width, b.height)
+                    for d in found
+                    if d.name == "person" and d.confidence >= PEOPLE_MASK_CONFIDENCE and (b := d.bounding_box)
+                ])  # fmt: skip
+            kept = [clean_detections([d for d in found if self._reportable(d)]) for found in detections]
+            then = {c.device_id: p for c in seen_live if (p := s.poses.get((c.device_id, c.seq))) is not None}
+            self._collect_scale(s, seen_live, kept, then)
         if result.placed and (s.frame is None or (s.map_dirty and now - s.last_map_at > MAP_SECONDS)):
             self._rebuild(s, space_map, tracker, layout)
             s.last_map_at, s.map_dirty = now, False
 
-        views: dict[str, View] = {}
-        per_camera = []
-        for c, found in zip(live, kept, strict=True):
-            p = result.placed.get(c.device_id)
-            if p is None or s.frame is None:
-                continue
-            view = views[c.device_id] = p.view.moved(s.frame.pose(p.view.c2w), s.frame.scale)
-            per_camera.append([x for d in found if (x := lift(d, view, c.device_id)) is not None])
-        self._check_floor(s, per_camera)
-        tracks = tracker.tracks
-        if views:
-            seen = merge_sightings(per_camera)
-            face_tables(seen)
-            tracks = tracker.update(seen, list(views.values()), now)
-        else:
-            tracks = [t for t in tracks if t.confirmed and t.kind != "person"]
+        def view_of(p):
+            return p.view.moved(s.frame.pose(p.view.c2w), s.frame.scale)
+
+        views = {
+            c.device_id: view_of(p)
+            for c in live
+            if (p := result.placed.get(c.device_id)) is not None and s.frame is not None
+        }
+        tracks = list(s.tracks) if s.tracker is tracker else []
+        if not views:
+            tracks = [t for t in tracker.tracks if t.confirmed and t.kind != "person"]
             for t in tracks:  # nothing is in view while no camera knows where it is
                 t.visible, t.cameras = False, set()
+        elif detected is not None and s.frame is not None:
+            looked: dict[str, View] = {}
+            per_camera = []
+            for c, found in zip(seen_live, kept, strict=True):
+                p = s.poses.get((c.device_id, c.seq))
+                if p is None:
+                    continue
+                view = looked[c.device_id] = view_of(p)
+                per_camera.append([x for d in found if (x := lift(d, view, c.device_id)) is not None])
+            self._check_floor(s, per_camera)
+            if looked:
+                seen = merge_sightings(per_camera)
+                face_tables(seen)
+                tracks = tracker.update(seen, list(looked.values()), now)
         cameras = [_camera_out(c, views.get(c.device_id), result.placed.get(c.device_id)) for c in live]
         return cameras, list(tracks), bool(views)
 
