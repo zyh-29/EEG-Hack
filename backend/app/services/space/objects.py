@@ -48,6 +48,19 @@ ITEM_GONE_SECONDS = 4.0
 MISSES_TO_REMOVE = 5
 WALKING_SPEED = 0.25  # m/s before a heading is shown
 
+# Things that stay put are landmarks: every sighting refines one position estimate
+# (a Kalman filter with zero velocity), weighted by how sure that sighting is.
+# Measured on recordings with true positions (TUM RGB-D): depth along the line of
+# sight is the weak part and gets worse with distance; sideways a camera is better.
+RAY_NOISE = (0.05, 0.05)  # m, plus this much per meter of distance
+SIDE_NOISE = (0.035, 0.012)
+SIZE_NOISE = 0.1  # share of the thing's size: boxes of big or cut-off things wobble
+DRIFT = 0.012  # m per square root of a second: the map itself shifts a little
+MAX_SPREAD = 0.25  # m: never less sure than this about a thing seen long ago
+GATE = 11.34  # squared Mahalanobis distance holding 99% of true matches (3 axes)
+MAP_NOISE = 0.05  # m: extra room when a lost track is found again; more merges real neighbors
+SURPRISING = 5.0  # sightings keep landing this far off: it was moved, so let go
+
 
 @dataclass
 class Sighting:
@@ -60,6 +73,19 @@ class Sighting:
     yaw: float  # radians around y; the front faces +z at yaw 0
     distance: float  # from the camera
     cameras: set[str]
+    ray: np.ndarray | None = None  # unit vector from the camera to it
+
+    @property
+    def spread(self) -> np.ndarray:
+        """Covariance of the position (m2): long along the line of sight."""
+        sure = float(np.clip(self.confidence, 0.2, 1.0)) ** -0.5
+        big = SIZE_NOISE * float(np.median(self.size))
+        along = (RAY_NOISE[0] + RAY_NOISE[1] * self.distance) * sure
+        side = (SIDE_NOISE[0] + SIDE_NOISE[1] * self.distance) * sure
+        out = np.eye(3) * (side**2 + big**2)
+        if self.ray is None:
+            return np.eye(3) * (along**2 + big**2)
+        return out + np.outer(self.ray, self.ray) * (along**2 - side**2)
 
     @property
     def kind(self) -> Kind:
@@ -124,6 +150,15 @@ def _same_box(strong: DetectedObject, weak: DetectedObject) -> bool:
 
 
 def lift(det: DetectedObject, view: View, camera: str) -> Sighting | None:
+    """One detection in 3D, with the direction it was seen from."""
+    out = _lift(det, view, camera)
+    if out is not None:
+        ray = out.center - view.c2w[:3, 3]
+        out.ray = ray / (np.linalg.norm(ray) + 1e-9)
+    return out
+
+
+def _lift(det: DetectedObject, view: View, camera: str) -> Sighting | None:
     """`view` must be in the space frame (y up, meters)."""
     h, w = view.depth.shape
     z = object_depth(det, view)
@@ -331,6 +366,9 @@ class Track:
     names: dict[str, float] = field(default_factory=dict)
     seen_by: set[str] = field(default_factory=set)  # cameras at the last sighting
     shown: bool = False  # has been seen often enough to appear in the model
+    spread: np.ndarray | None = None  # covariance of the position (m2); landmarks only
+    rivals: set[int] = field(default_factory=set)  # tracks seen in the same picture: other things
+    surprise: float = 0.0  # running squared Mahalanobis distance of its sightings
 
     @property
     def center(self) -> np.ndarray:
@@ -339,6 +377,26 @@ class Track:
     @property
     def confirmed(self) -> bool:
         return self.hits >= 2
+
+
+def drifted(t: Track, now: float) -> np.ndarray:
+    """How sure its place is by now: the map has shifted a little since."""
+    spread = np.eye(3) * MAX_SPREAD**2 if t.spread is None else t.spread
+    grown = spread + np.eye(3) * DRIFT**2 * max(now - t.last_seen, 0.0)
+    return grown * min(1.0, 3 * MAX_SPREAD**2 / max(float(np.trace(grown)), 1e-12))
+
+
+def surprise(t: Track, s: Sighting, now: float) -> float:
+    """Squared Mahalanobis distance: how far off this sighting is, counted in how
+    uncertain both it and the track are."""
+    off = s.center - t.center
+    return float(off @ np.linalg.solve(drifted(t, now) + s.spread, off))
+
+
+def apart(a: Track, b: Track) -> float:
+    """Squared Mahalanobis distance between two tracks' places."""
+    off = a.center - b.center
+    return float(off @ np.linalg.solve(a.spread + b.spread + np.eye(3) * MAP_NOISE**2, off))
 
 
 class Tracker:
@@ -352,6 +410,8 @@ class Tracker:
             t.position = change.points(t.position)
             t.measured = None if t.measured is None else change.points(t.measured)
             t.velocity = change.scale * (change.rotation @ t.velocity)
+            if t.spread is not None:
+                t.spread = change.scale**2 * change.rotation @ t.spread @ change.rotation.T
 
     def update(self, sightings: list[Sighting], views: list[View], now: float) -> list[Track]:
         """`views` are the cameras that looked this time (space frame)."""
@@ -376,14 +436,42 @@ class Tracker:
                     t.misses += 1
         self.tracks = [t for t in self.tracks if not self._gone(t, now)]
         self._join_duplicates()
+        self._join_landmarks()
         for i, s in enumerate(sightings):
             if i not in used_s:
                 self.tracks.append(
                     Track(next(self._ids), s.name, s.kind, s.position.copy(), s.size.copy(), s.yaw, s.confidence,
                           set(s.cameras), now, now, measured=s.position.copy(), names={s.name: s.confidence},
-                          seen_by=set(s.cameras))
+                          seen_by=set(s.cameras), spread=None if s.kind == "person" else s.spread)
                 )  # fmt: skip
+        seen = [t for t in self.tracks if t.last_seen == now and t.kind != "person"]
+        for t in seen:
+            t.rivals |= {o.id for o in seen if o is not t and o.name == t.name}
         return [t for t in self.tracks if t.confirmed]
+
+    def _join_landmarks(self) -> None:
+        """A thing lost and found again may have started a second track. Two tracks
+        of one name, too close together to tell apart and never in one picture at
+        the same time, are one thing: the fresh sightings carry on the old track."""
+        for new in sorted((t for t in self.tracks if t.spread is not None), key=lambda t: -t.first_seen):
+            old = min(
+                (
+                    o for o in self.tracks
+                    if o is not new and o.name == new.name and o.kind == new.kind and o.spread is not None
+                    and o.first_seen <= new.first_seen and o.id not in new.rivals and new.id not in o.rivals
+                    and o.last_seen < new.last_seen and apart(o, new) < GATE
+                ),
+                key=lambda o: apart(o, new),
+                default=None,
+            )  # fmt: skip
+            if old is None or not new.confirmed:
+                continue
+            hits, names = old.hits + new.hits, {n: old.names.get(n, 0) + new.names.get(n, 0) for n in {*old.names, *new.names}}
+            keep = (old.id, old.first_seen, old.shown or new.shown, old.rivals | new.rivals)
+            old.__dict__.update(new.__dict__)
+            old.id, old.first_seen, old.shown, old.rivals = keep
+            old.hits, old.names = hits, names
+            self.tracks = [t for t in self.tracks if t is not new]
 
     def _join_duplicates(self) -> None:
         """Two labels on one thing can start two tracks; keep the better-seen one."""
@@ -418,9 +506,10 @@ class Tracker:
             return gap if gap < 0.6 + 1.2 * dt else None
         gap = float(np.linalg.norm(t.center - s.center))
         size = min(float(t.size.max()), float(s.size.max()))
+        odds = surprise(t, s, now)
         if s.name in t.names:
-            return gap if gap < 0.8 * size + 0.08 + 0.06 * s.distance else None
-        return gap + 0.05 if gap < 0.35 * size else None  # same spot, other label
+            return odds if odds < GATE else None
+        return odds + 1.0 if gap < 0.35 * size else None  # same spot, other label
 
     @staticmethod
     def _follow(t: Track, s: Sighting, now: float) -> None:
@@ -430,11 +519,15 @@ class Tracker:
             t.velocity = 0.6 * t.velocity + 0.4 * np.clip(step, -3, 3)
             t.velocity[1] = 0
             t.measured = s.position.copy()
-            blend = 0.6
+            blend = 0.6 * np.eye(3)
         else:
-            # Still things barely move; let a real move through quickly.
-            blend = 0.2 if np.linalg.norm(s.position - t.position) < 0.5 * t.size.max() else 0.6
-        t.position = (1 - blend) * t.position + blend * s.position
+            t.surprise = 0.6 * t.surprise + 0.4 * surprise(t, s, now)
+            before = drifted(t, now)
+            if t.surprise > SURPRISING:  # not noise any more: start over from here
+                before, t.surprise = before + s.spread, 0.0
+            blend = before @ np.linalg.inv(before + s.spread)  # the Kalman gain
+            t.spread = (np.eye(3) - blend) @ before
+        t.position = t.position + blend @ (s.position - t.position)
         t.size = 0.85 * t.size + 0.15 * s.size
         turn = (s.yaw - t.yaw + np.pi) % (2 * np.pi) - np.pi
         t.yaw += 0.15 * turn
