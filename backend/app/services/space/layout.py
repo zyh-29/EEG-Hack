@@ -382,7 +382,8 @@ def arrange(tracks: list[Track], layout: Layout) -> tuple[list[Track], list[Slab
 def resting_height(t: Track, tops: list, shelves: list[Track]) -> float:
     """Nothing floats: a thing stands on the highest surface below it, or on the
     floor. Depth errors put far-away things too high (a lamp in mid-air) as
-    often as too low. Shelves and cabinets hold things at any height."""
+    often as too low. Shelves and cabinets hold things at any height, and a
+    small item over no known surface keeps its height (an unscanned desk)."""
     if any(_over(t.position, s.position, s.size, s.yaw) and t.position[1] < s.position[1] + s.size[1] for s in shelves):
         return float(t.position[1])
     heights = [p[1] + size[1] for p, size, yaw in tops if _over(t.position, p, size, yaw)]
@@ -392,7 +393,13 @@ def resting_height(t: Track, tops: list, shelves: list[Track]) -> float:
     inside = [y for y in heights if y >= t.position[1]]
     if inside:
         return min(inside)
-    return max(heights, default=0.0)
+    if heights:
+        return max(heights)
+    if t.kind == "item" and t.position[1] > SNAP:
+        # No known surface below, but it was seen up there: on a desk or shelf the
+        # scan missed. Dropping it to the floor would say the wrong place.
+        return float(t.position[1])
+    return 0.0
 
 
 def step_out_of_tables(person: Track, tables: list) -> None:

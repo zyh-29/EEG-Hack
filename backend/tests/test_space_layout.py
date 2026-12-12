@@ -178,3 +178,10 @@ def test_a_stub_table_at_the_end_of_a_long_one_is_dropped():
     apart = track(3, "table", "furniture", [5, 0, 0], [0.5, 0.7, 0.5])
     objects, _ = arrange([long, stub, apart], Layout())
     assert sorted(t.id for t in objects) == [1, 3]
+
+
+def test_an_item_on_an_unscanned_desk_keeps_its_height():
+    keyboard = track(1, "keyboard", "item", [4, 0.72, 4], [0.4, 0.03, 0.14])
+    lamp = track(2, "lamp", "furniture", [4, 0.9, 5], [0.4, 1.5, 0.4])
+    by = {t.id: t for t in arrange([keyboard, lamp], Layout())[0]}
+    assert by[1].position[1] == 0.72 and by[2].position[1] == 0.0
