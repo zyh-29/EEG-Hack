@@ -73,6 +73,8 @@ class Layout:
     walls: list[Wall] = field(default_factory=list)
     slabs: list[Slab] = field(default_factory=list)
     floor: tuple[np.ndarray, np.ndarray] | None = None  # lo, hi (room axes)
+    fixed: bool = False
+    patches: np.ndarray = field(default_factory=lambda: np.empty((0, 3)))
     _ids: Iterable[int] = field(default_factory=lambda: count(1))
 
     def to_room(self, xz: np.ndarray) -> np.ndarray:
@@ -112,6 +114,8 @@ class Layout:
         walls = join_corners(find_walls(xz[upright], centers[upright, 1], n[upright], areas[upright]))
         self.walls = self._carry(self.walls, walls, same_wall, ease_wall)
         level = np.abs(normals[:, 1]) > LEVEL
+        if self.fixed:
+            self.patches = centers[level & (areas > 1e-6)]
         chairs = [t.position[[0, 2]] for t in tracks if t.name == "chair" and t.hits >= 3]
         chairs = self.to_room(np.array(chairs)) if chairs else None
         slabs = find_slabs(xz[level], centers[level, 1], areas[level], chairs)
@@ -341,10 +345,13 @@ def arrange(tracks: list[Track], layout: Layout) -> tuple[list[Track], list[Slab
     loose, taken = list(layout.slabs), []
     out: list[Track] = []
     for t in copies:
-        if t.kind != "person" and not layout.contains(t.position):
+        if not layout.fixed and t.kind != "person" and not layout.contains(t.position):
             continue  # a guess far behind a window or wall
         if t.kind == "furniture" and t.name in (MEASURED.keys() | STANDS_ON_FLOOR | {"potted plant"}):
-            if t.position[1] < 0.35 or t.name in STANDS_ON_FLOOR:
+            grounded = t.position[1] < 0.35 or t.name in STANDS_ON_FLOOR
+            if layout.fixed:
+                grounded = t.name in STANDS_ON_FLOOR | {"bed", "couch", "table"} or t.position[1] < .06
+            if grounded:
                 top = max(t.position[1] + t.size[1], 0.3) if t.name == "table" else t.size[1]
                 t.position[1], t.size[1] = 0.0, top
         if t.kind != "person" and t.name in MEASURED and layout.heading is not None:
@@ -380,8 +387,38 @@ def arrange(tracks: list[Track], layout: Layout) -> tuple[list[Track], list[Slab
         if t.kind == "person":
             step_out_of_tables(t, [x for x in [*out, *plain] if x.name == "table"])
         elif t.name not in SUPPORTS and t.name not in STANDS_ON_FLOOR:
-            t.position[1] = resting_height(t, tops, [x for x in out if x.name in SHELVES])
+            if layout.fixed:
+                t.position[1] = supported_height(t, layout.patches, out)
+            else:
+                t.position[1] = resting_height(t, tops, [x for x in out if x.name in SHELVES])
     return out, loose
+
+
+def supported_height(t: Track, patches: np.ndarray, tracks: list[Track]) -> float:
+    """Require a nearby horizontal patch around the base, not just a table label."""
+    y = max(0., float(t.position[1]))
+    for person in tracks:
+        if (person.kind == "person" and person.visible and
+                np.linalg.norm((person.position - t.position)[[0, 2]]) < .65 and
+                person.position[1] <= y <= person.position[1] + person.size[1]):
+            return y
+    if y < .035:
+        return 0.
+    delta = patches - t.position
+    radius = np.linalg.norm(delta[:, [0, 2]], axis=1)
+    # Exclude the centre of the object itself. A shelf well above table
+    # height is just as valid as a desk. Avoid pulling an item up through it.
+    near = patches[(radius > .045) & (radius < .19) & (delta[:, 1] > -.12) & (delta[:, 1] < .055)]
+    if len(near) < 8:
+        return y
+    level = float(np.median(near[:, 1]))
+    flat = near[np.abs(near[:, 1] - level) < .025]
+    if len(flat) < max(8, .65 * len(near)):
+        return y
+    offsets = flat[:, [0, 2]] - t.position[[0, 2]]
+    if not (np.all(offsets.min(0) < -.025) and np.all(offsets.max(0) > .025)):
+        return y
+    return max(0., float(np.median(flat[:, 1])))
 
 
 def resting_height(t: Track, tops: list, shelves: list[Track]) -> float:

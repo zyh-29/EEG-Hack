@@ -465,3 +465,37 @@ class Tracker:
         if not t.confirmed:
             return unseen > 1.5
         return t.misses >= MISSES_TO_REMOVE and unseen > ITEM_GONE_SECONDS
+
+
+def refine_centers(observations):
+    """Triangulate unique item box centres, only with independent, agreeing rays.
+
+    Same-label neighbours, nearly parallel rays and inconsistent depths stay
+    separate for the normal one-to-one association pass.
+    """
+    groups = {}
+    for sighting, box, view in observations:
+        if sighting.kind != "item":
+            continue
+        h, w = view.depth.shape
+        pixel = [(box.x + box.width/2)*w, (box.y + box.height/2)*h, 1.]
+        direction = view.c2w[:3, :3] @ np.linalg.solve(view.k, pixel)
+        direction /= np.linalg.norm(direction)
+        perpendicular = np.eye(3) - np.outer(direction, direction)
+        groups.setdefault(sighting.name, []).append((sighting, view.c2w[:3, 3], perpendicular))
+    for group in groups.values():
+        if len(group) < 2 or len(set().union(*(s.cameras for s, _, _ in group))) != len(group):
+            continue
+        if any(s.confidence < .4 for s, _, _ in group):
+            continue
+        system = sum(p for _, _, p in group)
+        if np.linalg.cond(system) > 40:
+            continue
+        center = np.linalg.solve(system, sum(p @ eye for _, eye, p in group))
+        if any(np.linalg.norm(p @ (center - eye)) > .04 or
+               np.linalg.norm(center - s.center) > min(.25, .12*s.distance) or
+               np.dot(center - eye, s.center - eye) <= 0 for s, eye, p in group):
+            continue
+        for s, _, _ in group:
+            s.position = center - [0, s.size[1]/2, 0]
+            s.position[1] = max(0., s.position[1])

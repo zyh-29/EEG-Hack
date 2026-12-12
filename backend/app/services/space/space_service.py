@@ -52,6 +52,7 @@ from app.services.space.objects import (
     lift,
     longest_side,
     merge_sightings,
+    refine_centers,
 )
 from app.services.vision_service import VisionService
 from app.services.watch_service import LIVE_VIEWER_SECONDS, LiveImage, WatchService
@@ -250,7 +251,7 @@ class SpaceService:
             mapping = FixedMap(self.model, profiles)
         else:
             mapping = SpaceMap(self.model)
-        self._sessions[user_id] = Session(mapping, environment=environment, draft=old.draft,
+        self._sessions[user_id] = Session(mapping, environment=environment, draft=old.draft, layout=Layout(fixed=bool(environment)),
                                           calibration_lock=old.calibration_lock,
                                           map_version=old.map_version+1, recorder=old.recorder)
 
@@ -406,14 +407,22 @@ class SpaceService:
             s.last_map_at, s.map_dirty = now, False
 
         views: dict[str, View] = {}
-        per_camera = []
+        per_camera, observations = [], []
         for c, found in zip(live, kept, strict=True):
             p = result.placed.get(c.device_id)
             if p is None or s.frame is None:
                 continue
             view = views[c.device_id] = p.view.moved(s.frame.pose(p.view.c2w), s.frame.scale)
-            per_camera.append([x for d in found if (x := lift(d, view, c.device_id)) is not None])
-        if not s.environment:
+            items = []
+            for d in found:
+                if x := lift(d, view, c.device_id):
+                    items.append(x)
+                    if s.environment:
+                        observations.append((x, d.bounding_box, view))
+            per_camera.append(items)
+        if s.environment:
+            refine_centers(observations)
+        else:
             self._check_floor(s, per_camera)
         tracks = tracker.tracks
         if views:
@@ -431,7 +440,7 @@ class SpaceService:
                 for name, value in space_map.metrics[camera.device_id].items():
                     setattr(camera, name, value)
             camera.alignment_error = space_map.alignment.get(camera.device_id)
-            camera.tracking = any(t.visible and camera.device_id in t.cameras for t in tracks)
+            camera.tracking = any(t.visible and camera.device_id in t.cameras for t in tracker.tracks)
             camera.triangles = s.triangles.get(camera.device_id, 0)
         if s.recorder:
             try:
