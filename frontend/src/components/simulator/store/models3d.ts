@@ -403,12 +403,10 @@ export function menuTexture(): THREE.CanvasTexture {
   ctx.textAlign = "left";
   const items = [["Latte", "4.25"], ["Cold brew", "3.95"], ["Pretzel", "2.99"], ["Pizza slice", "3.49"], ["Smoothie", "4.99"]];
   items.forEach(([n, p], i) => {
-    const y = 104 + i * 30;
     const col = i < 3 ? 40 : 280;
-    const yy = i < 3 ? y : 104 + (i - 3) * 30;
-    ctx.fillText(n, col, yy);
-    ctx.fillText(p, col + 160, yy);
-    void y;
+    const y = 110 + (i % 3) * 40;
+    ctx.fillText(n, col, y);
+    ctx.fillText(p, col + 150, y);
   });
   return tex(c);
 }
