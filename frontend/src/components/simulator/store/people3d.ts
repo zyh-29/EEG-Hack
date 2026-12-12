@@ -177,48 +177,86 @@ function packGeo() {
   ]);
 }
 
-/** A shopping cart in metres, origin at the floor centre, handle at -x. */
-export function cartGeometry(): THREE.BufferGeometry {
+/** Wire mesh for cart baskets: a grid on transparent, repeating every 5 cm. */
+export function cartWireMaterial(): THREE.MeshStandardMaterial {
+  const c = document.createElement("canvas");
+  c.width = c.height = 16;
+  const ctx = c.getContext("2d")!;
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 3;
+  ctx.strokeRect(0, 0, 16, 16);
+  const map = new THREE.CanvasTexture(c);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.MeshStandardMaterial({
+    map,
+    color: 0xc4c8ce,
+    metalness: 0.6,
+    roughness: 0.35,
+    transparent: true,
+    opacity: 0.95,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+}
+
+/**
+ * A shopping cart in metres, origin at the floor centre, handle at -x:
+ * `frame` (solid rails, handle, wheels; vertex colours) and `wire` (mesh panels, UVs for the wire texture).
+ */
+export function cartGeometry(): { frame: THREE.BufferGeometry; wire: THREE.BufferGeometry } {
   const b = new Batch();
-  const wire = new THREE.Color(0xc4c8ce);
+  const w = new Batch();
+  const rail = new THREE.Color(0xb9bec5);
   const dark = new THREE.Color(0x2b2d31);
   const handle = new THREE.Color(0x3b5bdb);
-  // Basket (tapered: wider at the back) from wires.
   const L = 0.82;
   const y0 = 0.42;
   const y1 = 0.95;
-  const half = (x: number) => 0.2 + ((x + L / 2) / L) * 0.07;
-  const bar = 0.012;
-  for (const y of [y0, y0 + 0.18, y0 + 0.36, y1]) {
-    b.box(0, y, half(0) + 0.0, L, bar, bar, wire);
-    for (const s of [-1, 1]) b.box(0, y, s * half(0), L, bar, bar, wire);
+  const hb = 0.27;
+  const hf = 0.2;
+  const bar = 0.022;
+  // Top and bottom rails of the basket.
+  for (const y of [y0, y1]) {
+    for (const s of [-1, 1]) {
+      const zb = s * hb;
+      const zf = s * hf;
+      const len = Math.hypot(L, zb - zf);
+      b.box(0, y, (zb + zf) / 2, len, bar, bar, rail, Math.atan2(zb - zf, L));
+    }
+    b.box(-L / 2, y, 0, bar, bar, hb * 2, rail);
+    b.box(L / 2, y, 0, bar, bar, hf * 2, rail);
   }
-  for (const s of [-1, 1]) for (let i = 0; i <= 10; i++) {
-    const x = -L / 2 + (i / 10) * L;
-    b.box(x, (y0 + y1) / 2, s * half(x), bar, y1 - y0, bar, wire);
-  }
-  for (let i = 0; i <= 6; i++) {
-    const z = -0.24 + (i / 6) * 0.48;
-    b.box(L / 2, (y0 + y1) / 2, z * 0.8, bar, y1 - y0, bar, wire);
-    b.box(-L / 2, (y0 + y1) / 2, z, bar, y1 - y0, bar, wire);
-  }
-  for (let i = 0; i <= 8; i++) b.box(0, y0, -0.24 + i * 0.06, L, bar, bar, wire);
-  // Child seat flap and handle.
-  b.box(-L / 2 + 0.06, y1 + 0.02, 0, 0.1, 0.02, 0.48, wire);
-  b.box(-L / 2 - 0.1, y1 + 0.06, 0, 0.05, 0.05, 0.56, handle);
-  for (const s of [-1, 1]) b.box(-L / 2 - 0.05, y1 + 0.02, s * 0.27, 0.12, 0.03, 0.02, wire);
+  for (const [x, z] of [[-L / 2, hb], [-L / 2, -hb], [L / 2, hf], [L / 2, -hf]]) b.box(x, (y0 + y1) / 2, z, bar, y1 - y0, bar, rail);
+  // Handle and child seat flap.
+  b.box(-L / 2 - 0.1, y1 + 0.06, 0, 0.05, 0.05, 0.58, handle);
+  for (const s of [-1, 1]) b.box(-L / 2 - 0.05, y1 + 0.03, s * 0.28, 0.12, 0.03, 0.025, rail);
+  b.box(-L / 2 + 0.08, y1 - 0.02, 0, 0.12, 0.03, 0.46, rail);
   // Chassis, bottom tray, wheels.
   for (const s of [-1, 1]) {
-    b.box(0, 0.1, s * 0.2, L * 0.95, 0.03, 0.03, wire);
-    b.box(-L / 2 + 0.02, 0.27, s * 0.24, 0.03, 0.36, 0.03, wire);
-    b.box(L / 2 - 0.04, 0.27, s * 0.17, 0.03, 0.36, 0.03, wire);
+    b.box(0, 0.1, s * 0.2, L * 0.95, 0.035, 0.035, rail);
+    b.box(-L / 2 + 0.02, 0.27, s * 0.24, 0.035, 0.36, 0.035, rail);
+    b.box(L / 2 - 0.04, 0.27, s * 0.17, 0.035, 0.36, 0.035, rail);
   }
-  b.box(0, 0.16, 0, L * 0.85, 0.015, 0.38, wire);
-  for (const [x, z] of [[-0.36, 0.2], [-0.36, -0.2], [0.34, 0.17], [0.34, -0.17]]) {
-    b.box(x, 0.05, z, 0.1, 0.1, 0.03, dark);
-  }
-  const g = b.build()!;
-  return g;
+  for (const [x, z] of [[-0.36, 0.2], [-0.36, -0.2], [0.34, 0.17], [0.34, -0.17]]) b.box(x, 0.05, z, 0.1, 0.1, 0.035, dark);
+  // Wire panels: sides (tapered), back, front, floor, bottom tray.
+  const cell = 0.05;
+  const plane = new THREE.PlaneGeometry(1, 1);
+  const panel = (cx: number, cy: number, cz: number, pw: number, ph: number, rx: number, ry: number) => {
+    const m = new THREE.Matrix4().compose(new THREE.Vector3(cx, cy, cz), new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, 0, "YXZ")), new THREE.Vector3(pw, ph, 1));
+    w.add(plane, m, rail, [pw / cell, ph / cell]);
+  };
+  const h = y1 - y0;
+  for (const s of [-1, 1]) panel(0, y0 + h / 2, s * (hb + hf) / 2, Math.hypot(L, hb - hf), h, 0, -s * Math.atan2(hb - hf, L));
+  panel(-L / 2, y0 + h / 2, 0, hb * 2, h, 0, Math.PI / 2);
+  panel(L / 2, y0 + h / 2, 0, hf * 2, h, 0, Math.PI / 2);
+  panel(0, y0, 0, L, (hb + hf), -Math.PI / 2, 0);
+  panel(0, 0.16, 0, L * 0.85, 0.38, -Math.PI / 2, 0);
+  const frame = b.build()!;
+  const wire = w.build()!;
+  wire.deleteAttribute("color");
+  plane.dispose();
+  return { frame, wire };
 }
 
 function basketGeometry(): THREE.BufferGeometry {
@@ -281,10 +319,12 @@ export class Crowd {
     const cloth = new THREE.MeshStandardMaterial({ roughness: 0.85 });
     const skin = new THREE.MeshStandardMaterial({ roughness: 0.6 });
     const cartMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.35, metalness: 0.6 });
+    const wireMat = cartWireMaterial();
+    const cart = cartGeometry();
     const basketMat = new THREE.MeshStandardMaterial({ roughness: 0.5, color: 0xffffff });
     const goodsMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6 });
     const blobMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.1, depthWrite: false });
-    this.mats.push(cloth, skin, cartMat, basketMat, goodsMat, blobMat);
+    this.mats.push(cloth, skin, cartMat, wireMat, basketMat, goodsMat, blobMat);
 
     const def: [string, THREE.BufferGeometry, THREE.Material, number, boolean][] = [
       ["torso", torsoGeo(), cloth, 1, true],
@@ -300,7 +340,8 @@ export class Crowd {
       ["shin", limbGeo(0.054, 0.36, 0.04), cloth, 2, true],
       ["shoe", shoeGeo(), cloth, 2, false],
       ["pack", packGeo(), cloth, 1, true],
-      ["cart", cartGeometry(), cartMat, 1, true],
+      ["cart", cart.frame, cartMat, 1, true],
+      ["cartWire", cart.wire, wireMat, 1, false],
       ["goods", goodsGeometry(), goodsMat, 1, false],
       ["basket", basketGeometry(), basketMat, 1, false],
       ["blob", new THREE.CircleGeometry(0.26, 18).rotateX(-Math.PI / 2).translate(0, 0.012, 0), blobMat, 1, false],
@@ -313,12 +354,13 @@ export class Crowd {
       m.castShadow = cast;
       m.receiveShadow = name !== "blob";
       m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      if (mat !== cartMat && mat !== goodsMat && mat !== blobMat) for (let i = 0; i < max * per; i++) m.setColorAt(i, white);
+      if (mat !== cartMat && mat !== wireMat && mat !== goodsMat && mat !== blobMat) for (let i = 0; i < max * per; i++) m.setColorAt(i, white);
       this.parts[name] = m;
       this.geos.push(geo);
       this.group.add(m);
     }
     this.parts.blob.renderOrder = 1;
+    this.parts.cartWire.renderOrder = 2;
   }
 
   dispose(): void {
@@ -487,9 +529,11 @@ export class Crowd {
     if (cart) {
       this.c.compose(this.v.set(p.x, 0, p.z), this.q, this.s.set(UNITS, UNITS, UNITS)).multiply(this.b.makeTranslation(0.86, 0, 0));
       P.cart.setMatrixAt(i, this.c);
+      P.cartWire.setMatrixAt(i, this.c);
       P.goods.setMatrixAt(i, p.items > 0 ? this.c : HIDE);
     } else {
       P.cart.setMatrixAt(i, HIDE);
+      P.cartWire.setMatrixAt(i, HIDE);
       P.goods.setMatrixAt(i, HIDE);
     }
     const blob = cart ? 1.5 : 1;

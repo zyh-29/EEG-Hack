@@ -35,7 +35,7 @@ import {
   tileOffset,
   type FloorZone,
 } from "./models3d";
-import { Crowd, cartGeometry, type PersonIn } from "./people3d";
+import { Crowd, cartGeometry, cartWireMaterial, type PersonIn } from "./people3d";
 import { aisleLabelSpots, paintHeat, sectionRect, type Theme } from "./render";
 
 export type Preset = "overview" | "iso" | "follow";
@@ -1275,7 +1275,6 @@ export class StoreScene3D {
   private buildCartCorral(L: StoreLayout, B: Batches) {
     const door = L.doors.find((d) => d.kind === "entrance");
     if (!door) return;
-    const geo = cartGeometry();
     const zc = L.h - 1.4;
     const free = (x0: number, x1: number) =>
       x0 >= 0.6 && x1 <= L.w - 0.6 && ![...L.fixtures, ...L.counters, ...L.shelves].some((r) => r.x < x1 && r.x + r.w > x0 && r.y < zc + 0.7 && r.y + r.h > zc - 0.7);
@@ -1286,11 +1285,21 @@ export class StoreScene3D {
       x0 = door.x + door.w + 0.6;
       if (!free(x0, x0 + span) || L.doors.some((d) => d !== door && d.x < x0 + span && d.x + d.w > x0)) return;
     }
+    const { frame, wire } = cartGeometry();
+    const wires = new Batch();
+    const white = new THREE.Color(1, 1, 1);
     for (let i = 0; i < n; i++) {
       const m = new THREE.Matrix4().compose(new THREE.Vector3(x0 + 0.8 + i * 0.42, 0, zc), new THREE.Quaternion().setFromAxisAngle(THREE.Object3D.DEFAULT_UP, Math.PI), new THREE.Vector3(2, 2, 2));
-      B.metal.add(geo, m, new THREE.Color(1, 1, 1));
+      B.metal.add(frame, m, white);
+      wires.add(wire, m, white, [1, 1]);
     }
-    geo.dispose();
+    const mesh = batchMesh(wires, cartWireMaterial(), { receive: false });
+    if (mesh) {
+      mesh.renderOrder = 2;
+      this.statics.add(mesh);
+    }
+    frame.dispose();
+    wire.dispose();
   }
 
   /** Hanging department signs and aisle blade signs. */
