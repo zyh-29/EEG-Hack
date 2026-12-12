@@ -77,3 +77,18 @@ def test_answer_times_are_relative_not_utc() -> None:
     assert _ago(now - timedelta(minutes=1), now) == "1 minute ago"
     assert _ago(now - timedelta(hours=3), now) == "3 hours ago"
     assert _ago(now - timedelta(days=9), now) == "on Dec 2, 2026"
+
+
+def test_most_recently_seen_match_wins_among_many(tmp_path) -> None:
+    """Six equally good matches: the one seen last answers, even if it was saved first."""
+    with _client(tmp_path) as client:
+        colors = ["red", "blue", "green", "black", "white", "gray"]
+        for day, color in zip([9, 1, 2, 3, 4, 5], colors, strict=True):
+            r = client.post(
+                "/api/camera/capture",
+                files={"image": ("f.jpg", image_bytes(), "image/jpeg")},
+                data={"object_label": f"{color} keyboard", "location_name": color, "captured_at": f"2026-12-0{day}T10:00:00Z"},
+            )
+            assert r.status_code == 201, r.text
+        body = client.post("/api/search", json={"query": "where is my keyboard"}).json()
+        assert body["object_name"] == "red keyboard" and body["location"] == "red"
