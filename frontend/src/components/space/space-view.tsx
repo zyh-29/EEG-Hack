@@ -478,7 +478,7 @@ function StatusLine({ state, reconnecting }: { state: SpaceState | null; reconne
         <span
           className="text-subtle max-md:hidden"
           title={
-            state.mode === "fixed" ? "Measured camera poses. Depth anchored at the board only." : state.scale_source === "objects"
+            state.mode === "fixed" ? (state.scale_source === "landmarks" ? "Experimental background reference scale." : "Measured camera poses. Depth anchored at the board.") : state.scale_source === "objects"
               ? `Sizes are estimated from ${state.scale_references} sightings of things with a known size, like laptops and mugs.`
               : "Nothing with a known size is in view yet, so distances are a guess."
           }

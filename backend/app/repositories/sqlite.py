@@ -19,6 +19,10 @@ from app.repositories.base import Row
 logger = logging.getLogger(__name__)
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS camera_landmarks (
+    user_id TEXT NOT NULL, environment_id TEXT NOT NULL, metadata TEXT NOT NULL,
+    PRIMARY KEY(user_id, environment_id)
+);
 CREATE TABLE IF NOT EXISTS camera_drafts (
     user_id TEXT NOT NULL, environment_id TEXT NOT NULL,
     revision INTEGER NOT NULL, metadata TEXT NOT NULL,

@@ -31,6 +31,25 @@ class CalibrationRepository:
             self.client.table("camera_calibrations").upsert(
                 rows, on_conflict="user_id,environment_id,device_id").execute()
 
+    def references(self, user, env):
+        if self.db:
+            rows = self.db.fetch_all("SELECT metadata FROM camera_landmarks WHERE user_id=? AND environment_id=?",
+                                     (user, env))
+        else:
+            rows = (self.client.table("camera_landmarks").select("metadata")
+                    .eq("user_id", user).eq("environment_id", env).execute().data)
+        return rows[0]["metadata"] if rows else {}
+
+    def save_references(self, user, env, data):
+        if self.db:
+            with self.db.connect() as conn:
+                conn.execute("INSERT OR REPLACE INTO camera_landmarks VALUES(?,?,?)",
+                             (user, env, json.dumps(data, allow_nan=False)))
+        else:
+            self.client.table("camera_landmarks").upsert(
+                dict(user_id=user, environment_id=env, metadata=data),
+                on_conflict="user_id,environment_id").execute()
+
     def draft(self, user, env):
         if self.db:
             rows = self.db.fetch_all(

@@ -77,11 +77,17 @@ class FixedMap(SpaceMap):
         super().__init__(model, pieces=False)
         self.profiles = profiles
         self.metrics = {}
+        self.sources = {}
+        self.references = None
 
     def update(self, images):
         if {i.device_id for i in images} != self.profiles.keys() or len(images) != 3:
             raise ValueError("Waiting for all three calibrated cameras.")
-        anchors = {}
+        refs = self.references
+        if refs:
+            from app.services.space.landmarks import mask_for
+            refs.load()
+        anchors, masks, sources = {}, {}, {}
         for img in images:
             profile = self.profiles[img.device_id]
             lens, pose = profile["lens"], profile["pose"]
@@ -89,26 +95,51 @@ class FixedMap(SpaceMap):
             try:
                 xyz, uv = grid_points(np.asarray(img.image.convert("L")))
                 current, error = solve_pose(xyz, uv, k, np.zeros(5), pose["height"])
-                if moved(np.array(pose["c2w"]), current):
-                    raise ValueError("Camera or board moved. Recalibrate the shared board.")
             except ValueError as exc:
-                raise ValueError(f"{img.device_id}: {exc}") from exc
-            anchors[img.device_id] = (k, uv, pose, error)
+                if not refs or not refs.rows:
+                    raise ValueError(f"{img.device_id}: {exc}") from exc
+                uv, current, error = None, None, None
+            if current is not None and moved(np.array(pose["c2w"]), current) and not (refs and refs.rows):
+                raise ValueError(f"{img.device_id}: Camera or board moved. Recalibrate the shared board.")
+            anchors[img.device_id] = (k, uv, pose, error, current)
         predictions = self.model.infer([i.image for i in images])
-        placed, metrics = {}, {}
+        placed, metrics, failures = {}, {}, []
         for img, raw in zip(images, predictions, strict=True):
             d = img.device_id
-            k, uv, pose, error = anchors[d]
+            k, uv, pose, error, current = anchors[d]
             h, w = raw.depth.shape
             if not np.isfinite(raw.depth).all() or np.median(raw.depth) <= 0:
                 raise ValueError(f"{d}: invalid depth prediction.")
             view = View(raw.image, raw.depth, raw.conf, resize_k(k, img.image.size, (w, h), network=True),
                         np.array(pose["c2w"]), people_mask((h, w), img.people))
-            scale, spread = anchor(view, uv, img.image.size, pose["height"])
+            sources[d] = "board verified"
+            if refs:
+                view.c2w = refs.poses[d]
+                masks[d] = mask_for(view, pose["height"], img.exclusions + img.people)
+            if refs and refs.rows:
+                try:
+                    camera, scale, spread, error = refs.check(d, view, masks[d])
+                    view.c2w = camera
+                    sources[d] = "landmarks"
+                    if current is not None:
+                        if moved(camera, current):
+                            raise ValueError(f"{d}: board and static background disagree. Check board position.")
+                        board_scale, board_mad = anchor(view, uv, img.image.size, pose["height"])
+                        if abs(scale/board_scale - 1) > .05:
+                            raise ValueError(f"{d}: board and background scales disagree.")
+                        scale, spread = board_scale, board_mad
+                        sources[d] = "board + landmarks"
+                except ValueError as exc:
+                    failures.append(str(exc))
+                    continue
+            else:
+                scale, spread = anchor(view, uv, img.image.size, pose["height"])
             prior = self.metrics.get(d, {}).get("depth_scale")
             metrics[d] = dict(depth_scale=scale, scale_mad=spread, pose_error_px=error,
                               scale_change=scale/prior - 1 if prior else None)
             placed[d] = Placement(view.moved(view.c2w, scale), None)
+        if failures:
+            raise ValueError(" · ".join(failures))
         for a, b in combinations(placed, 2):
             residual = agreement(placed[a].view, placed[b].view)
             if residual is None:
@@ -118,6 +149,9 @@ class FixedMap(SpaceMap):
             for d, other in ((a, b), (b, a)):
                 placed[d].matched_with.add(other)
                 metrics[d]["cross_error"] = max(metrics[d].get("cross_error", 0.), residual)
+        if refs and not refs.rows:
+            refs.learn({d:p.view for d,p in placed.items()}, masks)
+        self.sources = sources
         self.metrics = metrics
         now = self.clock()
         self.keyframes = [Keyframe(d, p.view, now) for d, p in placed.items()]

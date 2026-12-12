@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from app.schemas.inventory import ShelfState, StockStatus
 
 SpaceStatus = Literal["off", "loading", "no_cameras", "searching", "live", "error"]
-ScaleSource = Literal["objects", "assumed", "board"]
+ScaleSource = Literal["objects", "assumed", "board", "landmarks"]
 Vec3 = tuple[float, float, float]
 
 

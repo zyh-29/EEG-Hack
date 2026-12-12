@@ -489,6 +489,7 @@ export interface RigStatus {
 
 export type SyncMode = "best" | "synchronized" | "strict";
 export interface RigTiming {
+  references?: Record<string,{state:string; points?:number; inliers?:number; held_out_px?:number; rotation_deg?:number; translation_m?:number; reason?:string}>;
   geometry?: {matches: {name:string; views:number; points:number; score:number; initial_px:number; final_px:number; rejected:number; angle_deg:number; depth_delta_m:number}[]; reasons:Record<string, number>; unmatched?:number};
   mode: SyncMode; fps: number; last_valid_age_s: number | null; quality?: string;
   capture_skew_ms?: number; receipt_skew_ms?: number; upper_ms?: number;
@@ -520,7 +521,7 @@ export interface SpaceState {
   status: "off" | "loading" | "no_cameras" | "searching" | "live" | "error";
   message: string;
   map_version: number;
-  scale_source: "objects" | "assumed" | "board";
+  scale_source: "objects" | "assumed" | "board" | "landmarks";
   scale_references: number;
   update_ms: number | null;
   cameras: SpaceCamera[];

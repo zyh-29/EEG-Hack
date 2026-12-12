@@ -166,6 +166,7 @@ class SpaceService:
         model: GeometryModel | None,
         recognizer: ItemRecognizer | None = None,
         outliner: Outliner | None = None,
+        reference_repo=None,
     ) -> None:
         self.settings = settings
         self.watch = watch
@@ -173,6 +174,7 @@ class SpaceService:
         self.model = model
         self.recognizer = recognizer
         self.outliner = outliner
+        self.reference_repo = reference_repo
         self.list_shelves: Callable[[str], list[ShelfOut]] | None = None  # from Inventory
         self._sessions: dict[str, Session] = {}
         self._record = (settings.space_record_rounds if settings and settings.app_env == "development"
@@ -217,7 +219,7 @@ class SpaceService:
             status=s.status,  # type: ignore[arg-type]
             message=s.message,
             map_version=s.map_version,
-            scale_source="board" if s.environment else "objects" if s.scale_references else "assumed",
+            scale_source="landmarks" if s.environment and "landmarks" in s.map.sources.values() else "board" if s.environment else "objects" if s.scale_references else "assumed",
             scale_references=s.scale_references,
             update_ms=s.update_ms,
             cameras=cameras,
@@ -313,6 +315,9 @@ class SpaceService:
         if environment:
             from app.services.space.fixed_map import FixedMap
             mapping = FixedMap(self.model, profiles)
+            if self.settings.rig_marker_free:
+                from app.services.space.landmarks import References
+                mapping.references = References(profiles, self.reference_repo, user_id, environment)
             if hasattr(self.watch, "rig_pool"):
                 self.watch.rig_pool.bind(user_id, profiles)
         else:
@@ -484,7 +489,7 @@ class SpaceService:
         for c, found in zip(live, detections, strict=True):
             s.people[c.device_id] = (now, _people_boxes(found))
         try:
-            mapped = self._map(s, live)
+            mapped = self._map(s, live, detections) if s.environment else self._map(s, live)
         except ValueError as exc:
             if s.environment and s.recorder:
                 failed = [_camera_out(c, None, None) for c in live]
@@ -518,7 +523,7 @@ class SpaceService:
             for d, mask in zip(things, self.outliner.outline(_picture(camera), [d.bounding_box for d in things]), strict=False):
                 d.mask = mask
 
-    def _map(self, s: Session, live: list[LiveImage]):
+    def _map(self, s: Session, live: list[LiveImage], detections=None):
         """Place the cameras and grow the map; runs in a worker thread."""
         now = time.monotonic()
         images = []
@@ -527,8 +532,15 @@ class SpaceService:
                 rgb = img.convert("RGB")
             seen, people = s.people.get(c.device_id, (-1e9, []))
             images.append(CameraImage(c.device_id, rgb, people if now - seen < PEOPLE_SECONDS else []))
+        if detections and self.settings.rig_marker_free:
+            for image, found in zip(images, detections, strict=True):
+                image.exclusions = [(b.x,b.y,b.width,b.height) for d in found if (b := d.bounding_box)]
         space_map = s.map
-        result = space_map.update(images)
+        try:
+            result = space_map.update(images)
+        finally:
+            if getattr(space_map, "references", None):
+                s.timing["references"] = dict(space_map.references.status)
         s.map_dirty |= result.map_changed
         for c in live:
             if (p := result.placed.get(c.device_id)) is not None:
@@ -615,7 +627,7 @@ class SpaceService:
         cameras = [_camera_out(c, views.get(c.device_id), result.placed.get(c.device_id)) for c in live]
         for camera in cameras:
             if s.environment:
-                camera.calibration = "board verified"
+                camera.calibration = space_map.sources.get(camera.device_id, "board verified")
                 for name, value in space_map.metrics[camera.device_id].items():
                     setattr(camera, name, value)
             camera.alignment_error = space_map.alignment.get(camera.device_id)

@@ -53,6 +53,11 @@ export function Benchmark({ state: s }: { state: SpaceState }) {
         <p className="text-warning">{t?.waiting || t?.warning || s.message}</p>
         {t?.rejected && t.waiting && <p>Rejected skew {fmt(t.rejected.capture_skew_ms)} ms</p>}
       </div>
+      {t?.references && <div>
+        <b>Experimental background references</b>
+        {Object.entries(t.references).map(([d,r])=><p key={d}>{t.buffers?.[d]?.role ?? d} · {r.state} · {r.points ?? r.inliers ?? "N/A"} points · held-out {fmt(r.held_out_px,2)} px · {fmt(r.translation_m,3)} m / {fmt(r.rotation_deg)}° {r.reason}</p>)}
+        <p>Distances use saved calibration. Recalibrate after a mount moves to save a new baseline.</p>
+      </div>}
       {t?.geometry && <div>
         <b>Spatial evidence · heuristic score</b>
         {t.geometry.matches.map((m,i)=><p key={i}>{m.name} · {fmt(m.score,2)} · {m.views} views · {m.points} points · {fmt(m.initial_px,2)} → {fmt(m.final_px,2)} px · {fmt(m.angle_deg)}° · Δ depth {fmt(m.depth_delta_m,3)} m · {m.rejected} rejected views</p>)}
