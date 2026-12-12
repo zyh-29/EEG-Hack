@@ -489,6 +489,7 @@ export interface RigStatus {
 
 export type SyncMode = "best" | "synchronized" | "strict";
 export interface RigTiming {
+  geometry?: {matches: {name:string; views:number; points:number; score:number; initial_px:number; final_px:number; rejected:number; angle_deg:number; depth_delta_m:number}[]; reasons:Record<string, number>; unmatched?:number};
   mode: SyncMode; fps: number; last_valid_age_s: number | null; quality?: string;
   capture_skew_ms?: number; receipt_skew_ms?: number; upper_ms?: number;
   group_id?: string; capacity?: number; warning?: string; waiting?: string; missing?: string[];

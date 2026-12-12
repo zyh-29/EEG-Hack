@@ -53,6 +53,12 @@ export function Benchmark({ state: s }: { state: SpaceState }) {
         <p className="text-warning">{t?.waiting || t?.warning || s.message}</p>
         {t?.rejected && t.waiting && <p>Rejected skew {fmt(t.rejected.capture_skew_ms)} ms</p>}
       </div>
+      {t?.geometry && <div>
+        <b>Spatial evidence · heuristic score</b>
+        {t.geometry.matches.map((m,i)=><p key={i}>{m.name} · {fmt(m.score,2)} · {m.views} views · {m.points} points · {fmt(m.initial_px,2)} → {fmt(m.final_px,2)} px · {fmt(m.angle_deg)}° · Δ depth {fmt(m.depth_delta_m,3)} m · {m.rejected} rejected views</p>)}
+        <p>Unmatched {t.geometry.unmatched ?? "N/A"}</p>
+        {Object.entries(t.geometry.reasons).map(([why,n])=><p key={why}>{why} × {n}</p>)}
+      </div>}
       {s.cameras.map(c=>{
         const b=t?.buffers?.[c.device_id], f=t?.frames?.[c.device_id];
         return <section className="border-b border-border pb-2" key={c.device_id}>

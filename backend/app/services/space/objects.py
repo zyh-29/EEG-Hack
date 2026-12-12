@@ -97,6 +97,8 @@ class Sighting:
     color: np.ndarray | None = None  # RGB 0-255
     paint: Paint | None = None  # a picture of it, straightened
 
+    identity_score: float | None = None
+
     @property
     def spread(self) -> np.ndarray:
         """Covariance of the position (m2): long along the line of sight."""

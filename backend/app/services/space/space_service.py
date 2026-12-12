@@ -579,22 +579,37 @@ class SpaceService:
                 t.visible, t.cameras = False, set()
         elif detected is not None and s.frame is not None:
             looked: dict[str, View] = {}
-            per_camera, observations = [], []
+            per_camera, observations, masks = [], [], {}
             for c, found in zip(seen_live, kept, strict=True):
                 p = s.poses.get((c.device_id, c.seq))
                 if p is None:
                     continue
                 view = looked[c.device_id] = view_of(p)
                 lifted = [(x, d.bounding_box, view) for d in found if (x := lift(d, view, c.device_id)) is not None]
+                if s.environment and self.settings.rig_multiview:
+                    by_box = {id(d.bounding_box): d for d in found}
+                    for x, box, _ in lifted:
+                        x.identity_score = by_box[id(box)].identity_score
+                        masks[id(box)] = by_box[id(box)].mask
                 per_camera.append([x for x, _, _ in lifted])
                 observations += lifted
                 _add_looks(_picture(c), found, lifted)
-            if s.environment:
-                refine_centers(observations)
-            else:
+            if not s.environment:
                 self._check_floor(s, per_camera)
             if looked:
-                seen = merge_sightings(per_camera)
+                if s.environment and self.settings.rig_multiview:
+                    from app.services.space.multiview import associate
+                    bound = s.timing.get("upper_ms")
+                    if bound is not None and bound <= self.settings.rig_good_ms:
+                        error = max(m["pose_error_px"] for m in space_map.metrics.values())
+                        seen, s.timing["geometry"] = associate(observations, tracker.tracks, bound, error, masks)
+                    else:
+                        s.timing["geometry"] = dict(matches=[], reasons={"uncertain sync": 1})
+                        seen = merge_sightings(per_camera)
+                else:
+                    if s.environment:
+                        refine_centers(observations)
+                    seen = merge_sightings(per_camera)
                 face_tables(seen)
                 tracks = tracker.update(seen, list(looked.values()), now)
         cameras = [_camera_out(c, views.get(c.device_id), result.placed.get(c.device_id)) for c in live]

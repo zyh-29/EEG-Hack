@@ -20,6 +20,7 @@ class DetectedObject(BaseModel):
     bounding_box: BoundingBox | None = None
     source: ObservationSource = "vision"
     # Which pixels are the thing itself (bool array, image height x width). 3D view only.
+    identity_score: float | None = Field(default=None, exclude=True, repr=False)
     mask: Any = Field(default=None, exclude=True, repr=False)
 
 

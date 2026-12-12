@@ -80,6 +80,7 @@ class Settings(BaseSettings):
     # Live 3D model of the surroundings (Space page). Loads its models on first
     # use and runs only while the page is open.
     space_3d: bool = True
+    rig_multiview: bool = False
     rig_capacity: int = Field(default=5, ge=1, le=12)
     rig_buffer_mb: int = Field(default=48, ge=1, le=256)
     rig_max_age_ms: int = Field(default=2500, ge=100, le=5000)
