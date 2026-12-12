@@ -19,6 +19,8 @@ from app.utils.spatial import describe_position, nearest
 
 # Detected for context (e.g. occlusion handling) but never stored as objects.
 IGNORED_CLASSES = {"person"}
+# Worn items: never left sharp inside a blurred person.
+WEARABLE_ITEMS = {"glasses", "sunglasses", "watch", "headphones", "airpods"}
 
 
 class VisionService(ABC):
@@ -28,6 +30,18 @@ class VisionService(ABC):
     report_confidence: float = 0.0
     class_thresholds: dict[str, float] = {}
     person_confidence: float = 0.3
+
+    def sharp_boxes(self, objects: list[DetectedObject]) -> list:
+        """Item boxes to keep un-blurred when blurring people: only items we are
+        confident about, and never things worn on the face/body (a sharp
+        "glasses" box would reveal the eyes)."""
+        return [
+            o.bounding_box
+            for o in objects
+            if o.bounding_box
+            and o.name not in WEARABLE_ITEMS
+            and o.confidence >= self.min_confidence(o.name)
+        ]
 
     def people(self, detections: list[DetectedObject]) -> list[DetectedObject]:
         """Confident person detections (never stored as objects)."""

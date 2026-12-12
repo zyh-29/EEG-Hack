@@ -125,8 +125,8 @@ def main() -> int:
             elif body.get("phase") != last_phase:
                 log.info("Phase: %s %s", body.get("phase"), body.get("message", ""))
             last_phase = body.get("phase")
-        except requests.RequestException as exc:
-            log.warning("Backend not reachable (%s); retrying", exc.__class__.__name__)
+        except (requests.RequestException, ValueError) as exc:  # ValueError: non-JSON reply
+            log.warning("Backend not reachable or bad reply (%s); retrying", exc.__class__.__name__)
             time.sleep(3)
             continue
 

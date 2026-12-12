@@ -82,11 +82,7 @@ def main() -> int:
         people = [d.bounding_box for d in vision.people(detections) if d.bounding_box]
         if not people:
             continue
-        keep = [
-            d.bounding_box
-            for d in detections
-            if d.bounding_box and d.name != "person" and d.confidence >= vision.min_confidence(d.name)
-        ]
+        keep = vision.sharp_boxes([d for d in detections if d.name != "person"])
         changed += 1
         print(f"  {'blur' if args.apply else 'would blur'} {len(people)} person(s) in {frame['storage_path']}")
         if not args.apply:

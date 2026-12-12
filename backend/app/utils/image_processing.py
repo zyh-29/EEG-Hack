@@ -58,7 +58,27 @@ def validate_image(data: bytes, max_bytes: int) -> ValidatedImage:
         raise InvalidImageError("Image dimensions are invalid or too large.")
 
     extension, content_type = SUPPORTED_FORMATS[fmt]
+    data, width, height = _apply_exif_orientation(data, fmt, width, height)
     return ValidatedImage(data, fmt, extension, content_type, width, height)
+
+
+def _apply_exif_orientation(data: bytes, fmt: str, width: int, height: int) -> tuple[bytes, int, int]:
+    """Bake EXIF rotation into the pixels (phone photos are often stored sideways
+    with an orientation tag). Everything downstream (detector, thumbnails,
+    blurring, the stored file) then sees the same, upright layout, so boxes
+    line up. Images without a rotation tag are returned unchanged."""
+    from PIL import ImageOps
+
+    with Image.open(io.BytesIO(data)) as img:
+        orientation = img.getexif().get(0x0112, 1)
+        if orientation in (None, 1):
+            return data, width, height
+        upright = ImageOps.exif_transpose(img)
+        if fmt == "JPEG" and upright.mode not in ("RGB", "L"):
+            upright = upright.convert("RGB")
+        out = io.BytesIO()
+        upright.save(out, format=fmt, **({"quality": 92} if fmt == "JPEG" else {}))
+        return out.getvalue(), upright.width, upright.height
 
 
 def preview_jpeg(image: ValidatedImage, people: list, max_width: int = 480) -> bytes:
@@ -85,10 +105,12 @@ def blur_regions(
     """
     if not boxes:
         return image
-    from PIL import ImageFilter, ImageOps
+    from PIL import ImageFilter
 
+    # No EXIF handling here: validate_image already made the pixels upright, and
+    # the boxes come from those same pixels.
     with Image.open(io.BytesIO(image.data)) as src:
-        img = ImageOps.exif_transpose(src).convert("RGB")
+        img = src.convert("RGB")
     original = img.copy()
     w, h = img.size
     radius = max(12, int(max(w, h) * 0.03))

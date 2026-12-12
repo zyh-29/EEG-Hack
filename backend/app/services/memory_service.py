@@ -34,7 +34,12 @@ class ObjectMatch:
 
 
 # Words in detector prompts too generic to identify an item on their own.
-GENERIC_ALIAS_WORDS = {"case", "wireless", "leather", "computer", "cell", "power", "coffee", "usb", "car"}
+GENERIC_ALIAS_WORDS = {
+    "case", "wireless", "leather", "computer", "cell", "power", "coffee", "usb", "car",
+    # colours / descriptors from prompts like "white airpods case"
+    "white", "black", "silver", "grey", "gray", "blue", "red", "green", "pink", "brown",
+    "small", "large", "big", "plastic", "metal",
+}
 
 
 class MemoryService:

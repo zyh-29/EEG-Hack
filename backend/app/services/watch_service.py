@@ -53,7 +53,8 @@ from app.utils.spatial import center_distance, containment, describe_position, i
 
 logger = logging.getLogger(__name__)
 
-MAX_DEVICES = 100  # cameras kept in memory; the longest-silent one is dropped first
+MAX_DEVICES = 100  # cameras kept in memory per user; the longest-silent one is dropped first
+DETECTION_RETRY_SECONDS = 30.0  # after a detector error, wait before auto-retrying small changes
 ONLINE_SECONDS = 15  # a camera that sent a frame this recently counts as online
 THUMB_SIZE = (160, 120)  # enough resolution to notice an AirPods-sized change
 
@@ -85,6 +86,8 @@ class DeviceState:
     changes_stored: int = 0
     person_present: bool = False
     preview: bytes | None = None
+    generation: int = 0  # bumped by reset(); an analysis started earlier is discarded
+    retry_after: float = 0.0  # monotonic time; set after a detector failure
 
 
 @dataclass
@@ -197,13 +200,17 @@ class WatchService:
 
     def _state(self, user_id: str, device_id: str) -> DeviceState:
         key = (user_id, device_id)
-        if key not in self._devices and len(self._devices) >= MAX_DEVICES:
-            # Bound memory: drop the camera that has been silent the longest
-            # (never one that is mid-analysis).
-            idle = [k for k, st in self._devices.items() if not st.lock.locked()]
-            if idle:
-                oldest = min(idle, key=lambda k: self._devices[k].last_seen or datetime.min.replace(tzinfo=UTC))
-                del self._devices[oldest]
+        if key not in self._devices:
+            # Bound memory per user: drop this user's longest-silent camera
+            # (never another user's, never one that is mid-analysis).
+            mine = [k for k in self._devices if k[0] == user_id]
+            if len(mine) >= MAX_DEVICES:
+                idle = [k for k in mine if not self._devices[k].lock.locked()]
+                if idle:
+                    oldest = min(
+                        idle, key=lambda k: self._devices[k].last_seen or datetime.min.replace(tzinfo=UTC)
+                    )
+                    del self._devices[oldest]
         return self._devices.setdefault(key, DeviceState())
 
     def reset(self, user_id: str, device_id: str) -> None:
@@ -211,10 +218,19 @@ class WatchService:
         state = self._devices.get((user_id, device_id))
         if state is None:
             return
-        self._devices[(user_id, device_id)] = DeviceState(
-            name=state.name, location_name=state.location_name, last_seen=state.last_seen,
-            frames_received=state.frames_received, changes_stored=state.changes_stored,
-        )
+        # Reset in place (same object, same lock) so an analysis that is still
+        # running can't race a second one; it sees the new generation and drops
+        # its result.
+        state.generation += 1
+        state.prev_thumb = None
+        state.analyzed_thumb = None
+        state.phase = "baseline"
+        state.last_motion_at = 0.0
+        state.last_analysis_at = None
+        state.scene = []
+        state.person_present = False
+        state.preview = None
+        state.retry_after = 0.0
 
     def forget(self, user_id: str, device_id: str) -> None:
         """Remove a camera from the list (its stored memories stay)."""
@@ -312,7 +328,7 @@ class WatchService:
                 state.phase = "idle"
                 return self._response(device_id, state, "idle", motion, message="Scene unchanged after motion")
         elif not first:
-            if self._changed_since_analysis(state, thumb):
+            if now >= state.retry_after and self._changed_since_analysis(state, thumb):
                 # A small change with no visible motion (an item set down between
                 # frames): wait for the settle period, then analyze.
                 state.phase = "settling"
@@ -341,12 +357,18 @@ class WatchService:
         motion: float,
         first: bool,
     ) -> WatchFrameResponse:
+        generation = state.generation
         try:
             detections = await self.vision.detect_objects(image.data)
         except Exception as exc:
             logger.exception("Detection failed for device %s", device_id)
             state.phase = "idle"
+            # Don't re-trigger the (expensive) detector every settle period.
+            state.retry_after = time.monotonic() + DETECTION_RETRY_SECONDS
             return self._response(device_id, state, "idle", motion, message=f"Detection failed: {exc}")
+        if state.generation != generation:
+            # The scene was reset while we were analyzing; this result is stale.
+            return self._response(device_id, state, "baseline", motion, message="Reset during analysis")
 
         state.last_analysis_at = time.monotonic()
         state.last_analysis = datetime.now(UTC)
@@ -399,7 +421,7 @@ class WatchService:
                 blur_regions,
                 image,
                 [p.bounding_box for p in people if p.bounding_box],
-                keep=[o.bounding_box for o in objects if o.bounding_box],
+                keep=self.vision.sharp_boxes(objects),
             )
             blurred = len(people)
         frame = await self._store(user_id, device_id, image, location_name, diff, first, blurred)

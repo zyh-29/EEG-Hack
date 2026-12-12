@@ -68,7 +68,7 @@ async def capture(
             blur_regions,
             validated,
             result.people,
-            keep=[o.bounding_box for o in result.objects if o.bounding_box],
+            keep=vision.sharp_boxes(result.objects),
         )
         people_blurred = len(result.people)
 

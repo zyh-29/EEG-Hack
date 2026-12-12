@@ -59,9 +59,9 @@ class TextMatcher:
 
     def match(self, terms: list[str], vocabulary: list[str]) -> list[tuple[str, float]]:
         """Vocabulary entries that some term clearly means, best first."""
-        if self.status != "ready" or not terms or len(vocabulary) < 2:
-            return []
         vocab = list(dict.fromkeys(vocabulary))
+        if self.status != "ready" or not terms or len(vocab) < 2:
+            return []  # the margin test needs at least two distinct names
         with self._lock:
             names = self._torch.stack([self._embed(v) for v in vocab])
             best: dict[str, float] = {}
