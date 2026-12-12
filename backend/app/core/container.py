@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from app.core.config import Settings
 from app.core.errors import ConfigurationError
 from app.repositories import Repositories, build_repositories
+from app.services.billing_service import BillingService
 from app.services.llm_service import LLMService, build_llm_service
 from app.services.memory_service import MemoryService
 from app.services.item_recognizer import ItemRecognizer
@@ -21,6 +22,7 @@ from app.services.storage_service import StorageService, build_storage_service
 from app.services.text_matcher import TextMatcher
 from app.services.vision_service import VisionService, build_vision_service
 from app.services.watch_service import WatchService
+from app.services.whop_client import WhopClient
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +39,7 @@ class Container:
     recognizer: ItemRecognizer | None = None
     watch: WatchService | None = None
     matcher: TextMatcher | None = None
+    billing: BillingService | None = None
     config_errors: list[str] = field(default_factory=list)
 
     def require_memory(self) -> MemoryService:
@@ -48,6 +51,11 @@ class Container:
         if self.watch is None:
             raise ConfigurationError("; ".join(self.config_errors) or "Storage is not configured.")
         return self.watch
+
+    def require_billing(self) -> BillingService:
+        if self.billing is None:
+            raise ConfigurationError("; ".join(self.config_errors) or "Storage is not configured.")
+        return self.billing
 
     def require_search(self) -> SearchService:
         if self.search is None:
@@ -76,7 +84,11 @@ def build_container(settings: Settings) -> Container:
         container.memory = MemoryService(
             container.repos, container.storage, settings.vision_prompts, container.matcher
         )
+        container.billing = BillingService(
+            settings, container.repos, WhopClient(settings) if settings.whop_configured else None
+        )
         container.watch = WatchService(settings, container.memory, container.vision)
+        container.watch.billing = container.billing
         if settings.vision_mode == "yolo_world" and settings.item_recognition:
             container.recognizer = ItemRecognizer(container.repos)
             container.watch.recognizer = container.recognizer

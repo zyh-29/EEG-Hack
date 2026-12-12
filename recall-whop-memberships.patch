@@ -1,0 +1,3550 @@
+diff --git a/README.md b/README.md
+index a842df1..83c0544 100644
+--- a/README.md
++++ b/README.md
+@@ -194,3 +194,12 @@ Backend tests use a scripted fake detector, so they run in under a second withou
+ - `.env` files are gitignored. Only the `*.example` files are committed, and they contain no secrets.
+ - Dev auth, a fixed user ID with no login, works only when `APP_ENV` is `development` or `test`. It defaults to off.
+ - Uploads are checked by their content (JPEG, PNG or WebP only, at most 10 MB, with a pixel limit).
++
++## Memberships (Whop)
++
++Recall has Free, Home ($4.99/mo) and Pro ($10.99/mo) plans sold through Whop:
++checkout per plan, webhook-driven membership sync, and server-side limits on
++cameras, watched objects, daily/weekly questions, history and features. See
++[WHOP_SETUP.md](WHOP_SETUP.md) for the plan table, what to create in Whop and
++the `.env` settings. Without Whop keys the app runs on the Free plan, and in
++development the Plan page can switch plans without paying.
+diff --git a/WHOP_SETUP.md b/WHOP_SETUP.md
+new file mode 100644
+index 0000000..64efbde
+--- /dev/null
++++ b/WHOP_SETUP.md
+@@ -0,0 +1,89 @@
++# Recall memberships on Whop
++
++Recall has three plans. Whop handles payment, renewals and cancellation; the
++backend listens to Whop webhooks and unlocks features per plan.
++
++| | Level 1 · Free | Level 2 · Home | Level 3 · Pro / Shop |
++|---|---|---|---|
++| Price | $0 | $4.99/mo or $49/yr | $10.99/mo or $109/yr |
++| Cameras | 1 (still) | 3 + phone-as-camera (Station) | Unlimited, incl. IP/RTSP |
++| Objects watched | 3, picked by hand | 10, auto-detected | Unlimited |
++| Questions | 2/day, 7/week | 5/day, 15/week | Unlimited |
++| History | 3 days | 3 days | 1 week + export |
++| Search | By name | By meaning | By meaning |
++| My items, alerts | – | Yes | Yes |
++| 3D room view | – | Yes (coming soon) | Yes (coming soon) |
++| Theft check, multiple rooms, real AI answers, priority, team seats | – | – | Yes (coming soon) |
++
++People are blurred in stored photos on every plan. Every number is a setting
++(`TIER_FREE_*`, `TIER_HOME_*`, `TIER_PRO_*` in `backend/.env`; 0 = unlimited).
++
++## How it works
++
++1. Plan page → **Upgrade with Whop** → `POST /api/billing/checkout` creates a Whop
++   checkout configuration for the plan, tagged with `metadata.recall_user_id`.
++2. The browser goes to Whop's hosted checkout (`purchase_url`) and pays.
++3. Whop sends `membership.activated` to `POST /api/billing/webhook`. The backend
++   checks the signature, reads `recall_user_id` from the membership metadata and
++   the plan id, and stores the membership. The Plan page sees the new tier within
++   a few seconds (it polls after returning from checkout).
++4. Renewals, cancellations and failed payments arrive as `membership.updated`;
++   when the status is no longer `active`/`trialing` the user drops back to Free.
++5. If a webhook can't reach the laptop, paste the `mem_...` id on the Plan page:
++   `POST /api/billing/sync` fetches it from the Whop API directly.
++
++Limits are enforced on the server: 402 `upgrade_required` responses carry
++`required_tier`, and the frontend shows an upgrade banner.
++
++## What to create in Whop (about 10 minutes)
++
++Use **sandbox.whop.com** for the demo (test card 4242 4242 4242 4242, any future
++date, any CVC), then repeat on whop.com for real payments. Sandbox and live
++keys look the same; don't mix them.
++
++1. **Account + business.** Sign up; this creates your business (`biz_...`).
++   Students can claim credits at edu.whop.com/students.
++2. **Product "Recall"** with four pricing options (plans), all recurring:
++   - Home monthly $4.99, Home yearly $49
++   - Pro monthly $10.99, Pro yearly $109
++   Copy each plan id (`plan_...`). Yearly plans are optional.
++3. **API key.** Dashboard → Developer → Create API key. It needs to create
++   checkout configurations and read memberships (Admin works for a hackathon).
++4. **Webhook.** Dashboard → Developer → Create webhook:
++   - URL: `https://<public backend address>/api/billing/webhook`
++     (for a laptop: `cloudflared tunnel --url http://localhost:8000` or `ngrok http 8000`)
++   - API version v1; events: `membership.activated`, `membership.updated`
++     (`membership.deactivated` and `payment.succeeded` are also handled if offered).
++   - Copy the signing secret (`ws_...`).
++
++## backend/.env
++
++```
++WHOP_API_KEY=...
++WHOP_WEBHOOK_SECRET=ws_...
++WHOP_COMPANY_ID=biz_...
++# Sandbox while testing; remove the line for live payments
++WHOP_API_BASE=https://sandbox-api.whop.com/api/v1
++WHOP_PLAN_HOME_MONTHLY=plan_...
++WHOP_PLAN_HOME_YEARLY=plan_...
++WHOP_PLAN_PRO_MONTHLY=plan_...
++WHOP_PLAN_PRO_YEARLY=plan_...
++FRONTEND_URL=http://localhost:3000   # where Whop sends the buyer back
++```
++
++Optional: `BILLING_ENFORCED=false` turns all limits off;
++`BILLING_DEV_OVERRIDE=false` hides the "Demo: switch without paying" buttons
++(they only ever appear with `APP_ENV=development`).
++
++## Demo script (2 minutes)
++
++1. Free plan: ask two questions, the third shows the upgrade banner. Try a
++   second camera or the Station page: blocked.
++2. Plan page → Upgrade to Home with Whop → pay with the sandbox test card.
++3. Back on Recall the badge flips to Home: Station works, objects are
++   auto-detected, search by meaning, 3D room unlocks.
++4. Open "Manage or cancel on Whop" to show the membership lives on Whop.
++
++**Who is it for:** people who lose everyday things, and small shops that want
++cheap shelf monitoring. **How it makes money:** $4.99/mo Home and $10.99/mo Pro
++memberships sold through Whop.
+diff --git a/backend/app/api/alerts.py b/backend/app/api/alerts.py
+index fb9c6fb..dbc51f8 100644
+--- a/backend/app/api/alerts.py
++++ b/backend/app/api/alerts.py
+@@ -13,7 +13,7 @@ from typing import Annotated, Literal
+ from fastapi import APIRouter, Path, Query, Response, status
+ from pydantic import BaseModel
+ 
+-from app.api.deps import AppContainer, UserId
++from app.api.deps import AppContainer, Billing, UserId
+ 
+ router = APIRouter(prefix="/alerts", tags=["alerts"])
+ 
+@@ -51,7 +51,8 @@ async def list_rules(user_id: UserId, container: AppContainer) -> list[str]:
+ 
+ 
+ @router.put("/rules/{name}", status_code=status.HTTP_204_NO_CONTENT)
+-async def add_rule(name: Name, user_id: UserId, container: AppContainer) -> Response:
++async def add_rule(name: Name, user_id: UserId, container: AppContainer, billing: Billing) -> Response:
++    await asyncio.to_thread(billing.require, user_id, "alerts")
+     await asyncio.to_thread(container.repos.alerts.add, user_id, _norm(name))
+     return Response(status_code=status.HTTP_204_NO_CONTENT)
+ 
+@@ -65,11 +66,15 @@ async def remove_rule(name: Name, user_id: UserId, container: AppContainer) -> R
+ @router.get("/events", response_model=AlertFeed)
+ async def events(
+     user_id: UserId,
++    billing: Billing,
+     container: AppContainer,
+     since: Annotated[datetime | None, Query(description="Only events after this time")] = None,
+ ) -> AlertFeed:
+     """Moves/disappearances of alerted items. Without `since`, returns no events
+     and a cursor (so a freshly opened app doesn't replay old alerts)."""
++    if not await asyncio.to_thread(billing.has, user_id, "alerts"):
++        # Free plan: keep the app's poller quiet instead of erroring every few seconds.
++        return AlertFeed(rules=[], events=[], cursor=since)
+     return await asyncio.to_thread(_feed, container, user_id, since)
+ 
+ 
+diff --git a/backend/app/api/billing.py b/backend/app/api/billing.py
+new file mode 100644
+index 0000000..2dd7f51
+--- /dev/null
++++ b/backend/app/api/billing.py
+@@ -0,0 +1,249 @@
++"""Membership plans sold through Whop.
++
++  GET  /api/billing/plans      the three plans and what they include
++  GET  /api/billing/me         current plan, usage and limits
++  POST /api/billing/checkout   Whop checkout link for a plan
++  POST /api/billing/sync       pull a membership from Whop right after paying
++  POST /api/billing/webhook    Whop webhooks (membership.activated / .updated)
++  POST /api/billing/dev-tier   development only: switch plan without paying
++  GET/PUT/DELETE /api/watchlist[/{name}]   objects the camera watches
++"""
++
++from __future__ import annotations
++
++import asyncio
++import json
++import logging
++from datetime import datetime
++from typing import Annotated, Literal
++
++from fastapi import APIRouter, Path, Request, Response, status
++from pydantic import BaseModel, Field
++
++from app.api.deps import AppContainer, Billing, UserId
++from app.core.errors import ConfigurationError, InvalidImageError, NotFoundError
++from app.core.tiers import FEATURES, TIER_ORDER, Tier
++from app.services.whop_client import verify_webhook
++
++logger = logging.getLogger(__name__)
++router = APIRouter(tags=["billing"])
++
++TierName = Literal["free", "home", "pro"]
++PaidTier = Literal["home", "pro"]
++
++
++class PlanOut(BaseModel):
++    id: TierName
++    level: int
++    name: str
++    tagline: str
++    price_monthly: str | None
++    price_yearly: str | None
++    purchasable: list[Literal["monthly", "yearly"]]
++    max_cameras: int | None
++    max_objects: int | None
++    questions_per_day: int | None
++    questions_per_week: int | None
++    history_days: int | None
++    manual_watchlist: bool
++    features: list[str]
++    highlights: list[str]
++
++
++class QuestionUsageOut(BaseModel):
++    today: int
++    this_week: int
++    day_limit: int | None
++    week_limit: int | None
++    next_reset: datetime | None
++
++
++class MembershipOut(BaseModel):
++    id: str
++    source: Literal["whop", "dev"]
++    status: str
++    current_period_end: datetime | None = None
++    cancel_at_period_end: bool = False
++    manage_url: str | None = None
++
++
++class BillingStatus(BaseModel):
++    plan: PlanOut
++    membership: MembershipOut | None
++    questions: QuestionUsageOut
++    watchlist: list[str]
++    watchlist_limit: int | None
++    enforced: bool
++    whop_configured: bool
++    dev_override: bool
++    features: dict[str, str]  # feature -> label (all known features)
++    coming_soon: list[str]
++
++
++def plan_out(t: Tier, billing) -> PlanOut:
++    configured = billing.plans_configured()
++    return PlanOut(
++        id=t.id,
++        level=t.level,
++        name=t.name,
++        tagline=t.tagline,
++        price_monthly=t.price_monthly,
++        price_yearly=t.price_yearly,
++        purchasable=[p for p in ("monthly", "yearly") if (t.id, p) in configured],
++        max_cameras=t.max_cameras,
++        max_objects=t.max_objects,
++        questions_per_day=t.questions_per_day,
++        questions_per_week=t.questions_per_week,
++        history_days=t.history_days,
++        manual_watchlist=t.manual_watchlist,
++        features=sorted(t.features),
++        highlights=list(t.highlights),
++    )
++
++
++@router.get("/billing/plans", response_model=list[PlanOut])
++async def plans(billing: Billing) -> list[PlanOut]:
++    return [plan_out(billing.tiers[t], billing) for t in TIER_ORDER]
++
++
++def _status(billing, user_id: str) -> BillingStatus:
++    tier = billing.tier(user_id)
++    m = billing.active_membership(user_id)
++    usage = billing.question_usage(user_id)
++    return BillingStatus(
++        plan=plan_out(tier, billing),
++        membership=(
++            MembershipOut(
++                id=m["membership_id"],
++                source="dev" if m["membership_id"].startswith("dev:") else "whop",
++                status=m["status"],
++                current_period_end=m.get("current_period_end"),
++                cancel_at_period_end=bool(m.get("cancel_at_period_end")),
++                manage_url=m.get("manage_url"),
++            )
++            if m
++            else None
++        ),
++        questions=QuestionUsageOut(
++            today=usage.today,
++            this_week=usage.this_week,
++            day_limit=usage.day_limit,
++            week_limit=usage.week_limit,
++            next_reset=usage.next_reset,
++        ),
++        watchlist=billing.watchlist(user_id),
++        watchlist_limit=tier.max_objects,
++        enforced=billing.enforced,
++        whop_configured=billing.whop is not None,
++        dev_override=billing.dev_override_allowed(),
++        features={k: v[0] for k, v in FEATURES.items()},
++        coming_soon=[k for k, v in FEATURES.items() if not v[1]],
++    )
++
++
++@router.get("/billing/me", response_model=BillingStatus)
++async def me(user_id: UserId, billing: Billing) -> BillingStatus:
++    return await asyncio.to_thread(_status, billing, user_id)
++
++
++class CheckoutRequest(BaseModel):
++    tier: PaidTier
++    period: Literal["monthly", "yearly"] = "monthly"
++
++
++class CheckoutResponse(BaseModel):
++    url: str
++
++
++@router.post("/billing/checkout", response_model=CheckoutResponse)
++async def checkout(body: CheckoutRequest, user_id: UserId, billing: Billing) -> CheckoutResponse:
++    """Creates a Whop checkout configuration tagged with this user; open `url` to pay."""
++    return CheckoutResponse(url=await billing.create_checkout(user_id, body.tier, body.period))
++
++
++class SyncRequest(BaseModel):
++    membership_id: str = Field(pattern=r"^mem_[A-Za-z0-9]+$")
++
++
++@router.post("/billing/sync", response_model=BillingStatus)
++async def sync(body: SyncRequest, user_id: UserId, billing: Billing) -> BillingStatus:
++    """Confirm a purchase straight from Whop (useful when webhooks can't reach a laptop)."""
++    await billing.sync_membership(user_id, body.membership_id)
++    return await asyncio.to_thread(_status, billing, user_id)
++
++
++@router.post("/billing/webhook", include_in_schema=False)
++async def webhook(request: Request, container: AppContainer) -> dict[str, str]:
++    """Whop calls this on membership/payment changes. Signature-checked; no user auth."""
++    billing = container.require_billing()
++    body = await request.body()
++    event_id = verify_webhook(container.settings.whop_webhook_secret, request.headers, body)
++    try:
++        event = json.loads(body)
++    except ValueError as exc:
++        raise InvalidImageError("Webhook body is not JSON.") from exc
++    result = await asyncio.to_thread(billing.handle_webhook_event, event_id, event)
++    logger.info("Whop webhook %s (%s): %s", event_id, event.get("type"), result)
++    return {"result": result}
++
++
++class DevTierRequest(BaseModel):
++    tier: TierName
++
++
++@router.post("/billing/dev-tier", response_model=BillingStatus)
++async def dev_tier(body: DevTierRequest, user_id: UserId, billing: Billing) -> BillingStatus:
++    """Development only: switch plan without paying (demo fallback)."""
++    if not billing.dev_override_allowed():
++        raise ConfigurationError("Switching plans without paying is only available in development.")
++    await asyncio.to_thread(billing.set_dev_tier, user_id, body.tier)
++    return await asyncio.to_thread(_status, billing, user_id)
++
++
++# --- watchlist ---------------------------------------------------------------
++WatchName = Annotated[str, Path(min_length=1, max_length=60)]
++
++
++class WatchlistOut(BaseModel):
++    names: list[str]
++    limit: int | None
++    manual: bool  # True: only these objects are tracked
++    suggestions: list[str]  # names the detector knows
++
++
++def _norm(name: str) -> str:
++    return " ".join(name.split()).lower()
++
++
++def _watchlist(billing, container, user_id: str) -> WatchlistOut:
++    tier = billing.tier(user_id)
++    known = list(container.settings.vision_prompts.keys())
++    try:
++        known += [o["name"].lower() for o in container.repos.objects.list(user_id)]
++    except Exception:
++        pass
++    return WatchlistOut(
++        names=billing.watchlist(user_id),
++        limit=tier.max_objects,
++        manual=tier.manual_watchlist,
++        suggestions=sorted(set(known)),
++    )
++
++
++@router.get("/watchlist", response_model=WatchlistOut)
++async def get_watchlist(user_id: UserId, billing: Billing, container: AppContainer) -> WatchlistOut:
++    return await asyncio.to_thread(_watchlist, billing, container, user_id)
++
++
++@router.put("/watchlist/{name}", response_model=WatchlistOut)
++async def add_watch(name: WatchName, user_id: UserId, billing: Billing, container: AppContainer) -> WatchlistOut:
++    clean = _norm(name)
++    await asyncio.to_thread(billing.add_to_watchlist, user_id, clean)
++    await asyncio.to_thread(container.vision.add_classes, [clean])  # let the detector look for it
++    return await asyncio.to_thread(_watchlist, billing, container, user_id)
++
++
++@router.delete("/watchlist/{name}", response_model=WatchlistOut)
++async def remove_watch(name: WatchName, user_id: UserId, billing: Billing, container: AppContainer) -> WatchlistOut:
++    await asyncio.to_thread(billing.remove_from_watchlist, user_id, _norm(name))
++    return await asyncio.to_thread(_watchlist, billing, container, user_id)
+diff --git a/backend/app/api/deps.py b/backend/app/api/deps.py
+index 5308109..5c033c9 100644
+--- a/backend/app/api/deps.py
++++ b/backend/app/api/deps.py
+@@ -9,6 +9,7 @@ from fastapi import Depends, Request
+ 
+ from app.core.auth import get_current_user_id
+ from app.core.container import Container
++from app.services.billing_service import BillingService
+ from app.services.memory_service import MemoryService
+ from app.services.search_service import SearchService
+ from app.services.vision_service import VisionService
+@@ -31,6 +32,10 @@ def get_watch_service(request: Request) -> WatchService:
+     return get_container(request).require_watch()
+ 
+ 
++def get_billing_service(request: Request) -> BillingService:
++    return get_container(request).require_billing()
++
++
+ def get_vision_service(request: Request) -> VisionService:
+     return get_container(request).vision
+ 
+@@ -45,3 +50,4 @@ Search = Annotated[SearchService, Depends(get_search_service)]
+ Vision = Annotated[VisionService, Depends(get_vision_service)]
+ Watch = Annotated[WatchService, Depends(get_watch_service)]
+ AppContainer = Annotated[Container, Depends(get_container)]
++Billing = Annotated[BillingService, Depends(get_billing_service)]
+diff --git a/backend/app/api/features.py b/backend/app/api/features.py
+new file mode 100644
+index 0000000..dd4cb03
+--- /dev/null
++++ b/backend/app/api/features.py
+@@ -0,0 +1,84 @@
++"""Plan-gated features. 3D room view and theft check are placeholders for now:
++the endpoints enforce the plan so the frontend and demo flow are real."""
++
++from __future__ import annotations
++
++import asyncio
++import json
++from datetime import UTC, datetime
++
++from fastapi import APIRouter, Response
++from pydantic import BaseModel
++
++from app.api.deps import Billing, Memory, UserId
++
++router = APIRouter(tags=["features"])
++
++
++class PlaceholderFeature(BaseModel):
++    feature: str
++    status: str  # "coming_soon"
++    message: str
++    objects: list[dict] = []
++
++
++@router.get("/features/room-3d", response_model=PlaceholderFeature)
++async def room_3d(user_id: UserId, billing: Billing, memory: Memory) -> PlaceholderFeature:
++    """Home and Pro. Returns the known objects and their latest 2D position, which
++    the future 3D view will place in the room."""
++    await asyncio.to_thread(billing.require, user_id, "room_3d")
++    objects = await asyncio.to_thread(memory.list_objects, user_id)
++    out = []
++    for o in objects.items:
++        latest = o.latest_observation
++        out.append(
++            {
++                "name": o.name,
++                "location": latest.location_description if latest else None,
++                "box": latest.bounding_box.model_dump() if latest and latest.bounding_box else None,
++                "last_seen": latest.observed_at.isoformat() if latest else None,
++            }
++        )
++    return PlaceholderFeature(
++        feature="room_3d",
++        status="coming_soon",
++        message="The rotatable 3D room is being built. Your plan includes it.",
++        objects=out,
++    )
++
++
++@router.get("/features/theft-check", response_model=PlaceholderFeature)
++async def theft_check(user_id: UserId, billing: Billing) -> PlaceholderFeature:
++    """Pro only: an item leaves the shelf and isn't paid for."""
++    await asyncio.to_thread(billing.require, user_id, "theft_check")
++    return PlaceholderFeature(
++        feature="theft_check",
++        status="coming_soon",
++        message="Theft check for shops is being built. Your plan includes it.",
++    )
++
++
++@router.get("/export")
++async def export(user_id: UserId, billing: Billing, memory: Memory) -> Response:
++    """Pro only: download every object and its sighting history as JSON."""
++    await asyncio.to_thread(billing.require, user_id, "export")
++
++    def build() -> dict:
++        objects = memory.list_objects(user_id)
++        return {
++            "exported_at": datetime.now(UTC).isoformat(),
++            "objects": [
++                {
++                    **o.model_dump(mode="json", exclude={"latest_observation"}),
++                    "history": memory.get_object_history(user_id, str(o.id)).model_dump(mode="json")["observations"],
++                }
++                for o in objects.items
++            ],
++        }
++
++    data = await asyncio.to_thread(build)
++    return Response(
++        content=json.dumps(data, indent=2),
++        media_type="application/json",
++        headers={"Content-Disposition": 'attachment; filename="recall-export.json"'},
++    )
+diff --git a/backend/app/api/items.py b/backend/app/api/items.py
+index 8834cd7..814e3b9 100644
+--- a/backend/app/api/items.py
++++ b/backend/app/api/items.py
+@@ -14,7 +14,7 @@ from uuid import UUID
+ from fastapi import APIRouter, File, Form, Response, UploadFile, status
+ from PIL import Image
+ 
+-from app.api.deps import AppContainer, UserId
++from app.api.deps import AppContainer, Billing, UserId
+ from app.core.errors import ConfigurationError, InvalidImageError, NotFoundError
+ from app.schemas.items import FromObservationRequest, ItemList, ItemOut, ItemSampleOut
+ from app.services.item_recognizer import ItemRecognizer, crop
+@@ -70,9 +70,11 @@ async def add_photo(
+     container: AppContainer,
+     name: Annotated[str, Form(min_length=1, max_length=60)],
+     image: Annotated[UploadFile, File(description="Photo of the item (fill most of the frame)")],
++    billing: Billing,
+ ) -> ItemSampleOut:
+     """Add a reference photo. The item is located with the detector (largest
+     confident box that isn't a person); if nothing is found, the centre is used."""
++    await asyncio.to_thread(billing.require, user_id, "my_items")
+     rec = await asyncio.to_thread(_recognizer, container)
+     settings = container.settings
+     data = await image.read(settings.max_upload_bytes + 1)
+@@ -100,10 +102,11 @@ async def add_photo(
+ 
+ @router.post("/from-observation", response_model=ItemSampleOut, status_code=status.HTTP_201_CREATED)
+ async def from_observation(
+-    body: FromObservationRequest, user_id: UserId, container: AppContainer
++    body: FromObservationRequest, user_id: UserId, container: AppContainer, billing: Billing
+ ) -> ItemSampleOut:
+     """'This is my <name>': relabel a sighting and keep its crop as a reference photo,
+     so the same mistake isn't repeated."""
++    await asyncio.to_thread(billing.require, user_id, "my_items")
+     rec = await asyncio.to_thread(_recognizer, container)
+     memory = container.memory
+     name = _clean_name(body.name)
+diff --git a/backend/app/api/search.py b/backend/app/api/search.py
+index 43ffe8f..2bd4068 100644
+--- a/backend/app/api/search.py
++++ b/backend/app/api/search.py
+@@ -4,12 +4,19 @@ from __future__ import annotations
+ 
+ from fastapi import APIRouter
+ 
+-from app.api.deps import Search, UserId
++import asyncio
++
++from app.api.deps import Billing, Search, UserId
+ from app.schemas.search import SearchRequest, SearchResponse
+ 
+ router = APIRouter(tags=["search"])
+ 
+ 
+ @router.post("/search", response_model=SearchResponse)
+-async def search(body: SearchRequest, user_id: UserId, service: Search) -> SearchResponse:
+-    return await service.search(user_id, body.query)
++async def search(body: SearchRequest, user_id: UserId, service: Search, billing: Billing) -> SearchResponse:
++    """Each question counts toward the plan's daily/weekly quota."""
++    await asyncio.to_thread(billing.check_question, user_id)
++    semantic = await asyncio.to_thread(billing.has, user_id, "semantic_search")
++    result = await service.search(user_id, body.query, semantic=semantic)
++    await asyncio.to_thread(billing.record_question, user_id)
++    return result
+diff --git a/backend/app/api/watch.py b/backend/app/api/watch.py
+index c15c628..cfcf601 100644
+--- a/backend/app/api/watch.py
++++ b/backend/app/api/watch.py
+@@ -9,7 +9,7 @@ from fastapi import APIRouter, File, Form, Path, Query, Response, UploadFile, st
+ from fastapi.responses import StreamingResponse
+ from pydantic import BaseModel
+ 
+-from app.api.deps import AppContainer, UserId, Watch
++from app.api.deps import AppContainer, Billing, UserId, Watch
+ from app.core.errors import NotFoundError
+ from app.schemas.watch import CameraList, WatchFrameResponse, WatchStatus
+ from app.utils.image_processing import validate_image
+@@ -18,19 +18,27 @@ router = APIRouter(prefix="/watch", tags=["watch"])
+ 
+ DeviceId = Annotated[str, Form(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
+ DeviceQuery = Annotated[str, Query(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
++# browser = the Camera page, station = phone-as-camera, stream = IP/RTSP feed script
++CameraKind = Annotated[str, Form(pattern=r"^(browser|station|stream)$")]
+ 
+ 
+ @router.post("/frame", response_model=WatchFrameResponse)
+ async def watch_frame(
+     user_id: UserId,
++    billing: Billing,
+     watch: Watch,
+     container: AppContainer,
+     image: Annotated[UploadFile, File(description="Current camera frame (JPEG/PNG/WebP)")],
+     device_id: DeviceId = "default",
+     location_name: Annotated[str | None, Form(max_length=120)] = None,
+     camera_name: Annotated[str | None, Form(max_length=60)] = None,
++    camera_kind: CameraKind = "browser",
+ ) -> WatchFrameResponse:
+-    """Send every frame here (about 1/s). Cheap unless the scene changed."""
++    """Send every frame here (about 1/s). Cheap unless the scene changed.
++    The plan limits how many cameras run at once and which kinds are allowed."""
++    await asyncio.to_thread(
++        billing.check_camera, user_id, device_id, camera_kind, watch.active_devices(user_id)
++    )
+     max_bytes = container.settings.max_upload_bytes
+     data = await image.read(max_bytes + 1)
+     validated = await asyncio.to_thread(validate_image, data, max_bytes)
+diff --git a/backend/app/core/config.py b/backend/app/core/config.py
+index 05cea67..d79a949 100644
+--- a/backend/app/core/config.py
++++ b/backend/app/core/config.py
+@@ -98,6 +98,51 @@ class Settings(BaseSettings):
+     watch_heartbeat_seconds: float = Field(default=300.0, ge=10)
+     watch_move_threshold: float = Field(default=0.08, gt=0, le=1)  # center shift, frame fraction
+ 
++    # --- Membership tiers (all limits configurable; 0 = unlimited) ----------
++    # Enforce tier limits. Tests turn this off so older tests see no limits.
++    billing_enforced: bool = True
++    # Level 1 Free (Basic): 1 camera, 3 hand-picked objects, name-only search.
++    tier_free_max_cameras: int = Field(default=1, ge=0)
++    tier_free_max_objects: int = Field(default=3, ge=0)
++    tier_free_questions_per_day: int = Field(default=2, ge=0)
++    tier_free_questions_per_week: int = Field(default=7, ge=0)
++    tier_free_history_days: int = Field(default=3, ge=0)
++    # Level 2 Home: 3 cameras + phone Station, 10 auto-detected objects.
++    tier_home_max_cameras: int = Field(default=3, ge=0)
++    tier_home_max_objects: int = Field(default=10, ge=0)
++    tier_home_questions_per_day: int = Field(default=5, ge=0)
++    tier_home_questions_per_week: int = Field(default=15, ge=0)
++    tier_home_history_days: int = Field(default=3, ge=0)
++    # Level 3 Pro / Shop: unlimited cameras, objects and questions.
++    tier_pro_max_cameras: int = Field(default=0, ge=0)
++    tier_pro_max_objects: int = Field(default=0, ge=0)
++    tier_pro_questions_per_day: int = Field(default=0, ge=0)
++    tier_pro_questions_per_week: int = Field(default=0, ge=0)
++    tier_pro_history_days: int = Field(default=7, ge=0)
++    # Display prices only; Whop charges whatever the plan is set to.
++    tier_home_price_monthly: str = "$4.99"
++    tier_home_price_yearly: str = "$49"
++    tier_pro_price_monthly: str = "$10.99"
++    tier_pro_price_yearly: str = "$109"
++
++    # --- Whop (payments + memberships) ----------------------------------------
++    # Company API key from whop.com/dashboard/developer (server only, never the frontend).
++    whop_api_key: str = ""
++    # Signing secret of the webhook pointing at POST /api/billing/webhook.
++    whop_webhook_secret: str = ""
++    # biz_... id of the Whop business that sells the plans.
++    whop_company_id: str = ""
++    # https://api.whop.com/api/v1, or https://sandbox-api.whop.com/api/v1 for test cards.
++    whop_api_base: str = "https://api.whop.com/api/v1"
++    whop_api_version_date: str = ""  # optional Api-Version-Date pin
++    # plan_... ids of the Whop plans (a.k.a. variants). Yearly ones are optional.
++    whop_plan_home_monthly: str = ""
++    whop_plan_home_yearly: str = ""
++    whop_plan_pro_monthly: str = ""
++    whop_plan_pro_yearly: str = ""
++    # Dev only: lets the Plans page switch tier without paying (demo fallback).
++    billing_dev_override: bool = True
++
+     dev_user_id: UUID = UUID("00000000-0000-4000-8000-000000000001")
+     local_data_dir: Path = Field(default=Path("./data"))
+     max_upload_mb: int = Field(default=10, ge=1, le=50)
+@@ -110,7 +155,7 @@ class Settings(BaseSettings):
+         # Relative paths are resolved against backend/, not the shell's cwd.
+         return value if value.is_absolute() else (BACKEND_ROOT / value).resolve()
+ 
+-    @field_validator("frontend_url")
++    @field_validator("frontend_url", "whop_api_base")
+     @classmethod
+     def _strip_slash(cls, value: str) -> str:
+         return value.rstrip("/")
+@@ -144,6 +189,10 @@ class Settings(BaseSettings):
+                 continue
+         return out
+ 
++    @property
++    def whop_configured(self) -> bool:
++        return bool(self.whop_api_key)
++
+     @property
+     def max_upload_bytes(self) -> int:
+         return self.max_upload_mb * 1024 * 1024
+diff --git a/backend/app/core/container.py b/backend/app/core/container.py
+index 4f5c4b6..2550cb8 100644
+--- a/backend/app/core/container.py
++++ b/backend/app/core/container.py
+@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
+ from app.core.config import Settings
+ from app.core.errors import ConfigurationError
+ from app.repositories import Repositories, build_repositories
++from app.services.billing_service import BillingService
+ from app.services.llm_service import LLMService, build_llm_service
+ from app.services.memory_service import MemoryService
+ from app.services.item_recognizer import ItemRecognizer
+@@ -21,6 +22,7 @@ from app.services.storage_service import StorageService, build_storage_service
+ from app.services.text_matcher import TextMatcher
+ from app.services.vision_service import VisionService, build_vision_service
+ from app.services.watch_service import WatchService
++from app.services.whop_client import WhopClient
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -37,6 +39,7 @@ class Container:
+     recognizer: ItemRecognizer | None = None
+     watch: WatchService | None = None
+     matcher: TextMatcher | None = None
++    billing: BillingService | None = None
+     config_errors: list[str] = field(default_factory=list)
+ 
+     def require_memory(self) -> MemoryService:
+@@ -49,6 +52,11 @@ class Container:
+             raise ConfigurationError("; ".join(self.config_errors) or "Storage is not configured.")
+         return self.watch
+ 
++    def require_billing(self) -> BillingService:
++        if self.billing is None:
++            raise ConfigurationError("; ".join(self.config_errors) or "Storage is not configured.")
++        return self.billing
++
+     def require_search(self) -> SearchService:
+         if self.search is None:
+             raise ConfigurationError("; ".join(self.config_errors) or "Storage is not configured.")
+@@ -76,7 +84,11 @@ def build_container(settings: Settings) -> Container:
+         container.memory = MemoryService(
+             container.repos, container.storage, settings.vision_prompts, container.matcher
+         )
++        container.billing = BillingService(
++            settings, container.repos, WhopClient(settings) if settings.whop_configured else None
++        )
+         container.watch = WatchService(settings, container.memory, container.vision)
++        container.watch.billing = container.billing
+         if settings.vision_mode == "yolo_world" and settings.item_recognition:
+             container.recognizer = ItemRecognizer(container.repos)
+             container.watch.recognizer = container.recognizer
+diff --git a/backend/app/core/errors.py b/backend/app/core/errors.py
+index 967730d..04f484d 100644
+--- a/backend/app/core/errors.py
++++ b/backend/app/core/errors.py
+@@ -43,3 +43,26 @@ class DatabaseError(RecallError):
+ class AuthenticationError(RecallError):
+     status_code = 401
+     code = "unauthenticated"
++
++
++class UpgradeRequiredError(RecallError):
++    """The user's membership tier doesn't include this, or a quota is used up.
++
++    `required_tier` tells the frontend which plan to offer."""
++
++    status_code = 402
++    code = "upgrade_required"
++
++    def __init__(self, message: str, required_tier: str | None = None) -> None:
++        super().__init__(message)
++        self.required_tier = required_tier
++
++
++class WhopError(RecallError):
++    status_code = 502
++    code = "whop_error"
++
++
++class WebhookVerificationError(RecallError):
++    status_code = 401
++    code = "invalid_webhook"
+diff --git a/backend/app/core/tiers.py b/backend/app/core/tiers.py
+new file mode 100644
+index 0000000..7693656
+--- /dev/null
++++ b/backend/app/core/tiers.py
+@@ -0,0 +1,166 @@
++"""Membership tiers and what each one unlocks.
++
++Level 1 Free (Basic) · Level 2 Home · Level 3 Pro / Shop. Numeric limits come
++from Settings (TIER_* env vars) so they can be tuned without code changes;
++0 in the env (None here) means unlimited.
++"""
++
++from __future__ import annotations
++
++from dataclasses import dataclass
++from typing import Literal
++
++from app.core.config import Settings
++
++TierId = Literal["free", "home", "pro"]
++Period = Literal["monthly", "yearly"]
++
++TIER_ORDER: tuple[TierId, ...] = ("free", "home", "pro")
++
++# Feature flags. "built" = works today; the rest are gated placeholders.
++FEATURES: dict[str, tuple[str, bool]] = {
++    "station": ("Phone as a camera (Station)", True),
++    "auto_watch": ("Objects auto-detected (no hand-picking)", True),
++    "semantic_search": ("Search by meaning", True),
++    "my_items": ('"My items" photo enrollment', True),
++    "alerts": ("Alerts when a watched item moves", True),
++    "room_3d": ("3D room view you can rotate", False),
++    "ip_cameras": ("IP / RTSP cameras", True),
++    "export": ("Export your history", True),
++    "theft_check": ("Theft check for shops", False),
++    "multi_location": ("Multiple rooms and stores", False),
++    "ai_answers": ("Real AI answers in full sentences", False),
++    "priority": ("Priority processing", False),
++    "team_seats": ("Team seats", False),
++}
++
++HOME_FEATURES = frozenset({"station", "auto_watch", "semantic_search", "my_items", "alerts", "room_3d"})
++PRO_FEATURES = HOME_FEATURES | {"ip_cameras", "export", "theft_check", "multi_location", "ai_answers", "priority", "team_seats"}
++
++
++@dataclass(frozen=True)
++class Tier:
++    id: TierId
++    level: int
++    name: str
++    tagline: str
++    max_cameras: int | None
++    max_objects: int | None
++    questions_per_day: int | None
++    questions_per_week: int | None
++    history_days: int | None
++    features: frozenset[str]
++    price_monthly: str | None
++    price_yearly: str | None
++    highlights: tuple[str, ...]
++
++    def has(self, feature: str) -> bool:
++        return feature in self.features
++
++    @property
++    def manual_watchlist(self) -> bool:
++        return not self.has("auto_watch")
++
++
++def _limit(value: int) -> int | None:
++    return None if value <= 0 else value
++
++
++def _count(n: int | None, one: str, many: str) -> str:
++    return f"Unlimited {many}" if n is None else f"{n} {one if n == 1 else many}"
++
++
++def build_tiers(s: Settings) -> dict[TierId, Tier]:
++    def history(days: int | None) -> str:
++        if days is None:
++            return "Unlimited history"
++        return "1 week of history" if days == 7 else f"{days} days of history"
++
++    def questions(day: int | None, week: int | None) -> str:
++        if day is None and week is None:
++            return "Unlimited questions"
++        return f"{day or 'Unlimited'} questions a day, {week or 'unlimited'} a week"
++
++    free_cam, home_cam = _limit(s.tier_free_max_cameras), _limit(s.tier_home_max_cameras)
++    free_obj, home_obj = _limit(s.tier_free_max_objects), _limit(s.tier_home_max_objects)
++    tiers: dict[TierId, Tier] = {
++        "free": Tier(
++            id="free", level=1, name="Free", tagline="Basic",
++            max_cameras=free_cam, max_objects=free_obj,
++            questions_per_day=_limit(s.tier_free_questions_per_day),
++            questions_per_week=_limit(s.tier_free_questions_per_week),
++            history_days=_limit(s.tier_free_history_days),
++            features=frozenset(), price_monthly="$0", price_yearly=None,
++            highlights=(),
++        ),
++        "home": Tier(
++            id="home", level=2, name="Home", tagline="For your home",
++            max_cameras=home_cam, max_objects=home_obj,
++            questions_per_day=_limit(s.tier_home_questions_per_day),
++            questions_per_week=_limit(s.tier_home_questions_per_week),
++            history_days=_limit(s.tier_home_history_days),
++            features=HOME_FEATURES,
++            price_monthly=s.tier_home_price_monthly or None,
++            price_yearly=s.tier_home_price_yearly or None,
++            highlights=(),
++        ),
++        "pro": Tier(
++            id="pro", level=3, name="Pro", tagline="Pro / Shop",
++            max_cameras=_limit(s.tier_pro_max_cameras), max_objects=_limit(s.tier_pro_max_objects),
++            questions_per_day=_limit(s.tier_pro_questions_per_day),
++            questions_per_week=_limit(s.tier_pro_questions_per_week),
++            history_days=_limit(s.tier_pro_history_days),
++            features=PRO_FEATURES,
++            price_monthly=s.tier_pro_price_monthly or None,
++            price_yearly=s.tier_pro_price_yearly or None,
++            highlights=(),
++        ),
++    }
++    # Human-readable plan cards, built from the actual limits.
++    out: dict[TierId, Tier] = {}
++    for tid, t in tiers.items():
++        lines = [
++            _count(t.max_cameras, "camera", "cameras")
++            + (", still only" if tid == "free" else ", plus phone-as-camera" if tid == "home" else ", including IP/RTSP"),
++            (
++                f"Watch up to {t.max_objects} objects, "
++                + ("picked by hand" if t.manual_watchlist else "auto-detected")
++                if t.max_objects
++                else "Unlimited objects"
++            ),
++            questions(t.questions_per_day, t.questions_per_week),
++            history(t.history_days) + (", plus export" if t.has("export") else ""),
++            "Search by meaning" if t.has("semantic_search") else "Search by name only",
++        ]
++        order = [f for f in FEATURES if f not in {"station", "auto_watch", "semantic_search", "ip_cameras", "export"}]
++        lines += [FEATURES[f][0] + ("" if FEATURES[f][1] else " (coming soon)") for f in order if t.has(f)]
++        lines.append("People blurred in photos")
++        out[tid] = Tier(**{**t.__dict__, "highlights": tuple(lines)})
++    return out
++
++
++def plan_ids(s: Settings) -> dict[tuple[TierId, Period], str]:
++    """(tier, period) -> Whop plan id, only for the plans that are configured."""
++    raw = {
++        ("home", "monthly"): s.whop_plan_home_monthly,
++        ("home", "yearly"): s.whop_plan_home_yearly,
++        ("pro", "monthly"): s.whop_plan_pro_monthly,
++        ("pro", "yearly"): s.whop_plan_pro_yearly,
++    }
++    return {k: v.strip() for k, v in raw.items() if v.strip()}
++
++
++def tier_for_plan(s: Settings, plan_id: str | None) -> TierId | None:
++    if not plan_id:
++        return None
++    for (tier, _), pid in plan_ids(s).items():
++        if pid == plan_id:
++            return tier
++    return None
++
++
++def cheapest_tier_with(tiers: dict[TierId, Tier], feature: str) -> TierId | None:
++    for tid in TIER_ORDER:
++        if tiers[tid].has(feature):
++            return tid
++    return None
+diff --git a/backend/app/factory.py b/backend/app/factory.py
+index 9225b4e..608bd49 100644
+--- a/backend/app/factory.py
++++ b/backend/app/factory.py
+@@ -11,7 +11,7 @@ from fastapi import FastAPI, Request
+ from fastapi.middleware.cors import CORSMiddleware
+ from fastapi.responses import JSONResponse
+ 
+-from app.api import alerts, camera, health, items, memories, objects, search, stats, watch
++from app.api import alerts, billing, camera, features, health, items, memories, objects, search, stats, watch
+ from app.core.config import Settings, get_settings
+ from app.core.container import build_container
+ from app.core.errors import RecallError
+@@ -46,7 +46,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
+         warmup = asyncio.create_task(asyncio.to_thread(warm))
+         retention = (
+             asyncio.create_task(_retention_loop(container, settings))
+-            if settings.watch_retention_days > 0
++            if settings.watch_retention_days > 0 or (settings.billing_enforced and container.billing)
+             else None
+         )
+         yield
+@@ -69,7 +69,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
+         CORSMiddleware,
+         allow_origins=settings.cors_origins,
+         allow_credentials=True,
+-        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
++        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+         allow_headers=["*"],
+     )
+ 
+@@ -77,9 +77,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
+     async def _recall_error(_: Request, exc: RecallError) -> JSONResponse:
+         if exc.status_code >= 500:
+             logger.error("%s: %s", exc.code, exc.message)
+-        return JSONResponse(
+-            status_code=exc.status_code, content={"error": exc.code, "detail": exc.message}
+-        )
++        content = {"error": exc.code, "detail": exc.message}
++        if hasattr(exc, "required_tier"):
++            content["required_tier"] = exc.required_tier  # 402: which plan unlocks it
++        return JSONResponse(status_code=exc.status_code, content=content)
+ 
+     @app.exception_handler(Exception)
+     async def _unhandled(_: Request, exc: Exception) -> JSONResponse:
+@@ -88,7 +89,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
+             status_code=500, content={"error": "internal_error", "detail": "Internal server error."}
+         )
+ 
+-    for module in (health, stats, camera, watch, objects, memories, search, items, alerts):
++    for module in (health, stats, camera, watch, objects, memories, search, items, alerts, billing, features):
+         app.include_router(module.router, prefix="/api")
+ 
+     @app.get("/", include_in_schema=False)
+@@ -111,15 +112,26 @@ RETENTION_INTERVAL_SECONDS = 3600
+ 
+ 
+ def prune_once(container, settings) -> int:
+-    """One retention pass over every user with a camera (plus the dev user)."""
++    """One retention pass over every user with a camera or a plan (plus the dev user).
++
++    History length comes from the user's plan (3 days / 3 days / 1 week by
++    default) when plans are enforced, else from WATCH_RETENTION_DAYS."""
+     from datetime import UTC, datetime, timedelta
+ 
+-    cutoff = datetime.now(UTC) - timedelta(days=settings.watch_retention_days)
+     users = {k[0] for k in container.watch._devices}
+     if settings.dev_auth_enabled:
+         users.add(str(settings.dev_user_id))
++    billing = container.billing if settings.billing_enforced else None
++    if billing:
++        users |= billing.billing_users()
+     removed = 0
+     for user_id in users:
++        days = billing.history_days(user_id) if billing else settings.watch_retention_days
++        if settings.watch_retention_days and (days is None or days > settings.watch_retention_days):
++            days = settings.watch_retention_days  # a global cap still applies
++        if not days:
++            continue
++        cutoff = datetime.now(UTC) - timedelta(days=days)
+         removed += container.memory.prune_watch_frames(user_id, cutoff)
+     return removed
+ 
+diff --git a/backend/app/repositories/__init__.py b/backend/app/repositories/__init__.py
+index b4dec7b..1d98236 100644
+--- a/backend/app/repositories/__init__.py
++++ b/backend/app/repositories/__init__.py
+@@ -19,6 +19,11 @@ from app.repositories.base import (
+     ItemSampleRepository,
+     SearchHistoryRepository,
+ )
++from app.repositories.billing_repository import (
++    BillingRepository,
++    SQLiteBillingRepository,
++    SupabaseBillingRepository,
++)
+ from app.repositories.frame_repository import SQLiteFrameRepository, SupabaseFrameRepository
+ from app.repositories.item_sample_repository import (
+     SQLiteItemSampleRepository,
+@@ -44,6 +49,7 @@ class Repositories:
+     searches: SearchHistoryRepository
+     items: ItemSampleRepository
+     alerts: AlertRuleRepository
++    billing: BillingRepository
+     ping: Callable[[], None]
+ 
+ 
+@@ -57,6 +63,7 @@ def build_repositories(settings: Settings) -> Repositories:
+             searches=SQLiteSearchHistoryRepository(db),
+             items=SQLiteItemSampleRepository(db),
+             alerts=SQLiteAlertRuleRepository(db),
++            billing=SQLiteBillingRepository(db),
+             ping=db.ping,
+         )
+ 
+@@ -72,5 +79,6 @@ def build_repositories(settings: Settings) -> Repositories:
+         searches=SupabaseSearchHistoryRepository(client),
+         items=SupabaseItemSampleRepository(client),
+         alerts=SupabaseAlertRuleRepository(client),
++        billing=SupabaseBillingRepository(client),
+         ping=ping,
+     )
+diff --git a/backend/app/repositories/billing_repository.py b/backend/app/repositories/billing_repository.py
+new file mode 100644
+index 0000000..8f99f94
+--- /dev/null
++++ b/backend/app/repositories/billing_repository.py
+@@ -0,0 +1,163 @@
++"""Memberships, question usage, the watchlist and processed webhook ids."""
++
++from __future__ import annotations
++
++import uuid
++from typing import Protocol
++
++from supabase import Client
++
++from app.repositories.base import Row, utc_now_iso
++from app.repositories.sqlite import LocalDatabase
++from app.repositories.supabase_base import SupabaseTable
++
++MEMBERSHIP_COLUMNS = (
++    "membership_id", "user_id", "tier", "status", "plan_id", "whop_user_id",
++    "current_period_end", "cancel_at_period_end", "manage_url", "updated_at",
++)
++
++
++class BillingRepository(Protocol):
++    def upsert_membership(self, row: Row) -> None: ...
++    def get_membership(self, membership_id: str) -> Row | None: ...
++    def memberships_for_user(self, user_id: str) -> list[Row]: ...
++    def delete_membership(self, membership_id: str) -> None: ...
++    def record_question(self, user_id: str) -> None: ...
++    def question_times_since(self, user_id: str, since_iso: str) -> list[str]: ...
++    def watchlist(self, user_id: str) -> list[str]: ...
++    def watchlist_add(self, user_id: str, name: str) -> None: ...
++    def watchlist_remove(self, user_id: str, name: str) -> None: ...
++    def all_user_ids(self) -> set[str]: ...
++    def mark_webhook(self, event_id: str, event_type: str) -> bool:
++        """True the first time an event id is seen (False = duplicate delivery)."""
++        ...
++
++
++class SQLiteBillingRepository:
++    def __init__(self, db: LocalDatabase) -> None:
++        self.db = db
++
++    def upsert_membership(self, row: Row) -> None:
++        row = {c: row.get(c) for c in MEMBERSHIP_COLUMNS}
++        row["cancel_at_period_end"] = 1 if row["cancel_at_period_end"] else 0
++        row["updated_at"] = row["updated_at"] or utc_now_iso()
++        cols = ", ".join(MEMBERSHIP_COLUMNS)
++        marks = ", ".join("?" for _ in MEMBERSHIP_COLUMNS)
++        updates = ", ".join(f"{c} = excluded.{c}" for c in MEMBERSHIP_COLUMNS[1:])
++        self.db.execute(
++            f"INSERT INTO whop_memberships ({cols}) VALUES ({marks}) "
++            f"ON CONFLICT (membership_id) DO UPDATE SET {updates}",
++            tuple(row[c] for c in MEMBERSHIP_COLUMNS),
++        )
++
++    def get_membership(self, membership_id: str) -> Row | None:
++        row = self.db.fetch_one("SELECT * FROM whop_memberships WHERE membership_id = ?", (membership_id,))
++        if row:
++            row["cancel_at_period_end"] = bool(row["cancel_at_period_end"])
++        return row
++
++    def memberships_for_user(self, user_id: str) -> list[Row]:
++        rows = self.db.fetch_all(
++            "SELECT * FROM whop_memberships WHERE user_id = ? ORDER BY updated_at DESC", (user_id,)
++        )
++        for r in rows:
++            r["cancel_at_period_end"] = bool(r["cancel_at_period_end"])
++        return rows
++
++    def delete_membership(self, membership_id: str) -> None:
++        self.db.execute("DELETE FROM whop_memberships WHERE membership_id = ?", (membership_id,))
++
++    def record_question(self, user_id: str) -> None:
++        self.db.execute(
++            "INSERT INTO question_usage (id, user_id, created_at) VALUES (?, ?, ?)",
++            (str(uuid.uuid4()), user_id, utc_now_iso()),
++        )
++
++    def question_times_since(self, user_id: str, since_iso: str) -> list[str]:
++        rows = self.db.fetch_all(
++            "SELECT created_at FROM question_usage WHERE user_id = ? AND created_at >= ? ORDER BY created_at",
++            (user_id, since_iso),
++        )
++        return [r["created_at"] for r in rows]
++
++    def watchlist(self, user_id: str) -> list[str]:
++        rows = self.db.fetch_all("SELECT name FROM watchlist WHERE user_id = ? ORDER BY created_at", (user_id,))
++        return [r["name"] for r in rows]
++
++    def watchlist_add(self, user_id: str, name: str) -> None:
++        self.db.execute(
++            "INSERT OR IGNORE INTO watchlist (id, user_id, name, created_at) VALUES (?, ?, ?, ?)",
++            (str(uuid.uuid4()), user_id, name, utc_now_iso()),
++        )
++
++    def watchlist_remove(self, user_id: str, name: str) -> None:
++        self.db.execute("DELETE FROM watchlist WHERE user_id = ? AND lower(name) = lower(?)", (user_id, name))
++
++    def all_user_ids(self) -> set[str]:
++        rows = self.db.fetch_all("SELECT DISTINCT user_id FROM whop_memberships")
++        return {r["user_id"] for r in rows}
++
++    def mark_webhook(self, event_id: str, event_type: str) -> bool:
++        return (
++            self.db.execute(
++                "INSERT OR IGNORE INTO webhook_events (id, type, received_at) VALUES (?, ?, ?)",
++                (event_id, event_type, utc_now_iso()),
++            )
++            == 1
++        )
++
++
++class SupabaseBillingRepository:
++    def __init__(self, client: Client) -> None:
++        self.memberships = SupabaseTable(client, "whop_memberships")
++        self.usage = SupabaseTable(client, "question_usage")
++        self.watch = SupabaseTable(client, "watchlist")
++        self.events = SupabaseTable(client, "webhook_events")
++
++    def upsert_membership(self, row: Row) -> None:
++        row = {c: row.get(c) for c in MEMBERSHIP_COLUMNS}
++        row["cancel_at_period_end"] = bool(row["cancel_at_period_end"])
++        row["updated_at"] = row["updated_at"] or utc_now_iso()
++        self.memberships.run(self.memberships.table().upsert(row, on_conflict="membership_id"))
++
++    def get_membership(self, membership_id: str) -> Row | None:
++        return self.memberships.first(
++            self.memberships.table().select("*").eq("membership_id", membership_id)
++        )
++
++    def memberships_for_user(self, user_id: str) -> list[Row]:
++        return self.memberships.rows(
++            self.memberships.table().select("*").eq("user_id", user_id).order("updated_at", desc=True)
++        )
++
++    def delete_membership(self, membership_id: str) -> None:
++        self.memberships.run(self.memberships.table().delete().eq("membership_id", membership_id))
++
++    def record_question(self, user_id: str) -> None:
++        self.usage.run(self.usage.table().insert({"user_id": user_id, "created_at": utc_now_iso()}))
++
++    def question_times_since(self, user_id: str, since_iso: str) -> list[str]:
++        rows = self.usage.rows(
++            self.usage.table().select("created_at").eq("user_id", user_id).gte("created_at", since_iso).order("created_at")
++        )
++        return [r["created_at"] for r in rows]
++
++    def watchlist(self, user_id: str) -> list[str]:
++        return [r["name"] for r in self.watch.rows(self.watch.table().select("name").eq("user_id", user_id).order("created_at"))]
++
++    def watchlist_add(self, user_id: str, name: str) -> None:
++        if name.lower() in {n.lower() for n in self.watchlist(user_id)}:
++            return
++        self.watch.run(self.watch.table().insert({"user_id": user_id, "name": name}))
++
++    def watchlist_remove(self, user_id: str, name: str) -> None:
++        self.watch.run(self.watch.table().delete().eq("user_id", user_id).ilike("name", name))
++
++    def all_user_ids(self) -> set[str]:
++        return {r["user_id"] for r in self.memberships.rows(self.memberships.table().select("user_id"))}
++
++    def mark_webhook(self, event_id: str, event_type: str) -> bool:
++        if self.events.first(self.events.table().select("id").eq("id", event_id)):
++            return False
++        self.events.run(self.events.table().insert({"id": event_id, "type": event_type}))
++        return True
+diff --git a/backend/app/repositories/sqlite.py b/backend/app/repositories/sqlite.py
+index f69438d..f86de8d 100644
+--- a/backend/app/repositories/sqlite.py
++++ b/backend/app/repositories/sqlite.py
+@@ -96,6 +96,43 @@ CREATE TABLE IF NOT EXISTS alert_rules (
+     created_at TEXT NOT NULL
+ );
+ CREATE UNIQUE INDEX IF NOT EXISTS idx_alert_rules_user_name ON alert_rules (user_id, lower(name));
++
++-- Membership tiers (Whop). One row per Whop membership; the user's tier is the
++-- highest tier among their valid rows.
++CREATE TABLE IF NOT EXISTS whop_memberships (
++    membership_id TEXT PRIMARY KEY,
++    user_id TEXT NOT NULL,
++    tier TEXT NOT NULL,
++    status TEXT NOT NULL,
++    plan_id TEXT,
++    whop_user_id TEXT,
++    current_period_end TEXT,
++    cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
++    manage_url TEXT,
++    updated_at TEXT NOT NULL
++);
++CREATE INDEX IF NOT EXISTS idx_whop_memberships_user ON whop_memberships (user_id);
++
++CREATE TABLE IF NOT EXISTS question_usage (
++    id TEXT PRIMARY KEY,
++    user_id TEXT NOT NULL,
++    created_at TEXT NOT NULL
++);
++CREATE INDEX IF NOT EXISTS idx_question_usage_user_time ON question_usage (user_id, created_at DESC);
++
++CREATE TABLE IF NOT EXISTS watchlist (
++    id TEXT PRIMARY KEY,
++    user_id TEXT NOT NULL,
++    name TEXT NOT NULL,
++    created_at TEXT NOT NULL
++);
++CREATE UNIQUE INDEX IF NOT EXISTS idx_watchlist_user_name ON watchlist (user_id, lower(name));
++
++CREATE TABLE IF NOT EXISTS webhook_events (
++    id TEXT PRIMARY KEY,
++    type TEXT,
++    received_at TEXT NOT NULL
++);
+ """
+ 
+ JSON_COLUMNS = {"metadata", "nearby_objects", "bounding_box", "related_observation_ids", "embedding"}
+diff --git a/backend/app/services/billing_service.py b/backend/app/services/billing_service.py
+new file mode 100644
+index 0000000..e3725ac
+--- /dev/null
++++ b/backend/app/services/billing_service.py
+@@ -0,0 +1,343 @@
++"""Membership tiers: who is on which plan, and what they may do.
++
++- The user's tier is the highest tier among their valid Whop memberships
++  (status active/trialing), Free otherwise.
++- Memberships arrive through Whop webhooks (membership.activated / .updated),
++  or on demand via `sync_membership` right after checkout.
++- Checkout sessions carry `recall_user_id` in metadata; Whop copies it onto the
++  membership, which is how a payment is tied to a Recall account.
++"""
++
++from __future__ import annotations
++
++import logging
++from dataclasses import dataclass
++from datetime import UTC, datetime, timedelta
++from typing import Any
++
++from app.core.config import Settings
++from app.core.errors import ConfigurationError, NotFoundError, UpgradeRequiredError, WhopError
++from app.core.tiers import (
++    FEATURES,
++    TIER_ORDER,
++    Period,
++    Tier,
++    TierId,
++    build_tiers,
++    cheapest_tier_with,
++    plan_ids,
++    tier_for_plan,
++)
++from app.repositories import Repositories
++from app.repositories.base import Row, to_iso, utc_now_iso
++from app.services.whop_client import WhopClient
++
++logger = logging.getLogger(__name__)
++
++VALID_STATUSES = {"active", "trialing"}
++DEV_PREFIX = "dev:"
++
++
++@dataclass
++class QuestionUsage:
++    today: int
++    this_week: int
++    day_limit: int | None
++    week_limit: int | None
++    next_reset: datetime | None  # when the next question frees up, if blocked
++
++    @property
++    def blocked(self) -> bool:
++        return (self.day_limit is not None and self.today >= self.day_limit) or (
++            self.week_limit is not None and self.this_week >= self.week_limit
++        )
++
++
++def _parse_time(value: Any) -> datetime | None:
++    if value in (None, ""):
++        return None
++    if isinstance(value, (int, float)):
++        return datetime.fromtimestamp(value, UTC)
++    try:
++        d = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
++    except ValueError:
++        return None
++    return d if d.tzinfo else d.replace(tzinfo=UTC)
++
++
++def parse_membership(data: dict[str, Any]) -> dict[str, Any]:
++    """Normalise a Whop membership object across API versions."""
++    plan = data.get("plan") if isinstance(data.get("plan"), dict) else {}
++    user = data.get("user") if isinstance(data.get("user"), dict) else {}
++    period_end = (
++        data.get("current_period_end") or data.get("renewal_period_end") or data.get("expires_at")
++    )
++    return {
++        "id": data.get("id"),
++        "status": str(data.get("status") or "").lower(),
++        "plan_id": data.get("variant_id") or data.get("plan_id") or plan.get("id"),
++        "whop_user_id": data.get("user_id") or user.get("id"),
++        "metadata": data.get("metadata") or {},
++        "current_period_end": _parse_time(period_end),
++        "cancel_at_period_end": bool(data.get("cancel_at_period_end")),
++        "manage_url": data.get("manage_url"),
++    }
++
++
++class BillingService:
++    def __init__(self, settings: Settings, repos: Repositories, whop: WhopClient | None = None) -> None:
++        self.settings = settings
++        self.repos = repos
++        self.whop = whop
++        self.tiers = build_tiers(settings)
++
++    # --- tier ----------------------------------------------------------------
++    def _valid_rows(self, user_id: str) -> list[Row]:
++        return [r for r in self.repos.billing.memberships_for_user(user_id) if r["status"] in VALID_STATUSES]
++
++    def tier(self, user_id: str) -> Tier:
++        best: TierId = "free"
++        for row in self._valid_rows(user_id):
++            if row["tier"] in self.tiers and TIER_ORDER.index(row["tier"]) > TIER_ORDER.index(best):
++                best = row["tier"]
++        return self.tiers[best]
++
++    def active_membership(self, user_id: str) -> Row | None:
++        tier = self.tier(user_id)
++        for row in self._valid_rows(user_id):
++            if row["tier"] == tier.id:
++                return row
++        return None
++
++    @property
++    def enforced(self) -> bool:
++        return self.settings.billing_enforced
++
++    def has(self, user_id: str, feature: str) -> bool:
++        return not self.enforced or self.tier(user_id).has(feature)
++
++    def require(self, user_id: str, feature: str) -> None:
++        if self.has(user_id, feature):
++            return
++        needed = cheapest_tier_with(self.tiers, feature)
++        label = FEATURES.get(feature, (feature, True))[0]
++        name = self.tiers[needed].name if needed else "a higher plan"
++        raise UpgradeRequiredError(f"{label} is part of the {name} plan. Upgrade to use it.", needed)
++
++    def _next_tier_up(self, user_id: str) -> TierId | None:
++        level = TIER_ORDER.index(self.tier(user_id).id)
++        return TIER_ORDER[level + 1] if level + 1 < len(TIER_ORDER) else None
++
++    # --- questions -------------------------------------------------------------
++    def question_usage(self, user_id: str) -> QuestionUsage:
++        tier = self.tier(user_id)
++        now = datetime.now(UTC)
++        day_ago, week_ago = now - timedelta(days=1), now - timedelta(days=7)
++        times = [_parse_time(t) for t in self.repos.billing.question_times_since(user_id, to_iso(week_ago))]
++        times = [t for t in times if t]
++        today = [t for t in times if t >= day_ago]
++        usage = QuestionUsage(len(today), len(times), tier.questions_per_day, tier.questions_per_week, None)
++        resets: list[datetime] = []
++        if usage.day_limit is not None and usage.today >= usage.day_limit and today:
++            resets.append(today[len(today) - usage.day_limit] + timedelta(days=1))
++        if usage.week_limit is not None and usage.this_week >= usage.week_limit and times:
++            resets.append(times[len(times) - usage.week_limit] + timedelta(days=7))
++        usage.next_reset = max(resets) if resets else None
++        return usage
++
++    def check_question(self, user_id: str) -> None:
++        if not self.enforced:
++            return
++        usage = self.question_usage(user_id)
++        if usage.blocked:
++            which = (
++                f"{usage.day_limit} a day"
++                if usage.day_limit is not None and usage.today >= usage.day_limit
++                else f"{usage.week_limit} a week"
++            )
++            raise UpgradeRequiredError(
++                f"You've used all your questions ({which}) on the {self.tier(user_id).name} plan. "
++                "Upgrade for more, or wait for them to reset.",
++                self._next_tier_up(user_id),
++            )
++
++    def record_question(self, user_id: str) -> None:
++        self.repos.billing.record_question(user_id)
++
++    # --- objects (what the camera tracks) --------------------------------------
++    def watchlist(self, user_id: str) -> list[str]:
++        return self.repos.billing.watchlist(user_id)
++
++    def add_to_watchlist(self, user_id: str, name: str) -> list[str]:
++        current = self.watchlist(user_id)
++        if name.lower() in {n.lower() for n in current}:
++            return current
++        limit = self.tier(user_id).max_objects
++        if self.enforced and limit is not None and len(current) >= limit:
++            raise UpgradeRequiredError(
++                f"The {self.tier(user_id).name} plan watches up to {limit} objects. "
++                "Remove one or upgrade to watch more.",
++                self._next_tier_up(user_id),
++            )
++        self.repos.billing.watchlist_add(user_id, name)
++        return self.watchlist(user_id)
++
++    def remove_from_watchlist(self, user_id: str, name: str) -> list[str]:
++        self.repos.billing.watchlist_remove(user_id, name)
++        return self.watchlist(user_id)
++
++    def tracked_names(self, user_id: str) -> set[str] | None:
++        """Names the camera may track for this user, or None for no restriction.
++
++        Free: only the hand-picked watchlist (first N if over the limit after a
++        downgrade). Home: auto-detected, capped at N distinct objects: the
++        objects Recall already knows first, then new ones while there's room.
++        A Home user who picked objects by hand gets exactly those."""
++        if not self.enforced:
++            return None
++        tier = self.tier(user_id)
++        picked = [n.lower() for n in self.watchlist(user_id)]
++        if tier.manual_watchlist:
++            return set(picked[: tier.max_objects] if tier.max_objects else picked)
++        if tier.max_objects is None:
++            return None
++        if picked:
++            return set(picked[: tier.max_objects])
++        return None  # auto: capped in filter_objects
++
++    def filter_objects(self, user_id: str, names: list[str]) -> set[str]:
++        """Which detected names to keep (called by Watch mode per analysis)."""
++        allowed = self.tracked_names(user_id)
++        if allowed is not None:
++            return {n for n in names if n.lower() in allowed}
++        tier = self.tier(user_id)
++        if not self.enforced or tier.max_objects is None:
++            return set(names)
++        known = [o["name"].lower() for o in sorted(self.repos.objects.list(user_id), key=lambda o: o["created_at"])]
++        known = list(dict.fromkeys(known))
++        keep = set(known[: tier.max_objects])
++        room = tier.max_objects - len(keep)
++        out: set[str] = set()
++        for n in names:
++            if n.lower() in keep:
++                out.add(n)
++            elif room > 0:
++                keep.add(n.lower())
++                out.add(n)
++                room -= 1
++        return out
++
++    # --- cameras ------------------------------------------------------------------
++    def check_camera(self, user_id: str, device_id: str, kind: str, known_devices: set[str]) -> None:
++        if not self.enforced:
++            return
++        if kind == "station":
++            self.require(user_id, "station")
++        elif kind == "stream":
++            self.require(user_id, "ip_cameras")
++        limit = self.tier(user_id).max_cameras
++        if limit is not None and device_id not in known_devices and len(known_devices) >= limit:
++            raise UpgradeRequiredError(
++                f"The {self.tier(user_id).name} plan allows {limit} camera{'s' if limit != 1 else ''}. "
++                "Forget one on the Cameras page or upgrade.",
++                self._next_tier_up(user_id),
++            )
++
++    # --- history --------------------------------------------------------------------
++    def history_days(self, user_id: str) -> int | None:
++        return self.tier(user_id).history_days if self.enforced else None
++
++    def billing_users(self) -> set[str]:
++        return self.repos.billing.all_user_ids()
++
++    # --- Whop -------------------------------------------------------------------------
++    def plans_configured(self) -> dict[tuple[TierId, Period], str]:
++        return plan_ids(self.settings)
++
++    async def create_checkout(self, user_id: str, tier: TierId, period: Period) -> str:
++        if self.whop is None:
++            raise ConfigurationError("Whop is not configured (set WHOP_API_KEY in backend/.env).")
++        plan_id = self.plans_configured().get((tier, period))
++        if not plan_id:
++            raise NotFoundError(f"No Whop plan is configured for {tier} ({period}).")
++        redirect = f"{self.settings.frontend_url}/plan?checkout=done"
++        data = await self.whop.create_checkout(
++            plan_id, {"recall_user_id": user_id, "recall_tier": tier}, redirect
++        )
++        if not data.get("purchase_url"):
++            raise WhopError("Whop did not return a checkout link.")
++        return data["purchase_url"]
++
++    def apply_membership(self, data: dict[str, Any], user_hint: str | None = None) -> Row | None:
++        """Store/refresh one Whop membership. Returns the stored row, or None if
++        it can't be tied to a Recall user or a known plan."""
++        m = parse_membership(data)
++        if not m["id"]:
++            return None
++        existing = self.repos.billing.get_membership(m["id"])
++        user_id = (
++            m["metadata"].get("recall_user_id")
++            or (existing or {}).get("user_id")
++            or user_hint
++        )
++        tier = tier_for_plan(self.settings, m["plan_id"]) or m["metadata"].get("recall_tier")
++        if not user_id or tier not in self.tiers:
++            logger.warning("Ignoring Whop membership %s (user=%s, plan=%s)", m["id"], user_id, m["plan_id"])
++            return None
++        row = {
++            "membership_id": m["id"],
++            "user_id": str(user_id),
++            "tier": tier,
++            "status": m["status"] or "unknown",
++            "plan_id": m["plan_id"],
++            "whop_user_id": m["whop_user_id"],
++            "current_period_end": to_iso(m["current_period_end"]) if m["current_period_end"] else None,
++            "cancel_at_period_end": m["cancel_at_period_end"],
++            "manage_url": m["manage_url"],
++            "updated_at": utc_now_iso(),
++        }
++        self.repos.billing.upsert_membership(row)
++        logger.info("Whop membership %s -> user %s: %s (%s)", m["id"], user_id, tier, row["status"])
++        return row
++
++    def handle_webhook_event(self, event_id: str, event: dict[str, Any]) -> str:
++        """Apply a verified webhook. Returns what happened (for logs/tests)."""
++        etype = str(event.get("type") or event.get("action") or "")
++        if not self.repos.billing.mark_webhook(event_id, etype):
++            return "duplicate"
++        data = event.get("data") or {}
++        if etype.startswith("membership.") or str(data.get("id", "")).startswith("mem_"):
++            row = self.apply_membership(data)
++            return f"membership {row['status']}" if row else "ignored"
++        if etype.startswith("payment.") and isinstance(data.get("membership"), dict):
++            row = self.apply_membership(data["membership"])
++            return f"membership {row['status']}" if row else "ignored"
++        return "ignored"
++
++    async def sync_membership(self, user_id: str, membership_id: str) -> Row:
++        """Fetch a membership from Whop and apply it now (no waiting for the webhook)."""
++        if self.whop is None:
++            raise ConfigurationError("Whop is not configured (set WHOP_API_KEY in backend/.env).")
++        data = await self.whop.retrieve_membership(membership_id)
++        m = parse_membership(data)
++        owner = m["metadata"].get("recall_user_id")
++        existing = self.repos.billing.get_membership(m["id"] or membership_id)
++        if (owner and owner != user_id) or (existing and existing["user_id"] != user_id):
++            raise UpgradeRequiredError("That membership belongs to another account.", None)
++        row = self.apply_membership(data, user_hint=user_id)
++        if row is None:
++            raise NotFoundError("That membership isn't for a Recall plan.")
++        return row
++
++    # --- dev override -------------------------------------------------------------------
++    def dev_override_allowed(self) -> bool:
++        return self.settings.dev_auth_enabled and self.settings.billing_dev_override
++
++    def set_dev_tier(self, user_id: str, tier: TierId) -> None:
++        mid = f"{DEV_PREFIX}{user_id}"
++        if tier == "free":
++            self.repos.billing.delete_membership(mid)
++            return
++        self.repos.billing.upsert_membership(
++            {"membership_id": mid, "user_id": user_id, "tier": tier, "status": "active", "updated_at": utc_now_iso()}
++        )
+diff --git a/backend/app/services/memory_service.py b/backend/app/services/memory_service.py
+index 16cefdf..e6f8c9f 100644
+--- a/backend/app/services/memory_service.py
++++ b/backend/app/services/memory_service.py
+@@ -278,7 +278,9 @@ class MemoryService:
+             object=self._object_out(obj, count=len(history), latest=latest), observations=history
+         )
+ 
+-    def find_matching_objects(self, user_id: str, keywords: list[str]) -> list[ObjectMatch]:
++    def find_matching_objects(
++        self, user_id: str, keywords: list[str], semantic: bool = True
++    ) -> list[ObjectMatch]:
+         """Score objects against the query words.
+ 
+         1. exact: object name (strong), detector aliases, category/description (weak)
+@@ -289,7 +291,7 @@ class MemoryService:
+             return []
+         objects = self.repos.objects.list(user_id)
+         matches = self._keyword_matches(objects, keywords, terms)
+-        if matches or self.matcher is None:
++        if matches or self.matcher is None or not semantic:
+             return matches
+ 
+         by_name: dict[str, list[Row]] = {}
+diff --git a/backend/app/services/search_service.py b/backend/app/services/search_service.py
+index 180f838..8b19268 100644
+--- a/backend/app/services/search_service.py
++++ b/backend/app/services/search_service.py
+@@ -32,10 +32,11 @@ class SearchService:
+         self.llm = llm
+         self.watch = watch
+ 
+-    async def search(self, user_id: str, query: str) -> SearchResponse:
++    async def search(self, user_id: str, query: str, semantic: bool = True) -> SearchResponse:
++        """semantic=False: match object names only (Free plan)."""
+         interpretation = await self.llm.interpret_query(query)
+         matches = await asyncio.to_thread(
+-            self.memory.find_matching_objects, user_id, interpretation.keywords
++            self.memory.find_matching_objects, user_id, interpretation.keywords, semantic
+         )
+ 
+         # Pick the best-scoring object that actually has observations;
+diff --git a/backend/app/services/watch_service.py b/backend/app/services/watch_service.py
+index a3c64cb..717e1ec 100644
+--- a/backend/app/services/watch_service.py
++++ b/backend/app/services/watch_service.py
+@@ -28,6 +28,7 @@ import logging
+ import time
+ from collections.abc import Callable
+ from dataclasses import dataclass, field, replace
++from typing import TYPE_CHECKING
+ from datetime import UTC, datetime
+ 
+ import numpy as np
+@@ -49,6 +50,9 @@ from app.schemas.watch import (
+     WatchStatus,
+ )
+ from app.services.memory_service import MemoryService
++
++if TYPE_CHECKING:
++    from app.services.billing_service import BillingService
+ from app.services.vision_service import IGNORED_CLASSES, VisionService, annotate_locations
+ from app.utils.image_processing import ValidatedImage, blur_regions, preview_jpeg
+ from app.utils.spatial import center_distance, containment, describe_position, iou
+@@ -244,6 +248,8 @@ class WatchService:
+         self.memory = memory
+         self.vision = vision
+         self.recognizer: ItemRecognizer | None = None  # set by the container when available
++        # Membership limits (set by the container): which objects to track, My items.
++        self.billing: BillingService | None = None
+         self._devices: dict[tuple[str, str], DeviceState] = {}
+ 
+     def _state(self, user_id: str, device_id: str) -> DeviceState:
+@@ -280,6 +286,15 @@ class WatchService:
+         state.preview = None
+         state.retry_after = 0.0
+ 
++    def active_devices(self, user_id: str, within_seconds: float = 60.0) -> set[str]:
++        """Cameras of this user that sent a frame recently (for plan camera limits)."""
++        now = datetime.now(UTC)
++        return {
++            d
++            for (u, d), st in self._devices.items()
++            if u == user_id and st.last_seen and (now - st.last_seen).total_seconds() <= within_seconds
++        }
++
+     def forget(self, user_id: str, device_id: str) -> None:
+         """Remove a camera from the list (its stored memories stay)."""
+         self._devices.pop((user_id, device_id), None)
+@@ -521,7 +536,7 @@ class WatchService:
+         generation = state.generation
+         try:
+             detections = await self.vision.detect_objects(image.data)
+-            if self.recognizer is not None:
++            if self.recognizer is not None and (self.billing is None or self.billing.has(user_id, "my_items")):
+                 detections = await self.recognizer.refine(user_id, image.data, detections)
+         except Exception as exc:
+             logger.exception("Detection failed for device %s", device_id)
+@@ -563,6 +578,10 @@ class WatchService:
+             ]
+         )
+ 
++        if self.billing is not None:
++            keep = await asyncio.to_thread(self.billing.filter_objects, user_id, [o.name for o in objects])
++            objects = [o for o in objects if o.name in keep]
++
+         diff = diff_scene(
+             state.scene,
+             objects,
+@@ -578,7 +597,7 @@ class WatchService:
+         if not events:
+             return self._response(
+                 device_id, state, phase, motion, analyzed=True, person_present=person_present,
+-                message="No changes" if not first else "Baseline captured: no tracked objects in view",
++                message=self._quiet_message(user_id, first),
+             )
+ 
+         blurred = 0
+@@ -643,6 +662,11 @@ class WatchService:
+             raise
+         return frame
+ 
++    def _quiet_message(self, user_id: str, first: bool) -> str:
++        if self.billing is not None and self.billing.tracked_names(user_id) == set():
++            return "No objects picked to watch yet. Choose up to your plan's limit on the Plan page."
++        return "No changes" if not first else "Baseline captured: no tracked objects in view"
++
+     def _response(
+         self,
+         device_id: str,
+diff --git a/backend/app/services/whop_client.py b/backend/app/services/whop_client.py
+new file mode 100644
+index 0000000..eea3835
+--- /dev/null
++++ b/backend/app/services/whop_client.py
+@@ -0,0 +1,133 @@
++"""Thin client for the Whop REST API (https://docs.whop.com/api-reference).
++
++Used server-side only:
++- create a checkout configuration for a plan (returns a hosted purchase_url)
++- retrieve a membership (to confirm a purchase without waiting for the webhook)
++- verify webhook signatures (Standard Webhooks: webhook-id/-timestamp/-signature)
++"""
++
++from __future__ import annotations
++
++import base64
++import hashlib
++import hmac
++import logging
++import time
++from collections.abc import Mapping
++from typing import Any
++
++import httpx
++
++from app.core.config import Settings
++from app.core.errors import WebhookVerificationError, WhopError
++
++logger = logging.getLogger(__name__)
++
++WEBHOOK_TOLERANCE_SECONDS = 5 * 60
++
++
++class WhopClient:
++    def __init__(self, settings: Settings, transport: httpx.AsyncBaseTransport | None = None) -> None:
++        self.settings = settings
++        self._transport = transport  # tests inject httpx.MockTransport
++
++    def _headers(self) -> dict[str, str]:
++        headers = {
++            "Authorization": f"Bearer {self.settings.whop_api_key}",
++            "Content-Type": "application/json",
++            "Accept": "application/json",
++        }
++        if self.settings.whop_api_version_date:
++            headers["Api-Version-Date"] = self.settings.whop_api_version_date
++        return headers
++
++    async def _request(self, method: str, path: str, json: dict[str, Any] | None = None) -> httpx.Response:
++        try:
++            async with httpx.AsyncClient(
++                base_url=self.settings.whop_api_base, timeout=15, transport=self._transport
++            ) as client:
++                return await client.request(method, path, json=json, headers=self._headers())
++        except httpx.HTTPError as exc:
++            raise WhopError(f"Could not reach Whop: {exc}") from exc
++
++    @staticmethod
++    def _error(res: httpx.Response) -> str:
++        try:
++            body = res.json()
++            err = body.get("error") if isinstance(body, dict) else None
++            if isinstance(err, dict):
++                return str(err.get("message") or err)
++            return str(err or body)
++        except ValueError:
++            return res.text[:300]
++
++    async def create_checkout(
++        self, plan_id: str, metadata: dict[str, str], redirect_url: str | None
++    ) -> dict[str, Any]:
++        """POST /checkout_configurations -> {id: ch_..., purchase_url: https://whop.com/checkout/...}.
++
++        Whop renamed plans to "variants" (`variant_id`); older API versions take
++        `plan_id`. Try the current name first and fall back once."""
++        body: dict[str, Any] = {"mode": "payment", "metadata": metadata}
++        if redirect_url:
++            body["redirect_url"] = redirect_url
++        if self.settings.whop_company_id:
++            body["account_id"] = self.settings.whop_company_id
++        res = await self._request("POST", "/checkout_configurations", {**body, "variant_id": plan_id})
++        if res.status_code in (400, 422):
++            logger.info("Whop rejected variant_id (%s); retrying with plan_id", self._error(res))
++            legacy = {k: v for k, v in body.items() if k != "account_id"}
++            res = await self._request("POST", "/checkout_configurations", {**legacy, "plan_id": plan_id})
++        if res.status_code >= 400:
++            raise WhopError(f"Whop checkout failed ({res.status_code}): {self._error(res)}")
++        data = res.json()
++        url = data.get("purchase_url")
++        if url and url.startswith("/"):
++            url = f"https://whop.com{url}"
++        data["purchase_url"] = url
++        return data
++
++    async def retrieve_membership(self, membership_id: str) -> dict[str, Any]:
++        res = await self._request("GET", f"/memberships/{membership_id}")
++        if res.status_code == 404:
++            raise WhopError("Whop has no membership with that id.")
++        if res.status_code >= 400:
++            raise WhopError(f"Whop membership lookup failed ({res.status_code}): {self._error(res)}")
++        return res.json()
++
++
++def _secret_key(secret: str) -> bytes:
++    # Whop's ws_... secrets are used as raw UTF-8 bytes (prefix included).
++    # Standard Webhooks-style whsec_... secrets are base64 after the prefix.
++    if secret.startswith("whsec_"):
++        return base64.b64decode(secret.removeprefix("whsec_"))
++    return secret.encode()
++
++
++def sign_webhook(secret: str, msg_id: str, timestamp: str, body: bytes) -> str:
++    signed = f"{msg_id}.{timestamp}.".encode() + body
++    return base64.b64encode(hmac.new(_secret_key(secret), signed, hashlib.sha256).digest()).decode()
++
++
++def verify_webhook(secret: str, headers: Mapping[str, str], body: bytes, now: float | None = None) -> str:
++    """Raise WebhookVerificationError unless the request is signed by Whop.
++    Returns the webhook-id (used to drop duplicate deliveries)."""
++    if not secret:
++        raise WebhookVerificationError("WHOP_WEBHOOK_SECRET is not set; refusing unsigned webhooks.")
++    msg_id = headers.get("webhook-id")
++    timestamp = headers.get("webhook-timestamp")
++    signatures = headers.get("webhook-signature")
++    if not (msg_id and timestamp and signatures):
++        raise WebhookVerificationError("Missing webhook signature headers.")
++    try:
++        sent = int(timestamp)
++    except ValueError as exc:
++        raise WebhookVerificationError("Bad webhook timestamp.") from exc
++    if abs((now or time.time()) - sent) > WEBHOOK_TOLERANCE_SECONDS:
++        raise WebhookVerificationError("Webhook timestamp is too old or in the future.")
++    expected = sign_webhook(secret, msg_id, timestamp, body)
++    for part in signatures.split():
++        version, _, sig = part.partition(",")
++        if version == "v1" and hmac.compare_digest(sig, expected):
++            return msg_id
++    raise WebhookVerificationError("Webhook signature does not match.")
+diff --git a/backend/requirements.txt b/backend/requirements.txt
+index e9828fd..5d7a914 100644
+--- a/backend/requirements.txt
++++ b/backend/requirements.txt
+@@ -15,3 +15,6 @@ supabase==2.34.1
+ 
+ # Frame differencing for watch mode
+ numpy==2.5.5
++
++# Whop API (payments + memberships)
++httpx==0.28.1
+diff --git a/backend/scripts/camera_feed.py b/backend/scripts/camera_feed.py
+index c027e44..45744cb 100644
+--- a/backend/scripts/camera_feed.py
++++ b/backend/scripts/camera_feed.py
+@@ -87,7 +87,7 @@ def main() -> int:
+ 
+     url = f"{args.api.rstrip('/')}/api/watch/frame"
+     live_url = f"{args.api.rstrip('/')}/api/watch/live-frame"
+-    form = {"device_id": args.id, "camera_name": args.name or "", "location_name": args.location or ""}
++    form = {"device_id": args.id, "camera_name": args.name or "", "location_name": args.location or "", "camera_kind": "stream"}
+     session = requests.Session()
+     cap: cv2.VideoCapture | None = None
+     backoff = 2.0
+diff --git a/backend/tests/conftest.py b/backend/tests/conftest.py
+index 013734b..0166229 100644
+--- a/backend/tests/conftest.py
++++ b/backend/tests/conftest.py
+@@ -20,6 +20,10 @@ def make_settings(tmp_path: Path, **overrides: object) -> Settings:
+         "local_data_dir": tmp_path,
+         "watch_settle_seconds": 0,
+         "log_level": "WARNING",
++        # Plan limits are tested in test_billing.py; elsewhere everything is unlocked.
++        "billing_enforced": False,
++        "whop_api_key": "",
++        "whop_webhook_secret": "",
+     }
+     base.update(overrides)
+     return Settings(_env_file=None, **base)  # type: ignore[arg-type]
+diff --git a/backend/tests/test_billing.py b/backend/tests/test_billing.py
+new file mode 100644
+index 0000000..f5b0c2c
+--- /dev/null
++++ b/backend/tests/test_billing.py
+@@ -0,0 +1,335 @@
++"""Membership tiers: limits per plan, Whop checkout, webhook sync."""
++
++from __future__ import annotations
++
++import json
++import time
++from collections.abc import Iterator
++from pathlib import Path
++
++import httpx
++import pytest
++from fastapi.testclient import TestClient
++
++from app.factory import create_app
++from app.services.whop_client import WhopClient, sign_webhook, verify_webhook
++from app.core.errors import WebhookVerificationError
++from tests.conftest import make_settings
++from tests.test_watch import ScriptedVision, det
++
++SECRET = "ws_test_secret"
++PLANS = {
++    "whop_plan_home_monthly": "plan_home_m",
++    "whop_plan_home_yearly": "plan_home_y",
++    "whop_plan_pro_monthly": "plan_pro_m",
++}
++
++
++def build(tmp_path: Path, **overrides) -> tuple[TestClient, ScriptedVision]:
++    settings = make_settings(
++        tmp_path, billing_enforced=True, whop_webhook_secret=SECRET, **{**PLANS, **overrides}
++    )
++    app = create_app(settings)
++    vision = ScriptedVision()
++    container = app.state.container
++    container.vision = vision
++    container.watch.vision = vision
++    return TestClient(app), vision
++
++
++@pytest.fixture
++def env(tmp_path: Path) -> Iterator[tuple[TestClient, ScriptedVision]]:
++    client, vision = build(tmp_path)
++    with client:
++        yield client, vision
++
++
++def set_tier(client: TestClient, tier: str) -> dict:
++    res = client.post("/api/billing/dev-tier", json={"tier": tier})
++    assert res.status_code == 200, res.text
++    return res.json()
++
++
++def frame(client: TestClient, image: bytes, device: str = "cam-1", kind: str = "browser"):
++    return client.post(
++        "/api/watch/frame",
++        files={"image": ("f.jpg", image, "image/jpeg")},
++        data={"device_id": device, "camera_kind": kind},
++    )
++
++
++def ask(client: TestClient):
++    return client.post("/api/search", json={"query": "where is my wallet"})
++
++
++def user_id(client: TestClient) -> str:
++    return str(client.app.state.settings.dev_user_id)
++
++
++def webhook(client: TestClient, event: dict, msg_id: str = "msg_1", secret: str = SECRET):
++    body = json.dumps(event).encode()
++    ts = str(int(time.time()))
++    sig = sign_webhook(secret, msg_id, ts, body)
++    return client.post(
++        "/api/billing/webhook",
++        content=body,
++        headers={"webhook-id": msg_id, "webhook-timestamp": ts, "webhook-signature": f"v1,{sig}",
++                 "content-type": "application/json"},
++    )
++
++
++def membership(status: str = "active", plan: str = "plan_home_m", user: str | None = None, **extra) -> dict:
++    return {
++        "id": "mem_123",
++        "status": status,
++        "variant_id": plan,
++        "user_id": "user_abc",
++        "metadata": {"recall_user_id": user} if user else {},
++        "current_period_end": "2027-01-12T00:00:00Z",
++        "manage_url": "https://whop.com/@me/settings/memberships/mem_123",
++        **extra,
++    }
++
++
++# --- plans -------------------------------------------------------------------
++def test_plans_list_three_tiers_with_prices(env) -> None:
++    client, _ = env
++    plans = client.get("/api/billing/plans").json()
++    assert [p["id"] for p in plans] == ["free", "home", "pro"]
++    free, home, pro = plans
++    assert free["max_objects"] == 3 and free["questions_per_day"] == 2 and free["questions_per_week"] == 7
++    assert home["max_objects"] == 10 and home["max_cameras"] == 3 and home["price_monthly"] == "$4.99"
++    assert home["price_yearly"] == "$49" and home["purchasable"] == ["monthly", "yearly"]
++    assert pro["max_objects"] is None and pro["questions_per_day"] is None and pro["purchasable"] == ["monthly"]
++    assert [p["history_days"] for p in plans] == [3, 3, 7]
++    assert "theft_check" in pro["features"] and "theft_check" not in home["features"]
++    assert "room_3d" in home["features"] and "room_3d" not in free["features"]
++
++
++def test_new_user_is_free(env) -> None:
++    client, _ = env
++    me = client.get("/api/billing/me").json()
++    assert me["plan"]["id"] == "free" and me["membership"] is None
++    assert me["questions"] == {"today": 0, "this_week": 0, "day_limit": 2, "week_limit": 7, "next_reset": None}
++
++
++# --- questions ------------------------------------------------------------------
++def test_free_plan_allows_two_questions_a_day(env) -> None:
++    client, _ = env
++    assert ask(client).status_code == 200
++    assert ask(client).status_code == 200
++    blocked = ask(client)
++    assert blocked.status_code == 402
++    assert blocked.json()["error"] == "upgrade_required" and blocked.json()["required_tier"] == "home"
++    me = client.get("/api/billing/me").json()
++    assert me["questions"]["today"] == 2 and me["questions"]["next_reset"]
++
++
++def test_pro_has_unlimited_questions(env) -> None:
++    client, _ = env
++    set_tier(client, "pro")
++    for _ in range(10):
++        assert ask(client).status_code == 200
++
++
++# --- objects -----------------------------------------------------------------------
++def test_free_tracks_only_hand_picked_objects(env, make_image) -> None:
++    client, vision = env
++    vision.detections = [det("wallet", 0.1, 0.6), det("laptop", 0.5, 0.3)]
++    first = frame(client, make_image(box=(20, 140))).json()
++    assert first["changes"] == [] and "No objects picked" in first["message"]
++
++    client.put("/api/watchlist/wallet")
++    client.delete("/api/watch/state?device_id=cam-1")
++    res = frame(client, make_image(box=(20, 140))).json()
++    assert {c["object_name"] for c in res["changes"]} == {"wallet"}
++
++
++def test_free_watchlist_is_capped_at_three(env) -> None:
++    client, _ = env
++    for name in ("wallet", "keys", "phone"):
++        assert client.put(f"/api/watchlist/{name}").status_code == 200
++    over = client.put("/api/watchlist/laptop")
++    assert over.status_code == 402 and over.json()["required_tier"] == "home"
++    wl = client.get("/api/watchlist").json()
++    assert wl["names"] == ["wallet", "keys", "phone"] and wl["limit"] == 3 and wl["manual"] is True
++
++
++def test_home_auto_detects_up_to_the_limit(tmp_path, make_image) -> None:
++    client, vision = build(tmp_path, tier_home_max_objects=2)
++    with client:
++        set_tier(client, "home")
++        vision.detections = [det("wallet", 0.1, 0.6, 0.9), det("laptop", 0.5, 0.3, 0.8), det("mug", 0.7, 0.7, 0.7)]
++        res = frame(client, make_image(box=(20, 140))).json()
++        assert len(res["changes"]) == 2  # no hand-picking, but capped at 2 distinct objects
++
++
++# --- cameras and features ---------------------------------------------------------------
++def test_free_allows_one_camera_and_no_station(env, make_image) -> None:
++    client, _ = env
++    assert frame(client, make_image(), "cam-1").status_code == 200
++    second = frame(client, make_image(), "cam-2")
++    assert second.status_code == 402 and "1 camera" in second.json()["detail"]
++    station = frame(client, make_image(), "cam-1", kind="station")
++    assert station.status_code == 402 and station.json()["required_tier"] == "home"
++
++
++def test_home_allows_station_but_not_ip_cameras(env, make_image) -> None:
++    client, _ = env
++    set_tier(client, "home")
++    assert frame(client, make_image(), "phone", kind="station").status_code == 200
++    rtsp = frame(client, make_image(), "cctv", kind="stream")
++    assert rtsp.status_code == 402 and rtsp.json()["required_tier"] == "pro"
++
++
++def test_feature_gates(env) -> None:
++    client, _ = env
++    assert client.get("/api/features/room-3d").status_code == 402
++    assert client.put("/api/alerts/rules/wallet").status_code == 402
++    assert client.get("/api/alerts/events").json()["rules"] == []
++    set_tier(client, "home")
++    assert client.get("/api/features/room-3d").json()["status"] == "coming_soon"
++    assert client.put("/api/alerts/rules/wallet").status_code == 204
++    assert client.get("/api/features/theft-check").json()["required_tier"] == "pro"
++    assert client.get("/api/export").status_code == 402
++    set_tier(client, "pro")
++    assert client.get("/api/features/theft-check").status_code == 200
++    exported = client.get("/api/export")
++    assert exported.status_code == 200 and "objects" in exported.json()
++
++
++def test_dev_override_is_off_in_production(tmp_path) -> None:
++    client, _ = build(tmp_path, app_env="production")
++    with client:
++        assert client.app.state.container.billing.dev_override_allowed() is False
++
++
++# --- Whop webhooks --------------------------------------------------------------------------
++def test_webhook_activates_and_deactivates_membership(env) -> None:
++    client, _ = env
++    uid = user_id(client)
++    res = webhook(client, {"type": "membership.activated", "data": membership(user=uid)})
++    assert res.status_code == 200 and res.json()["result"] == "membership active"
++    me = client.get("/api/billing/me").json()
++    assert me["plan"]["id"] == "home" and me["membership"]["source"] == "whop"
++    assert me["membership"]["manage_url"].endswith("mem_123")
++
++    # Later updates carry no metadata; the stored membership keeps the user link.
++    webhook(client, {"type": "membership.updated", "data": membership(status="expired")}, msg_id="msg_2")
++    assert client.get("/api/billing/me").json()["plan"]["id"] == "free"
++
++
++def test_upgrade_keeps_highest_tier(env) -> None:
++    client, _ = env
++    uid = user_id(client)
++    webhook(client, {"type": "membership.activated", "data": membership(user=uid)})
++    webhook(client, {"type": "membership.activated",
++                     "data": membership(user=uid, plan="plan_pro_m", id="mem_456")}, msg_id="msg_2")
++    assert client.get("/api/billing/me").json()["plan"]["id"] == "pro"
++
++
++def test_webhook_rejects_bad_signature_and_duplicates(env) -> None:
++    client, _ = env
++    uid = user_id(client)
++    assert webhook(client, {"type": "membership.activated", "data": membership(user=uid)},
++                   secret="ws_wrong").status_code == 401
++    assert client.get("/api/billing/me").json()["plan"]["id"] == "free"
++    event = {"type": "membership.activated", "data": membership(user=uid)}
++    assert webhook(client, event, msg_id="dup").json()["result"] == "membership active"
++    assert webhook(client, event, msg_id="dup").json()["result"] == "duplicate"
++
++
++def test_webhook_ignores_unknown_plans(env) -> None:
++    client, _ = env
++    res = webhook(client, {"type": "membership.activated", "data": membership(user=user_id(client), plan="plan_other")})
++    assert res.json()["result"] == "ignored"
++
++
++def test_verify_webhook_rejects_old_timestamps() -> None:
++    body = b"{}"
++    old = str(int(time.time()) - 3600)
++    headers = {"webhook-id": "m", "webhook-timestamp": old, "webhook-signature": "v1," + sign_webhook(SECRET, "m", old, body)}
++    with pytest.raises(WebhookVerificationError):
++        verify_webhook(SECRET, headers, body)
++
++
++# --- Whop API calls (mocked transport) -----------------------------------------------------------
++def test_checkout_creates_whop_checkout_tagged_with_user(tmp_path) -> None:
++    seen: list[dict] = []
++
++    def handler(request: httpx.Request) -> httpx.Response:
++        assert request.headers["authorization"] == "Bearer sk_test"
++        seen.append(json.loads(request.content))
++        return httpx.Response(200, json={"id": "ch_1", "purchase_url": "https://whop.com/checkout/ch_1/"})
++
++    client, _ = build(tmp_path, whop_api_key="sk_test")
++    with client:
++        container = client.app.state.container
++        container.billing.whop = WhopClient(container.settings, transport=httpx.MockTransport(handler))
++        res = client.post("/api/billing/checkout", json={"tier": "home", "period": "yearly"})
++        assert res.status_code == 200 and res.json()["url"] == "https://whop.com/checkout/ch_1/"
++        assert seen[0]["variant_id"] == "plan_home_y"
++        assert seen[0]["metadata"] == {"recall_user_id": user_id(client), "recall_tier": "home"}
++        assert seen[0]["redirect_url"].endswith("/plan?checkout=done")
++        # Pro yearly has no plan configured
++        assert client.post("/api/billing/checkout", json={"tier": "pro", "period": "yearly"}).status_code == 404
++
++
++def test_checkout_falls_back_to_plan_id(tmp_path) -> None:
++    bodies: list[dict] = []
++
++    def handler(request: httpx.Request) -> httpx.Response:
++        body = json.loads(request.content)
++        bodies.append(body)
++        if "variant_id" in body:
++            return httpx.Response(400, json={"error": {"message": "unknown field variant_id"}})
++        return httpx.Response(200, json={"id": "ch_2", "purchase_url": "/checkout/ch_2/"})
++
++    client, _ = build(tmp_path, whop_api_key="sk_test")
++    with client:
++        container = client.app.state.container
++        container.billing.whop = WhopClient(container.settings, transport=httpx.MockTransport(handler))
++        res = client.post("/api/billing/checkout", json={"tier": "pro"})
++        assert res.json()["url"] == "https://whop.com/checkout/ch_2/"
++        assert bodies[1]["plan_id"] == "plan_pro_m"
++
++
++def test_sync_pulls_membership_from_whop(tmp_path) -> None:
++    def handler(request: httpx.Request) -> httpx.Response:
++        assert request.url.path.endswith("/memberships/mem_123")
++        return httpx.Response(200, json=membership(plan="plan_pro_m", user=uid))
++
++    client, _ = build(tmp_path, whop_api_key="sk_test")
++    with client:
++        uid = user_id(client)
++        container = client.app.state.container
++        container.billing.whop = WhopClient(container.settings, transport=httpx.MockTransport(handler))
++        res = client.post("/api/billing/sync", json={"membership_id": "mem_123"})
++        assert res.status_code == 200 and res.json()["plan"]["id"] == "pro"
++
++
++def test_checkout_without_whop_key_says_so(env) -> None:
++    client, _ = env
++    res = client.post("/api/billing/checkout", json={"tier": "home"})
++    assert res.status_code == 503 and "WHOP_API_KEY" in res.json()["detail"]
++
++
++def test_history_length_follows_plan(env, monkeypatch) -> None:
++    from datetime import UTC, datetime
++
++    from app.factory import prune_once
++
++    client, _ = env
++    container = client.app.state.container
++    cutoffs: dict[str, datetime] = {}
++    uid = user_id(client)
++
++    def days() -> int:
++        cutoffs.clear()
++        prune_once(container, container.settings)
++        return round((datetime.now(UTC) - cutoffs[uid]).total_seconds() / 86400)
++
++    monkeypatch.setattr(container.memory, "prune_watch_frames", lambda u, c: cutoffs.__setitem__(u, c) or 0)
++    assert days() == 3
++    set_tier(client, "pro")
++    assert days() == 7
+diff --git a/frontend/src/app/layout.tsx b/frontend/src/app/layout.tsx
+index f39fff7..792e744 100644
+--- a/frontend/src/app/layout.tsx
++++ b/frontend/src/app/layout.tsx
+@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
+ import { Geist, Geist_Mono } from "next/font/google";
+ import { HealthProvider } from "@/hooks/use-health";
+ import { AlertsProvider } from "@/hooks/use-alerts";
++import { PlanProvider } from "@/hooks/use-plan";
+ import { ModeBanner } from "@/components/layout/mode-banner";
+ import { Sidebar } from "@/components/layout/sidebar";
+ import "./globals.css";
+@@ -26,17 +27,19 @@ export default function RootLayout({ children }: { children: ReactNode }) {
+     >
+       <body className="min-h-full">
+         <HealthProvider>
+-          <AlertsProvider>
+-            <div className="flex min-h-dvh flex-col md:flex-row">
+-              <Sidebar />
+-              <div className="flex min-w-0 flex-1 flex-col">
+-                <ModeBanner />
+-                <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-8 sm:py-10">
+-                  {children}
+-                </main>
++          <PlanProvider>
++            <AlertsProvider>
++              <div className="flex min-h-dvh flex-col md:flex-row">
++                <Sidebar />
++                <div className="flex min-w-0 flex-1 flex-col">
++                  <ModeBanner />
++                  <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-8 sm:py-10">
++                    {children}
++                  </main>
++                </div>
+               </div>
+-            </div>
+-          </AlertsProvider>
++            </AlertsProvider>
++          </PlanProvider>
+         </HealthProvider>
+       </body>
+     </html>
+diff --git a/frontend/src/app/plan/page.tsx b/frontend/src/app/plan/page.tsx
+new file mode 100644
+index 0000000..44467b7
+--- /dev/null
++++ b/frontend/src/app/plan/page.tsx
+@@ -0,0 +1,19 @@
++import { Suspense } from "react";
++import type { Metadata } from "next";
++import { PageHeader } from "@/components/layout/page-header";
++import { LoadingState } from "@/components/ui/state";
++import { PlanView } from "./plan-view";
++
++export const metadata: Metadata = { title: "Plan" };
++
++export default function PlanPage() {
++  return (
++    <>
++      <PageHeader title="Plan" description="Pick a membership. Payments and renewals are handled by Whop." />
++      {/* useSearchParams needs a Suspense boundary for prerendering. */}
++      <Suspense fallback={<LoadingState />}>
++        <PlanView />
++      </Suspense>
++    </>
++  );
++}
+diff --git a/frontend/src/app/plan/plan-view.tsx b/frontend/src/app/plan/plan-view.tsx
+new file mode 100644
+index 0000000..4d019f3
+--- /dev/null
++++ b/frontend/src/app/plan/plan-view.tsx
+@@ -0,0 +1,434 @@
++"use client";
++
++import { useCallback, useEffect, useRef, useState } from "react";
++import { useSearchParams } from "next/navigation";
++import { Check, Download, ExternalLink, Eye, Plus, X } from "lucide-react";
++import { api } from "@/services/api";
++import { usePlan } from "@/hooks/use-plan";
++import { cn } from "@/lib/cn";
++import { formatFull } from "@/lib/format";
++import { PlanBadge } from "@/components/billing/plan-badge";
++import { Button } from "@/components/ui/button";
++import { Card, CardHeader } from "@/components/ui/card";
++import { Input } from "@/components/ui/input";
++import { ErrorState, LoadingState } from "@/components/ui/state";
++import type { BillingPeriod, BillingStatus, Plan, Watchlist } from "@/types";
++
++function Meter({ label, used, limit }: { label: string; used: number; limit: number | null }) {
++  const pct = limit ? Math.min(100, (used / limit) * 100) : 0;
++  return (
++    <div className="space-y-1.5">
++      <div className="flex justify-between text-xs">
++        <span className="text-muted">{label}</span>
++        <span className="font-mono text-fg">{limit === null ? `${used} · unlimited` : `${used} / ${limit}`}</span>
++      </div>
++      <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
++        <div
++          className={cn("h-full rounded-full", pct >= 100 ? "bg-danger" : "bg-accent")}
++          style={{ width: limit === null ? "100%" : `${pct}%`, opacity: limit === null ? 0.25 : 1 }}
++        />
++      </div>
++    </div>
++  );
++}
++
++function CurrentPlan({ status }: { status: BillingStatus }) {
++  const { plan, membership, questions } = status;
++  return (
++    <Card>
++      <CardHeader
++        title="Your plan"
++        description={
++          membership?.source === "whop"
++            ? membership.cancel_at_period_end && membership.current_period_end
++              ? `Ends ${formatFull(membership.current_period_end)}`
++              : membership.current_period_end
++                ? `Renews ${formatFull(membership.current_period_end)}`
++                : `Whop membership ${membership.status}`
++            : membership?.source === "dev"
++              ? "Switched in development mode (no payment)"
++              : "Free forever"
++        }
++        action={<PlanBadge tier={plan.id} name={plan.name} className="text-xs" />}
++      />
++      <div className="grid gap-5 px-5 py-5 sm:grid-cols-3">
++        <Meter label="Questions today" used={questions.today} limit={questions.day_limit} />
++        <Meter label="Questions this week" used={questions.this_week} limit={questions.week_limit} />
++        <Meter label="Objects picked to watch" used={status.watchlist.length} limit={status.watchlist_limit} />
++      </div>
++      {(membership?.manage_url || plan.features.includes("export")) && (
++        <div className="flex flex-wrap gap-2 border-t border-border px-5 py-3">
++          {membership?.manage_url && (
++            <a href={membership.manage_url} target="_blank" rel="noreferrer">
++              <Button size="sm" icon={<ExternalLink className="size-3.5" />}>
++                Manage or cancel on Whop
++              </Button>
++            </a>
++          )}
++          {plan.features.includes("export") && (
++            <a href={api.exportUrl()} download>
++              <Button size="sm" icon={<Download className="size-3.5" />}>
++                Export history
++              </Button>
++            </a>
++          )}
++        </div>
++      )}
++      {!status.enforced && (
++        <p className="border-t border-border px-5 py-3 text-xs text-warning">
++          Plan limits are turned off on this backend (BILLING_ENFORCED=false).
++        </p>
++      )}
++    </Card>
++  );
++}
++
++function PlanCard({
++  plan,
++  status,
++  period,
++  highlight,
++  onChanged,
++}: {
++  plan: Plan;
++  status: BillingStatus;
++  period: BillingPeriod;
++  highlight: boolean;
++  onChanged: (s: BillingStatus) => void;
++}) {
++  const [busy, setBusy] = useState<string | null>(null);
++  const [error, setError] = useState<string | null>(null);
++  const current = status.plan.id === plan.id;
++  const higher = plan.level > status.plan.level;
++  const price = period === "yearly" && plan.price_yearly ? plan.price_yearly : plan.price_monthly;
++  const unit = plan.id === "free" ? "" : period === "yearly" && plan.price_yearly ? "/yr" : "/mo";
++  const buyable = plan.id !== "free" && status.whop_configured && plan.purchasable.includes(period);
++
++  const buy = async () => {
++    if (plan.id === "free") return;
++    setBusy("buy");
++    setError(null);
++    try {
++      const { url } = await api.checkout(plan.id, period);
++      window.location.href = url; // Whop hosted checkout; comes back to /plan?checkout=done
++    } catch (e) {
++      setError(e instanceof Error ? e.message : "Could not start checkout");
++      setBusy(null);
++    }
++  };
++
++  const devSwitch = async () => {
++    setBusy("dev");
++    setError(null);
++    try {
++      onChanged(await api.setDevTier(plan.id));
++    } catch (e) {
++      setError(e instanceof Error ? e.message : "Could not switch plan");
++    } finally {
++      setBusy(null);
++    }
++  };
++
++  return (
++    <Card
++      className={cn(
++        "flex flex-col",
++        current && "border-accent/50",
++        highlight && !current && "ring-2 ring-accent/60",
++      )}
++    >
++      <div className="space-y-1 border-b border-border px-5 py-4">
++        <div className="flex items-center justify-between">
++          <h2 className="text-sm font-semibold text-fg">
++            Level {plan.level} · {plan.name}
++          </h2>
++          {current && <PlanBadge tier={plan.id} name="Current" />}
++        </div>
++        <p className="text-xs text-subtle">{plan.tagline}</p>
++        <p className="pt-2 text-2xl font-semibold tracking-tight text-fg">
++          {price ?? "—"}
++          <span className="text-sm font-normal text-subtle">{unit}</span>
++        </p>
++      </div>
++      <ul className="flex-1 space-y-2 px-5 py-4 text-sm">
++        {plan.highlights.map((h) => (
++          <li key={h} className="flex gap-2 text-muted">
++            <Check className="mt-0.5 size-3.5 shrink-0 text-success" />
++            <span>{h}</span>
++          </li>
++        ))}
++      </ul>
++      <div className="space-y-2 px-5 pb-5">
++        {error && <p className="text-xs text-danger">{error}</p>}
++        {current ? (
++          <Button className="w-full" disabled>
++            Current plan
++          </Button>
++        ) : higher ? (
++          buyable ? (
++            <Button variant="primary" className="w-full" loading={busy === "buy"} onClick={buy}>
++              Upgrade with Whop
++            </Button>
++          ) : (
++            <Button className="w-full" disabled>
++              {status.whop_configured ? `No ${period} plan set up` : "Whop not set up yet"}
++            </Button>
++          )
++        ) : status.membership?.manage_url ? (
++          <a href={status.membership.manage_url} target="_blank" rel="noreferrer" className="block">
++            <Button className="w-full">Downgrade on Whop</Button>
++          </a>
++        ) : null}
++        {status.dev_override && !current && (
++          <Button variant="ghost" size="sm" className="w-full" loading={busy === "dev"} onClick={devSwitch}>
++            Demo: switch without paying
++          </Button>
++        )}
++      </div>
++    </Card>
++  );
++}
++
++function WatchlistCard({ status, onChanged }: { status: BillingStatus; onChanged: () => void }) {
++  const [list, setList] = useState<Watchlist | null>(null);
++  const [name, setName] = useState("");
++  const [error, setError] = useState<string | null>(null);
++  const [busy, setBusy] = useState(false);
++  const tier = status.plan.id;
++
++  useEffect(() => {
++    api.watchlist().then(setList).catch((e) => setError(e instanceof Error ? e.message : "Failed to load"));
++  }, [tier]);
++
++  const run = async (fn: () => Promise<Watchlist>) => {
++    setBusy(true);
++    setError(null);
++    try {
++      setList(await fn());
++      setName("");
++      onChanged();
++    } catch (e) {
++      setError(e instanceof Error ? e.message : "Failed");
++    } finally {
++      setBusy(false);
++    }
++  };
++
++  if (!list) return error ? <ErrorState message={error} /> : <LoadingState />;
++  const full = list.limit !== null && list.names.length >= list.limit;
++  return (
++    <Card>
++      <CardHeader
++        icon={<Eye className="size-4" />}
++        title="Objects to watch"
++        description={
++          list.manual
++            ? `Your plan watches only the objects you pick here (up to ${list.limit}).`
++            : list.limit
++              ? `Your plan detects objects automatically, up to ${list.limit}. Pick objects here to watch exactly those instead.`
++              : "Your plan watches every object it detects. Picking is optional."
++        }
++      />
++      <div className="space-y-4 px-5 py-4">
++        <div className="flex flex-wrap gap-2">
++          {list.names.length === 0 && <p className="text-xs text-subtle">Nothing picked yet.</p>}
++          {list.names.map((n, i) => (
++            <span
++              key={n}
++              className={cn(
++                "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs",
++                list.limit !== null && i >= list.limit
++                  ? "border-warning/30 text-warning line-through"
++                  : "border-border text-fg",
++              )}
++              title={list.limit !== null && i >= list.limit ? "Over your plan's limit: not watched" : undefined}
++            >
++              {n}
++              <button
++                aria-label={`Stop watching ${n}`}
++                disabled={busy}
++                onClick={() => run(() => api.removeFromWatchlist(n))}
++                className="text-subtle hover:text-fg"
++              >
++                <X className="size-3" />
++              </button>
++            </span>
++          ))}
++        </div>
++        <form
++          className="flex gap-2"
++          onSubmit={(e) => {
++            e.preventDefault();
++            if (name.trim()) void run(() => api.addToWatchlist(name.trim()));
++          }}
++        >
++          <Input
++            list="watch-suggestions"
++            placeholder={full ? "Limit reached: remove one or upgrade" : "Add an object, e.g. keys"}
++            value={name}
++            onChange={(e) => setName(e.target.value)}
++            maxLength={60}
++          />
++          <datalist id="watch-suggestions">
++            {list.suggestions
++              .filter((s) => !list.names.includes(s))
++              .map((s) => (
++                <option key={s} value={s} />
++              ))}
++          </datalist>
++          <Button type="submit" icon={<Plus className="size-3.5" />} loading={busy} disabled={!name.trim()}>
++            Watch
++          </Button>
++        </form>
++        {error && <p className="text-xs text-danger">{error}</p>}
++      </div>
++    </Card>
++  );
++}
++
++function SyncForm({ onSynced }: { onSynced: (s: BillingStatus) => void }) {
++  const [id, setId] = useState("");
++  const [error, setError] = useState<string | null>(null);
++  const [busy, setBusy] = useState(false);
++  return (
++    <form
++      className="space-y-2"
++      onSubmit={async (e) => {
++        e.preventDefault();
++        setBusy(true);
++        setError(null);
++        try {
++          onSynced(await api.syncMembership(id.trim()));
++          setId("");
++        } catch (err) {
++          setError(err instanceof Error ? err.message : "Could not find that membership");
++        } finally {
++          setBusy(false);
++        }
++      }}
++    >
++      <p className="text-xs text-subtle">
++        Paid but your plan didn&apos;t change? Paste the membership ID from your Whop receipt (starts with mem_).
++      </p>
++      <div className="flex gap-2">
++        <Input placeholder="mem_..." value={id} onChange={(e) => setId(e.target.value)} pattern="mem_[A-Za-z0-9]+" />
++        <Button type="submit" loading={busy} disabled={!id.trim()}>
++          Check
++        </Button>
++      </div>
++      {error && <p className="text-xs text-danger">{error}</p>}
++    </form>
++  );
++}
++
++export function PlanView() {
++  const params = useSearchParams();
++  const { status, refresh, setStatus } = usePlan();
++  const [plans, setPlans] = useState<Plan[] | null>(null);
++  const [error, setError] = useState<string | null>(null);
++  const [period, setPeriod] = useState<BillingPeriod>("monthly");
++  const [waiting, setWaiting] = useState(params.get("checkout") === "done");
++  const startTier = useRef<string | null>(null);
++  const highlight = params.get("highlight");
++
++  const load = useCallback(async () => {
++    try {
++      setPlans(await api.plans());
++      setError(null);
++    } catch (e) {
++      setError(e instanceof Error ? e.message : "Could not load plans");
++    }
++  }, []);
++
++  useEffect(() => {
++    const t = setTimeout(load, 0);
++    return () => clearTimeout(t);
++  }, [load]);
++
++  // Back from Whop checkout: the webhook usually lands within seconds.
++  useEffect(() => {
++    if (!waiting) return;
++    const membershipId = params.get("membership_id");
++    if (membershipId?.startsWith("mem_")) {
++      api.syncMembership(membershipId).then(setStatus).catch(() => undefined);
++    }
++    let tries = 0;
++    const id = setInterval(async () => {
++      tries += 1;
++      await refresh();
++      if (tries >= 15) {
++        clearInterval(id);
++        setWaiting(false);
++      }
++    }, 2000);
++    return () => clearInterval(id);
++  }, [waiting, params, refresh, setStatus]);
++
++  useEffect(() => {
++    if (!status) return;
++    if (startTier.current === null) startTier.current = status.plan.id;
++    else if (waiting && status.plan.id !== startTier.current) {
++      const t = setTimeout(() => setWaiting(false), 0);
++      return () => clearTimeout(t);
++    }
++  }, [status, waiting]);
++
++  if (error) return <ErrorState message={error} onRetry={load} />;
++  if (!plans || !status) return <LoadingState label="Loading plans" />;
++  const hasYearly = plans.some((p) => p.price_yearly);
++
++  return (
++    <div className="space-y-8">
++      {waiting && (
++        <div className="rounded-lg border border-accent/30 bg-accent/[0.06] px-4 py-3 text-sm text-fg">
++          Thanks! Waiting for Whop to confirm your payment. Your plan updates here automatically.
++        </div>
++      )}
++
++      <CurrentPlan status={status} />
++
++      <section className="space-y-4">
++        {hasYearly && (
++          <div className="inline-flex rounded-lg border border-border p-0.5 text-xs">
++            {(["monthly", "yearly"] as const).map((p) => (
++              <button
++                key={p}
++                onClick={() => setPeriod(p)}
++                className={cn(
++                  "rounded-md px-3 py-1.5 capitalize transition-colors",
++                  period === p ? "bg-white/[0.08] text-fg" : "text-muted hover:text-fg",
++                )}
++              >
++                {p}
++              </button>
++            ))}
++          </div>
++        )}
++        <div className="grid gap-4 lg:grid-cols-3">
++          {plans.map((p) => (
++            <PlanCard
++              key={p.id}
++              plan={p}
++              status={status}
++              period={period}
++              highlight={highlight === p.id}
++              onChanged={setStatus}
++            />
++          ))}
++        </div>
++        <p className="text-xs text-subtle">
++          &quot;Coming soon&quot; features are included in the plan and unlock as they ship. People are blurred
++          in stored photos on every plan.
++        </p>
++      </section>
++
++      <WatchlistCard status={status} onChanged={refresh} />
++
++      {status.whop_configured && (
++        <Card className="px-5 py-4">
++          <SyncForm onSynced={setStatus} />
++        </Card>
++      )}
++    </div>
++  );
++}
+diff --git a/frontend/src/app/room-3d/page.tsx b/frontend/src/app/room-3d/page.tsx
+new file mode 100644
+index 0000000..e17584e
+--- /dev/null
++++ b/frontend/src/app/room-3d/page.tsx
+@@ -0,0 +1,14 @@
++import type { Metadata } from "next";
++import { PageHeader } from "@/components/layout/page-header";
++import { Room3DView } from "./room-3d-view";
++
++export const metadata: Metadata = { title: "3D room" };
++
++export default function Room3DPage() {
++  return (
++    <>
++      <PageHeader title="3D room" description="See where everything is in a room you can rotate. Home and Pro plans." />
++      <Room3DView />
++    </>
++  );
++}
+diff --git a/frontend/src/app/room-3d/room-3d-view.tsx b/frontend/src/app/room-3d/room-3d-view.tsx
+new file mode 100644
+index 0000000..d0b5021
+--- /dev/null
++++ b/frontend/src/app/room-3d/room-3d-view.tsx
+@@ -0,0 +1,27 @@
++"use client";
++
++import { api } from "@/services/api";
++import { GatedFeature } from "@/components/billing/gated-feature";
++import { Card, CardHeader } from "@/components/ui/card";
++
++export function Room3DView() {
++  return (
++    <GatedFeature title="3D room" load={api.room3d}>
++      {(data) =>
++        data.objects.length > 0 && (
++          <Card>
++            <CardHeader title="Objects that will appear in your room" />
++            <ul className="divide-y divide-border text-sm">
++              {data.objects.map((o) => (
++                <li key={o.name} className="flex justify-between gap-4 px-5 py-2.5">
++                  <span className="text-fg">{o.name}</span>
++                  <span className="truncate text-subtle">{o.location ?? "position unknown"}</span>
++                </li>
++              ))}
++            </ul>
++          </Card>
++        )
++      }
++    </GatedFeature>
++  );
++}
+diff --git a/frontend/src/app/station/page.tsx b/frontend/src/app/station/page.tsx
+index beb6af9..1742284 100644
+--- a/frontend/src/app/station/page.tsx
++++ b/frontend/src/app/station/page.tsx
+@@ -50,6 +50,7 @@ export default function StationPage() {
+     deviceId: identity?.id ?? "pending",
+     locationName: identity?.location ?? "",
+     cameraName: identity?.name || undefined,
++    kind: "station",
+   });
+ 
+   // Load this browser's camera identity (client only).
+diff --git a/frontend/src/app/theft/page.tsx b/frontend/src/app/theft/page.tsx
+new file mode 100644
+index 0000000..c955e6e
+--- /dev/null
++++ b/frontend/src/app/theft/page.tsx
+@@ -0,0 +1,17 @@
++import type { Metadata } from "next";
++import { PageHeader } from "@/components/layout/page-header";
++import { TheftView } from "./theft-view";
++
++export const metadata: Metadata = { title: "Theft check" };
++
++export default function TheftPage() {
++  return (
++    <>
++      <PageHeader
++        title="Theft check"
++        description="For shops: get told when an item leaves the shelf and isn't paid for. Pro plan."
++      />
++      <TheftView />
++    </>
++  );
++}
+diff --git a/frontend/src/app/theft/theft-view.tsx b/frontend/src/app/theft/theft-view.tsx
+new file mode 100644
+index 0000000..aa164df
+--- /dev/null
++++ b/frontend/src/app/theft/theft-view.tsx
+@@ -0,0 +1,8 @@
++"use client";
++
++import { api } from "@/services/api";
++import { GatedFeature } from "@/components/billing/gated-feature";
++
++export function TheftView() {
++  return <GatedFeature title="Theft check" load={api.theftCheck} />;
++}
+diff --git a/frontend/src/components/billing/gated-feature.tsx b/frontend/src/components/billing/gated-feature.tsx
+new file mode 100644
+index 0000000..7bea61a
+--- /dev/null
++++ b/frontend/src/components/billing/gated-feature.tsx
+@@ -0,0 +1,57 @@
++"use client";
++
++import { useEffect, useState, type ReactNode } from "react";
++import { Construction } from "lucide-react";
++import { ApiError } from "@/services/api";
++import { usePlan } from "@/hooks/use-plan";
++import { Card } from "@/components/ui/card";
++import { EmptyState, ErrorState, LoadingState } from "@/components/ui/state";
++import type { PlaceholderFeature } from "@/types";
++import { Locked } from "./locked";
++
++/** Loads a plan-gated feature; shows a lock (with upgrade link) if the plan lacks it. */
++export function GatedFeature({
++  title,
++  load,
++  children,
++}: {
++  title: string;
++  load: () => Promise<PlaceholderFeature>;
++  children?: (data: PlaceholderFeature) => ReactNode;
++}) {
++  const { status } = usePlan();
++  const tier = status?.plan.id;
++  const [data, setData] = useState<PlaceholderFeature | null>(null);
++  const [locked, setLocked] = useState<ApiError | null>(null);
++  const [error, setError] = useState<string | null>(null);
++
++  useEffect(() => {
++    let alive = true;
++    load()
++      .then((d) => {
++        if (!alive) return;
++        setData(d);
++        setLocked(null);
++      })
++      .catch((e) => {
++        if (!alive) return;
++        if (e instanceof ApiError && e.isUpgrade) setLocked(e);
++        else setError(e instanceof Error ? e.message : "Failed to load");
++      });
++    return () => {
++      alive = false;
++    };
++  }, [load, tier]);
++
++  if (locked) return <Locked title={`${title} is locked`} message={locked.message} tier={locked.requiredTier} />;
++  if (error) return <ErrorState message={error} />;
++  if (!data) return <LoadingState />;
++  return (
++    <div className="space-y-6">
++      <Card>
++        <EmptyState icon={<Construction className="size-4" />} title={`${title}: coming soon`} description={data.message} />
++      </Card>
++      {children?.(data)}
++    </div>
++  );
++}
+diff --git a/frontend/src/components/billing/locked.tsx b/frontend/src/components/billing/locked.tsx
+new file mode 100644
+index 0000000..70eef58
+--- /dev/null
++++ b/frontend/src/components/billing/locked.tsx
+@@ -0,0 +1,25 @@
++import Link from "next/link";
++import { Lock } from "lucide-react";
++import { Card } from "@/components/ui/card";
++import { EmptyState } from "@/components/ui/state";
++
++/** Shown in place of a feature the current plan doesn't include. */
++export function Locked({ title, message, tier }: { title: string; message: string; tier: string | null }) {
++  return (
++    <Card>
++      <EmptyState
++        icon={<Lock className="size-4" />}
++        title={title}
++        description={message}
++        action={
++          <Link
++            href={`/plan${tier ? `?highlight=${tier}` : ""}`}
++            className="inline-flex h-9 items-center rounded-lg bg-fg px-4 text-sm font-medium text-bg hover:bg-white/85"
++          >
++            See plans
++          </Link>
++        }
++      />
++    </Card>
++  );
++}
+diff --git a/frontend/src/components/billing/plan-badge.tsx b/frontend/src/components/billing/plan-badge.tsx
+new file mode 100644
+index 0000000..84c7a79
+--- /dev/null
++++ b/frontend/src/components/billing/plan-badge.tsx
+@@ -0,0 +1,22 @@
++import { cn } from "@/lib/cn";
++import type { TierId } from "@/types";
++
++const STYLES: Record<TierId, string> = {
++  free: "border-border bg-white/[0.04] text-muted",
++  home: "border-accent/30 bg-accent/10 text-accent",
++  pro: "border-warning/30 bg-warning/10 text-warning",
++};
++
++export function PlanBadge({ tier, name, className }: { tier: TierId; name: string; className?: string }) {
++  return (
++    <span
++      className={cn(
++        "inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] font-semibold leading-none",
++        STYLES[tier],
++        className,
++      )}
++    >
++      {name}
++    </span>
++  );
++}
+diff --git a/frontend/src/components/layout/sidebar.tsx b/frontend/src/components/layout/sidebar.tsx
+index 8f50b07..ca23e80 100644
+--- a/frontend/src/components/layout/sidebar.tsx
++++ b/frontend/src/components/layout/sidebar.tsx
+@@ -2,20 +2,52 @@
+ 
+ import Link from "next/link";
+ import { usePathname } from "next/navigation";
+-import { Camera, Cctv, Images, LayoutDashboard, Search, Tag } from "lucide-react";
++import { Box, Camera, Cctv, CreditCard, Images, LayoutDashboard, Lock, Search, ShieldAlert, Tag } from "lucide-react";
+ import { useHealth } from "@/hooks/use-health";
++import { usePlan } from "@/hooks/use-plan";
++import { PlanBadge } from "@/components/billing/plan-badge";
+ import { cn } from "@/lib/cn";
+ import { StatusDot, type DotTone } from "@/components/ui/status-dot";
+ import { Logo } from "./logo";
+ 
+-const NAV = [
++// `feature`: the plan feature a page needs (shows a lock when the plan lacks it).
++const NAV: { href: string; label: string; icon: typeof Camera; feature?: string }[] = [
+   { href: "/", label: "Dashboard", icon: LayoutDashboard },
+   { href: "/camera", label: "Camera", icon: Camera },
+   { href: "/cameras", label: "Cameras", icon: Cctv },
+   { href: "/memories", label: "Memories", icon: Images },
+-  { href: "/items", label: "My items", icon: Tag },
++  { href: "/items", label: "My items", icon: Tag, feature: "my_items" },
+   { href: "/search", label: "Search", icon: Search },
+-] as const;
++  { href: "/room-3d", label: "3D room", icon: Box, feature: "room_3d" },
++  { href: "/theft", label: "Theft check", icon: ShieldAlert, feature: "theft_check" },
++  { href: "/plan", label: "Plan", icon: CreditCard },
++];
++
++function useLocked() {
++  const { status } = usePlan();
++  return (feature?: string) =>
++    !!feature && !!status && status.enforced && !status.plan.features.includes(feature);
++}
++
++function PlanSummary() {
++  const { status } = usePlan();
++  if (!status) return null;
++  const q = status.questions;
++  const left =
++    q.day_limit === null ? null : Math.max(0, Math.min(q.day_limit - q.today, (q.week_limit ?? Infinity) - q.this_week));
++  return (
++    <Link
++      href="/plan"
++      className="mb-2 flex items-center justify-between rounded-lg border border-border bg-bg/60 px-3 py-2 text-xs text-muted hover:border-border-strong"
++    >
++      <span className="flex items-center gap-2">
++        <PlanBadge tier={status.plan.id} name={status.plan.name} />
++        plan
++      </span>
++      <span className="font-mono text-[10.5px]">{left === null ? "∞ questions" : `${left} question${left === 1 ? "" : "s"} left`}</span>
++    </Link>
++  );
++}
+ 
+ function isActive(pathname: string, href: string) {
+   return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
+@@ -78,6 +110,7 @@ function BackendStatus() {
+ 
+ export function Sidebar() {
+   const pathname = usePathname();
++  const isLocked = useLocked();
+   return (
+     <>
+       {/* Desktop */}
+@@ -86,7 +119,7 @@ export function Sidebar() {
+           <Logo />
+         </Link>
+         <nav className="flex flex-col gap-0.5" aria-label="Main">
+-          {NAV.map(({ href, label, icon: Icon }) => {
++          {NAV.map(({ href, label, icon: Icon, feature }) => {
+             const active = isActive(pathname, href);
+             return (
+               <Link
+@@ -100,11 +133,13 @@ export function Sidebar() {
+               >
+                 <Icon className="size-4" strokeWidth={1.75} />
+                 {label}
++                {isLocked(feature) && <Lock className="ml-auto size-3 text-subtle" aria-label="Upgrade to unlock" />}
+               </Link>
+             );
+           })}
+         </nav>
+         <div className="mt-auto">
++          <PlanSummary />
+           <BackendStatus />
+         </div>
+       </aside>
+@@ -117,7 +152,7 @@ export function Sidebar() {
+           </Link>
+         </div>
+         <nav className="flex gap-1 overflow-x-auto px-3 pb-2" aria-label="Main">
+-          {NAV.map(({ href, label, icon: Icon }) => {
++          {NAV.map(({ href, label, icon: Icon, feature }) => {
+             const active = isActive(pathname, href);
+             return (
+               <Link
+@@ -131,6 +166,7 @@ export function Sidebar() {
+               >
+                 <Icon className="size-3.5" />
+                 {label}
++                {isLocked(feature) && <Lock className="size-2.5 text-subtle" />}
+               </Link>
+             );
+           })}
+diff --git a/frontend/src/hooks/use-plan.tsx b/frontend/src/hooks/use-plan.tsx
+new file mode 100644
+index 0000000..83d2196
+--- /dev/null
++++ b/frontend/src/hooks/use-plan.tsx
+@@ -0,0 +1,88 @@
++"use client";
++
++import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
++import Link from "next/link";
++import { usePathname } from "next/navigation";
++import { Sparkles, X } from "lucide-react";
++import { api, UPGRADE_EVENT, type UpgradeEventDetail } from "@/services/api";
++import type { BillingStatus } from "@/types";
++
++interface PlanValue {
++  status: BillingStatus | null;
++  refresh: () => Promise<void>;
++  setStatus: (s: BillingStatus) => void;
++}
++
++const PlanContext = createContext<PlanValue>({
++  status: null,
++  refresh: async () => undefined,
++  setStatus: () => undefined,
++});
++
++export const usePlan = () => useContext(PlanContext);
++
++const TIER_NAMES = { free: "Free", home: "Home", pro: "Pro" } as const;
++
++/**
++ * Current membership plan for the sidebar badge and limit hints, plus one
++ * banner that offers an upgrade whenever the backend answers 402.
++ */
++export function PlanProvider({ children }: { children: ReactNode }) {
++  const pathname = usePathname();
++  const [status, setStatus] = useState<BillingStatus | null>(null);
++  const [prompt, setPrompt] = useState<UpgradeEventDetail | null>(null);
++
++  const refresh = useCallback(async () => {
++    try {
++      setStatus(await api.billing());
++    } catch {
++      // backend offline: the health indicator already says so
++    }
++  }, []);
++
++  useEffect(() => {
++    const first = setTimeout(refresh, 0);
++    const onUpgrade = (e: Event) => {
++      setPrompt((e as CustomEvent<UpgradeEventDetail>).detail);
++      void refresh();
++    };
++    window.addEventListener(UPGRADE_EVENT, onUpgrade);
++    return () => {
++      clearTimeout(first);
++      window.removeEventListener(UPGRADE_EVENT, onUpgrade);
++    };
++  }, [refresh]);
++
++  // Refresh usage when moving between pages (e.g. after asking questions).
++  useEffect(() => {
++    const t = setTimeout(refresh, 0);
++    return () => clearTimeout(t);
++  }, [pathname, refresh]);
++
++  return (
++    <PlanContext.Provider value={{ status, refresh, setStatus }}>
++      {children}
++      {prompt && pathname !== "/plan" && (
++        <div
++          role="status"
++          className="fixed inset-x-4 bottom-4 z-50 mx-auto flex max-w-lg items-start gap-3 rounded-xl border border-accent/30 bg-elevated px-4 py-3 shadow-2xl sm:inset-x-auto sm:right-6"
++        >
++          <Sparkles className="mt-0.5 size-4 shrink-0 text-accent" />
++          <div className="min-w-0 flex-1 text-sm">
++            <p className="text-fg">{prompt.message}</p>
++            <Link
++              href={`/plan${prompt.requiredTier ? `?highlight=${prompt.requiredTier}` : ""}`}
++              onClick={() => setPrompt(null)}
++              className="mt-1 inline-block text-xs font-medium text-accent hover:underline"
++            >
++              {prompt.requiredTier ? `See the ${TIER_NAMES[prompt.requiredTier]} plan` : "See plans"} →
++            </Link>
++          </div>
++          <button onClick={() => setPrompt(null)} aria-label="Dismiss" className="text-subtle hover:text-fg">
++            <X className="size-4" />
++          </button>
++        </div>
++      )}
++    </PlanContext.Provider>
++  );
++}
+diff --git a/frontend/src/hooks/use-watch.ts b/frontend/src/hooks/use-watch.ts
+index 171f297..b41fc7c 100644
+--- a/frontend/src/hooks/use-watch.ts
++++ b/frontend/src/hooks/use-watch.ts
+@@ -1,7 +1,7 @@
+ "use client";
+ 
+ import { useCallback, useEffect, useRef, useState } from "react";
+-import { api } from "@/services/api";
++import { api, ApiError } from "@/services/api";
+ import type { ChangeEvent, Frame, TrackedObject, WatchPhase } from "@/types";
+ 
+ const INTERVAL_MS = 1000;
+@@ -31,6 +31,8 @@ interface Options {
+   deviceId: string;
+   locationName: string;
+   cameraName?: string;
++  /** "station" = phone-as-camera (Home plan and up). */
++  kind?: "browser" | "station";
+ }
+ 
+ /**
+@@ -38,7 +40,7 @@ interface Options {
+  * anything changed; this loop never overlaps requests, so a slow analysis just
+  * lowers the frame rate instead of piling up uploads.
+  */
+-export function useWatch({ capture, deviceId, locationName, cameraName }: Options) {
++export function useWatch({ capture, deviceId, locationName, cameraName, kind = "browser" }: Options) {
+   const [running, setRunning] = useState(false);
+   const [phase, setPhase] = useState<WatchPhase | null>(null);
+   const [motion, setMotion] = useState(0);
+@@ -76,7 +78,7 @@ export function useWatch({ capture, deviceId, locationName, cameraName }: Option
+         let delay = INTERVAL_MS;
+         try {
+           const blob = await capture(0.75, MAX_WIDTH);
+-          const res = await api.watchFrame(blob, deviceId, location.current, name.current);
++          const res = await api.watchFrame(blob, deviceId, location.current, name.current, kind);
+           if (runId.current !== id) return;
+           setError(null);
+           setLastContact(Date.now());
+@@ -108,6 +110,13 @@ export function useWatch({ capture, deviceId, locationName, cameraName }: Option
+         } catch (e) {
+           if (runId.current !== id) return;
+           setError(e instanceof Error ? e.message : "Watch request failed");
++          if (e instanceof ApiError && e.isUpgrade) {
++            // Plan limit (camera count or kind): retrying won't help, so stop.
++            runId.current += 1;
++            setRunning(false);
++            setPhase(null);
++            return;
++          }
+           delay = ERROR_BACKOFF_MS;
+         }
+         const elapsed = performance.now() - started;
+@@ -115,7 +124,7 @@ export function useWatch({ capture, deviceId, locationName, cameraName }: Option
+       }
+     };
+     void loop();
+-  }, [capture, deviceId]);
++  }, [capture, deviceId, kind]);
+ 
+   const reset = useCallback(async () => {
+     await api.resetWatch(deviceId);
+diff --git a/frontend/src/services/api.ts b/frontend/src/services/api.ts
+index a37e169..2f03dc0 100644
+--- a/frontend/src/services/api.ts
++++ b/frontend/src/services/api.ts
+@@ -1,5 +1,7 @@
+ import type {
+   AlertFeed,
++  BillingPeriod,
++  BillingStatus,
+   CameraList,
+   CaptureInput,
+   CaptureResponse,
+@@ -11,9 +13,13 @@ import type {
+   MemorySource,
+   ObjectHistory,
+   ObjectList,
++  PlaceholderFeature,
++  Plan,
+   SearchResponse,
+   Stats,
++  TierId,
+   WatchFrameResponse,
++  Watchlist,
+ } from "@/types";
+ 
+ // Empty = same origin: requests go to /api/* and Next proxies them to the
+@@ -24,14 +30,28 @@ export class ApiError extends Error {
+   constructor(
+     message: string,
+     readonly status: number,
++    /** Set on 402 (plan limit): the plan that unlocks it. */
++    readonly requiredTier: TierId | null = null,
+   ) {
+     super(message);
+     this.name = "ApiError";
+   }
++
++  get isUpgrade(): boolean {
++    return this.status === 402;
++  }
++}
++
++/** Fired on window for every 402 so one banner can offer the upgrade anywhere. */
++export const UPGRADE_EVENT = "recall:upgrade";
++export interface UpgradeEventDetail {
++  message: string;
++  requiredTier: TierId | null;
+ }
+ 
+ interface ErrorBody {
+   detail?: string | { msg: string; loc?: (string | number)[] }[];
++  required_tier?: TierId | null;
+ }
+ 
+ function messageFrom(body: ErrorBody | null, status: number): string {
+@@ -56,7 +76,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
+     const body = (await res.json().catch(() => null)) as ErrorBody | null;
+     // The dev proxy answers 500 with a non-JSON body when FastAPI is down.
+     if (!body && res.status >= 500) throw new ApiError(UNREACHABLE, res.status);
+-    throw new ApiError(messageFrom(body, res.status), res.status);
++    const error = new ApiError(messageFrom(body, res.status), res.status, body?.required_tier ?? null);
++    if (error.isUpgrade && typeof window !== "undefined") {
++      window.dispatchEvent(
++        new CustomEvent<UpgradeEventDetail>(UPGRADE_EVENT, {
++          detail: { message: error.message, requiredTier: error.requiredTier },
++        }),
++      );
++    }
++    throw error;
+   }
+   if (res.status === 204) return undefined as T;
+   return (await res.json()) as T;
+@@ -119,10 +147,50 @@ export const api = {
+       body: JSON.stringify({ query }),
+     }),
+ 
+-  watchFrame: (image: Blob, deviceId: string, locationName?: string, cameraName?: string) => {
++  // Membership plans (Whop)
++  plans: () => request<Plan[]>("/api/billing/plans"),
++  billing: () => request<BillingStatus>("/api/billing/me"),
++  /** Returns the Whop checkout URL to open. */
++  checkout: (tier: Exclude<TierId, "free">, period: BillingPeriod) =>
++    request<{ url: string }>("/api/billing/checkout", {
++      method: "POST",
++      headers: { "Content-Type": "application/json" },
++      body: JSON.stringify({ tier, period }),
++    }),
++  syncMembership: (membershipId: string) =>
++    request<BillingStatus>("/api/billing/sync", {
++      method: "POST",
++      headers: { "Content-Type": "application/json" },
++      body: JSON.stringify({ membership_id: membershipId }),
++    }),
++  /** Development only: switch plan without paying. */
++  setDevTier: (tier: TierId) =>
++    request<BillingStatus>("/api/billing/dev-tier", {
++      method: "POST",
++      headers: { "Content-Type": "application/json" },
++      body: JSON.stringify({ tier }),
++    }),
++  watchlist: () => request<Watchlist>("/api/watchlist"),
++  addToWatchlist: (name: string) =>
++    request<Watchlist>(`/api/watchlist/${encodeURIComponent(name)}`, { method: "PUT" }),
++  removeFromWatchlist: (name: string) =>
++    request<Watchlist>(`/api/watchlist/${encodeURIComponent(name)}`, { method: "DELETE" }),
++  room3d: () => request<PlaceholderFeature>("/api/features/room-3d"),
++  theftCheck: () => request<PlaceholderFeature>("/api/features/theft-check"),
++  exportUrl: () => `${API_URL}/api/export`,
++
++  /** kind: "browser" (Camera page) or "station" (phone-as-camera); plans limit both. */
++  watchFrame: (
++    image: Blob,
++    deviceId: string,
++    locationName?: string,
++    cameraName?: string,
++    kind: "browser" | "station" = "browser",
++  ) => {
+     const form = new FormData();
+     form.append("image", image, "frame.jpg");
+     form.append("device_id", deviceId);
++    form.append("camera_kind", kind);
+     if (locationName?.trim()) form.append("location_name", locationName.trim());
+     if (cameraName?.trim()) form.append("camera_name", cameraName.trim());
+     return request<WatchFrameResponse>("/api/watch/frame", { method: "POST", body: form });
+diff --git a/frontend/src/types/index.ts b/frontend/src/types/index.ts
+index d0aa651..55c7dc0 100644
+--- a/frontend/src/types/index.ts
++++ b/frontend/src/types/index.ts
+@@ -238,3 +238,67 @@ export interface CameraList {
+   cameras: CameraInfo[];
+   online_seconds: number;
+ }
++
++// --- Membership plans (Whop) -------------------------------------------------
++
++export type TierId = "free" | "home" | "pro";
++export type BillingPeriod = "monthly" | "yearly";
++
++export interface Plan {
++  id: TierId;
++  level: number;
++  name: string;
++  tagline: string;
++  price_monthly: string | null;
++  price_yearly: string | null;
++  /** Periods with a Whop plan configured (can be bought now). */
++  purchasable: BillingPeriod[];
++  max_cameras: number | null;
++  max_objects: number | null;
++  questions_per_day: number | null;
++  questions_per_week: number | null;
++  history_days: number | null;
++  manual_watchlist: boolean;
++  features: string[];
++  highlights: string[];
++}
++
++export interface BillingStatus {
++  plan: Plan;
++  membership: {
++    id: string;
++    source: "whop" | "dev";
++    status: string;
++    current_period_end: string | null;
++    cancel_at_period_end: boolean;
++    manage_url: string | null;
++  } | null;
++  questions: {
++    today: number;
++    this_week: number;
++    day_limit: number | null;
++    week_limit: number | null;
++    next_reset: string | null;
++  };
++  watchlist: string[];
++  watchlist_limit: number | null;
++  enforced: boolean;
++  whop_configured: boolean;
++  dev_override: boolean;
++  features: Record<string, string>;
++  coming_soon: string[];
++}
++
++export interface Watchlist {
++  names: string[];
++  limit: number | null;
++  manual: boolean;
++  suggestions: string[];
++}
++
++export interface PlaceholderFeature {
++  feature: string;
++  status: string;
++  message: string;
++  objects: { name: string; location: string | null; box: BoundingBox | null; last_seen: string | null }[];
++}
+diff --git a/supabase/migrations/20261212000005_memberships.sql b/supabase/migrations/20261212000005_memberships.sql
+new file mode 100644
+index 0000000..06a80d0
+--- /dev/null
++++ b/supabase/migrations/20261212000005_memberships.sql
+@@ -0,0 +1,52 @@
++-- Membership tiers sold through Whop, question quotas and the per-user watchlist.
++-- Written only by the backend (service role); users may read their own rows.
++
++create table if not exists public.whop_memberships (
++  membership_id        text primary key,           -- Whop mem_... (or dev:<user> in development)
++  user_id              uuid not null,
++  tier                 text not null check (tier in ('free', 'plus', 'pro')),
++  status               text not null,              -- Whop status: active, trialing, canceled, expired, ...
++  plan_id              text,
++  whop_user_id         text,
++  current_period_end   timestamptz,
++  cancel_at_period_end boolean not null default false,
++  manage_url           text,
++  updated_at           timestamptz not null default now()
++);
++create index if not exists idx_whop_memberships_user on public.whop_memberships (user_id);
++
++create table if not exists public.question_usage (
++  id         uuid primary key default gen_random_uuid(),
++  user_id    uuid not null,
++  created_at timestamptz not null default now()
++);
++create index if not exists idx_question_usage_user_time on public.question_usage (user_id, created_at desc);
++
++create table if not exists public.watchlist (
++  id         uuid primary key default gen_random_uuid(),
++  user_id    uuid not null,
++  name       text not null check (length(name) between 1 and 60),
++  created_at timestamptz not null default now()
++);
++create unique index if not exists idx_watchlist_user_name on public.watchlist (user_id, lower(name));
++
++create table if not exists public.webhook_events (
++  id          text primary key,                    -- webhook-id header, for de-duplication
++  type        text,
++  received_at timestamptz not null default now()
++);
++
++alter table public.whop_memberships enable row level security;
++alter table public.question_usage enable row level security;
++alter table public.watchlist enable row level security;
++alter table public.webhook_events enable row level security;
++
++drop policy if exists whop_memberships_owner_read on public.whop_memberships;
++create policy whop_memberships_owner_read on public.whop_memberships for select to authenticated
++  using ((select auth.uid()) = user_id);
++drop policy if exists question_usage_owner_read on public.question_usage;
++create policy question_usage_owner_read on public.question_usage for select to authenticated
++  using ((select auth.uid()) = user_id);
++drop policy if exists watchlist_owner_read on public.watchlist;
++create policy watchlist_owner_read on public.watchlist for select to authenticated
++  using ((select auth.uid()) = user_id);

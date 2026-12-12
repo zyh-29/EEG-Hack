@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { Geist, Geist_Mono } from "next/font/google";
 import { HealthProvider } from "@/hooks/use-health";
 import { AlertsProvider } from "@/hooks/use-alerts";
+import { PlanProvider } from "@/hooks/use-plan";
 import { ModeBanner } from "@/components/layout/mode-banner";
 import { Sidebar } from "@/components/layout/sidebar";
 import "./globals.css";
@@ -26,17 +27,19 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     >
       <body className="min-h-full">
         <HealthProvider>
-          <AlertsProvider>
-            <div className="flex min-h-dvh flex-col md:flex-row">
-              <Sidebar />
-              <div className="flex min-w-0 flex-1 flex-col">
-                <ModeBanner />
-                <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-8 sm:py-10">
-                  {children}
-                </main>
+          <PlanProvider>
+            <AlertsProvider>
+              <div className="flex min-h-dvh flex-col md:flex-row">
+                <Sidebar />
+                <div className="flex min-w-0 flex-1 flex-col">
+                  <ModeBanner />
+                  <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-8 sm:py-10">
+                    {children}
+                  </main>
+                </div>
               </div>
-            </div>
-          </AlertsProvider>
+            </AlertsProvider>
+          </PlanProvider>
         </HealthProvider>
       </body>
     </html>

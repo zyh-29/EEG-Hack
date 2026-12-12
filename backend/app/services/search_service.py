@@ -32,10 +32,11 @@ class SearchService:
         self.llm = llm
         self.watch = watch
 
-    async def search(self, user_id: str, query: str) -> SearchResponse:
+    async def search(self, user_id: str, query: str, semantic: bool = True) -> SearchResponse:
+        """semantic=False: match object names only (Free plan)."""
         interpretation = await self.llm.interpret_query(query)
         matches = await asyncio.to_thread(
-            self.memory.find_matching_objects, user_id, interpretation.keywords
+            self.memory.find_matching_objects, user_id, interpretation.keywords, semantic
         )
 
         # Pick the best-scoring object that actually has observations;

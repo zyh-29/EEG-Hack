@@ -278,7 +278,9 @@ class MemoryService:
             object=self._object_out(obj, count=len(history), latest=latest), observations=history
         )
 
-    def find_matching_objects(self, user_id: str, keywords: list[str]) -> list[ObjectMatch]:
+    def find_matching_objects(
+        self, user_id: str, keywords: list[str], semantic: bool = True
+    ) -> list[ObjectMatch]:
         """Score objects against the query words.
 
         1. exact: object name (strong), detector aliases, category/description (weak)
@@ -289,7 +291,7 @@ class MemoryService:
             return []
         objects = self.repos.objects.list(user_id)
         matches = self._keyword_matches(objects, keywords, terms)
-        if matches or self.matcher is None:
+        if matches or self.matcher is None or not semantic:
             return matches
 
         by_name: dict[str, list[Row]] = {}

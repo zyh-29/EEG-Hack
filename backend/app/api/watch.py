@@ -9,7 +9,7 @@ from fastapi import APIRouter, File, Form, Path, Query, Response, UploadFile, st
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from app.api.deps import AppContainer, UserId, Watch
+from app.api.deps import AppContainer, Billing, UserId, Watch
 from app.core.errors import NotFoundError
 from app.schemas.watch import CameraList, WatchFrameResponse, WatchStatus
 from app.utils.image_processing import validate_image
@@ -18,19 +18,27 @@ router = APIRouter(prefix="/watch", tags=["watch"])
 
 DeviceId = Annotated[str, Form(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
 DeviceQuery = Annotated[str, Query(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
+# browser = the Camera page, station = phone-as-camera, stream = IP/RTSP feed script
+CameraKind = Annotated[str, Form(pattern=r"^(browser|station|stream)$")]
 
 
 @router.post("/frame", response_model=WatchFrameResponse)
 async def watch_frame(
     user_id: UserId,
+    billing: Billing,
     watch: Watch,
     container: AppContainer,
     image: Annotated[UploadFile, File(description="Current camera frame (JPEG/PNG/WebP)")],
     device_id: DeviceId = "default",
     location_name: Annotated[str | None, Form(max_length=120)] = None,
     camera_name: Annotated[str | None, Form(max_length=60)] = None,
+    camera_kind: CameraKind = "browser",
 ) -> WatchFrameResponse:
-    """Send every frame here (about 1/s). Cheap unless the scene changed."""
+    """Send every frame here (about 1/s). Cheap unless the scene changed.
+    The plan limits how many cameras run at once and which kinds are allowed."""
+    await asyncio.to_thread(
+        billing.check_camera, user_id, device_id, camera_kind, watch.active_devices(user_id)
+    )
     max_bytes = container.settings.max_upload_bytes
     data = await image.read(max_bytes + 1)
     validated = await asyncio.to_thread(validate_image, data, max_bytes)

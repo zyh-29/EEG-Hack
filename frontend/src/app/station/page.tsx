@@ -50,6 +50,7 @@ export default function StationPage() {
     deviceId: identity?.id ?? "pending",
     locationName: identity?.location ?? "",
     cameraName: identity?.name || undefined,
+    kind: "station",
   });
 
   // Load this browser's camera identity (client only).

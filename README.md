@@ -194,3 +194,12 @@ Backend tests use a scripted fake detector, so they run in under a second withou
 - `.env` files are gitignored. Only the `*.example` files are committed, and they contain no secrets.
 - Dev auth, a fixed user ID with no login, works only when `APP_ENV` is `development` or `test`. It defaults to off.
 - Uploads are checked by their content (JPEG, PNG or WebP only, at most 10 MB, with a pixel limit).
+
+## Memberships (Whop)
+
+Recall has Free, Home ($4.99/mo) and Pro ($10.99/mo) plans sold through Whop:
+checkout per plan, webhook-driven membership sync, and server-side limits on
+cameras, watched objects, daily/weekly questions, history and features. See
+[WHOP_SETUP.md](WHOP_SETUP.md) for the plan table, what to create in Whop and
+the `.env` settings. Without Whop keys the app runs on the Free plan, and in
+development the Plan page can switch plans without paying.

@@ -1,5 +1,7 @@
 import type {
   AlertFeed,
+  BillingPeriod,
+  BillingStatus,
   CameraList,
   CaptureInput,
   CaptureResponse,
@@ -11,9 +13,13 @@ import type {
   MemorySource,
   ObjectHistory,
   ObjectList,
+  PlaceholderFeature,
+  Plan,
   SearchResponse,
   Stats,
+  TierId,
   WatchFrameResponse,
+  Watchlist,
 } from "@/types";
 
 // Empty = same origin: requests go to /api/* and Next proxies them to the
@@ -24,14 +30,28 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** Set on 402 (plan limit): the plan that unlocks it. */
+    readonly requiredTier: TierId | null = null,
   ) {
     super(message);
     this.name = "ApiError";
   }
+
+  get isUpgrade(): boolean {
+    return this.status === 402;
+  }
+}
+
+/** Fired on window for every 402 so one banner can offer the upgrade anywhere. */
+export const UPGRADE_EVENT = "recall:upgrade";
+export interface UpgradeEventDetail {
+  message: string;
+  requiredTier: TierId | null;
 }
 
 interface ErrorBody {
   detail?: string | { msg: string; loc?: (string | number)[] }[];
+  required_tier?: TierId | null;
 }
 
 function messageFrom(body: ErrorBody | null, status: number): string {
@@ -56,7 +76,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const body = (await res.json().catch(() => null)) as ErrorBody | null;
     // The dev proxy answers 500 with a non-JSON body when FastAPI is down.
     if (!body && res.status >= 500) throw new ApiError(UNREACHABLE, res.status);
-    throw new ApiError(messageFrom(body, res.status), res.status);
+    const error = new ApiError(messageFrom(body, res.status), res.status, body?.required_tier ?? null);
+    if (error.isUpgrade && typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent<UpgradeEventDetail>(UPGRADE_EVENT, {
+          detail: { message: error.message, requiredTier: error.requiredTier },
+        }),
+      );
+    }
+    throw error;
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
@@ -119,10 +147,50 @@ export const api = {
       body: JSON.stringify({ query }),
     }),
 
-  watchFrame: (image: Blob, deviceId: string, locationName?: string, cameraName?: string) => {
+  // Membership plans (Whop)
+  plans: () => request<Plan[]>("/api/billing/plans"),
+  billing: () => request<BillingStatus>("/api/billing/me"),
+  /** Returns the Whop checkout URL to open. */
+  checkout: (tier: Exclude<TierId, "free">, period: BillingPeriod) =>
+    request<{ url: string }>("/api/billing/checkout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tier, period }),
+    }),
+  syncMembership: (membershipId: string) =>
+    request<BillingStatus>("/api/billing/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ membership_id: membershipId }),
+    }),
+  /** Development only: switch plan without paying. */
+  setDevTier: (tier: TierId) =>
+    request<BillingStatus>("/api/billing/dev-tier", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tier }),
+    }),
+  watchlist: () => request<Watchlist>("/api/watchlist"),
+  addToWatchlist: (name: string) =>
+    request<Watchlist>(`/api/watchlist/${encodeURIComponent(name)}`, { method: "PUT" }),
+  removeFromWatchlist: (name: string) =>
+    request<Watchlist>(`/api/watchlist/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  room3d: () => request<PlaceholderFeature>("/api/features/room-3d"),
+  theftCheck: () => request<PlaceholderFeature>("/api/features/theft-check"),
+  exportUrl: () => `${API_URL}/api/export`,
+
+  /** kind: "browser" (Camera page) or "station" (phone-as-camera); plans limit both. */
+  watchFrame: (
+    image: Blob,
+    deviceId: string,
+    locationName?: string,
+    cameraName?: string,
+    kind: "browser" | "station" = "browser",
+  ) => {
     const form = new FormData();
     form.append("image", image, "frame.jpg");
     form.append("device_id", deviceId);
+    form.append("camera_kind", kind);
     if (locationName?.trim()) form.append("location_name", locationName.trim());
     if (cameraName?.trim()) form.append("camera_name", cameraName.trim());
     return request<WatchFrameResponse>("/api/watch/frame", { method: "POST", body: form });

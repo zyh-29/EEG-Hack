@@ -238,3 +238,67 @@ export interface CameraList {
   cameras: CameraInfo[];
   online_seconds: number;
 }
+
+// --- Membership plans (Whop) -------------------------------------------------
+
+export type TierId = "free" | "home" | "pro";
+export type BillingPeriod = "monthly" | "yearly";
+
+export interface Plan {
+  id: TierId;
+  level: number;
+  name: string;
+  tagline: string;
+  price_monthly: string | null;
+  price_yearly: string | null;
+  /** Periods with a Whop plan configured (can be bought now). */
+  purchasable: BillingPeriod[];
+  max_cameras: number | null;
+  max_objects: number | null;
+  questions_per_day: number | null;
+  questions_per_week: number | null;
+  history_days: number | null;
+  manual_watchlist: boolean;
+  features: string[];
+  highlights: string[];
+}
+
+export interface BillingStatus {
+  plan: Plan;
+  membership: {
+    id: string;
+    source: "whop" | "dev";
+    status: string;
+    current_period_end: string | null;
+    cancel_at_period_end: boolean;
+    manage_url: string | null;
+  } | null;
+  questions: {
+    today: number;
+    this_week: number;
+    day_limit: number | null;
+    week_limit: number | null;
+    next_reset: string | null;
+  };
+  watchlist: string[];
+  watchlist_limit: number | null;
+  enforced: boolean;
+  whop_configured: boolean;
+  dev_override: boolean;
+  features: Record<string, string>;
+  coming_soon: string[];
+}
+
+export interface Watchlist {
+  names: string[];
+  limit: number | null;
+  manual: boolean;
+  suggestions: string[];
+}
+
+export interface PlaceholderFeature {
+  feature: string;
+  status: string;
+  message: string;
+  objects: { name: string; location: string | null; box: BoundingBox | null; last_seen: string | null }[];
+}

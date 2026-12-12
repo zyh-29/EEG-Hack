@@ -87,7 +87,7 @@ def main() -> int:
 
     url = f"{args.api.rstrip('/')}/api/watch/frame"
     live_url = f"{args.api.rstrip('/')}/api/watch/live-frame"
-    form = {"device_id": args.id, "camera_name": args.name or "", "location_name": args.location or ""}
+    form = {"device_id": args.id, "camera_name": args.name or "", "location_name": args.location or "", "camera_kind": "stream"}
     session = requests.Session()
     cap: cv2.VideoCapture | None = None
     backoff = 2.0

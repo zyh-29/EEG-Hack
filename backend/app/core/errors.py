@@ -43,3 +43,26 @@ class DatabaseError(RecallError):
 class AuthenticationError(RecallError):
     status_code = 401
     code = "unauthenticated"
+
+
+class UpgradeRequiredError(RecallError):
+    """The user's membership tier doesn't include this, or a quota is used up.
+
+    `required_tier` tells the frontend which plan to offer."""
+
+    status_code = 402
+    code = "upgrade_required"
+
+    def __init__(self, message: str, required_tier: str | None = None) -> None:
+        super().__init__(message)
+        self.required_tier = required_tier
+
+
+class WhopError(RecallError):
+    status_code = 502
+    code = "whop_error"
+
+
+class WebhookVerificationError(RecallError):
+    status_code = 401
+    code = "invalid_webhook"

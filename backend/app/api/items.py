@@ -14,7 +14,7 @@ from uuid import UUID
 from fastapi import APIRouter, File, Form, Response, UploadFile, status
 from PIL import Image
 
-from app.api.deps import AppContainer, UserId
+from app.api.deps import AppContainer, Billing, UserId
 from app.core.errors import ConfigurationError, InvalidImageError, NotFoundError
 from app.schemas.items import FromObservationRequest, ItemList, ItemOut, ItemSampleOut
 from app.services.item_recognizer import ItemRecognizer, crop
@@ -70,9 +70,11 @@ async def add_photo(
     container: AppContainer,
     name: Annotated[str, Form(min_length=1, max_length=60)],
     image: Annotated[UploadFile, File(description="Photo of the item (fill most of the frame)")],
+    billing: Billing,
 ) -> ItemSampleOut:
     """Add a reference photo. The item is located with the detector (largest
     confident box that isn't a person); if nothing is found, the centre is used."""
+    await asyncio.to_thread(billing.require, user_id, "my_items")
     rec = await asyncio.to_thread(_recognizer, container)
     settings = container.settings
     data = await image.read(settings.max_upload_bytes + 1)
@@ -100,10 +102,11 @@ async def add_photo(
 
 @router.post("/from-observation", response_model=ItemSampleOut, status_code=status.HTTP_201_CREATED)
 async def from_observation(
-    body: FromObservationRequest, user_id: UserId, container: AppContainer
+    body: FromObservationRequest, user_id: UserId, container: AppContainer, billing: Billing
 ) -> ItemSampleOut:
     """'This is my <name>': relabel a sighting and keep its crop as a reference photo,
     so the same mistake isn't repeated."""
+    await asyncio.to_thread(billing.require, user_id, "my_items")
     rec = await asyncio.to_thread(_recognizer, container)
     memory = container.memory
     name = _clean_name(body.name)

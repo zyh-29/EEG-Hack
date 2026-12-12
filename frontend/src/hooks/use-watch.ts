@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "@/services/api";
+import { api, ApiError } from "@/services/api";
 import type { ChangeEvent, Frame, TrackedObject, WatchPhase } from "@/types";
 
 const INTERVAL_MS = 1000;
@@ -31,6 +31,8 @@ interface Options {
   deviceId: string;
   locationName: string;
   cameraName?: string;
+  /** "station" = phone-as-camera (Home plan and up). */
+  kind?: "browser" | "station";
 }
 
 /**
@@ -38,7 +40,7 @@ interface Options {
  * anything changed; this loop never overlaps requests, so a slow analysis just
  * lowers the frame rate instead of piling up uploads.
  */
-export function useWatch({ capture, deviceId, locationName, cameraName }: Options) {
+export function useWatch({ capture, deviceId, locationName, cameraName, kind = "browser" }: Options) {
   const [running, setRunning] = useState(false);
   const [phase, setPhase] = useState<WatchPhase | null>(null);
   const [motion, setMotion] = useState(0);
@@ -76,7 +78,7 @@ export function useWatch({ capture, deviceId, locationName, cameraName }: Option
         let delay = INTERVAL_MS;
         try {
           const blob = await capture(0.75, MAX_WIDTH);
-          const res = await api.watchFrame(blob, deviceId, location.current, name.current);
+          const res = await api.watchFrame(blob, deviceId, location.current, name.current, kind);
           if (runId.current !== id) return;
           setError(null);
           setLastContact(Date.now());
@@ -108,6 +110,13 @@ export function useWatch({ capture, deviceId, locationName, cameraName }: Option
         } catch (e) {
           if (runId.current !== id) return;
           setError(e instanceof Error ? e.message : "Watch request failed");
+          if (e instanceof ApiError && e.isUpgrade) {
+            // Plan limit (camera count or kind): retrying won't help, so stop.
+            runId.current += 1;
+            setRunning(false);
+            setPhase(null);
+            return;
+          }
           delay = ERROR_BACKOFF_MS;
         }
         const elapsed = performance.now() - started;
@@ -115,7 +124,7 @@ export function useWatch({ capture, deviceId, locationName, cameraName }: Option
       }
     };
     void loop();
-  }, [capture, deviceId]);
+  }, [capture, deviceId, kind]);
 
   const reset = useCallback(async () => {
     await api.resetWatch(deviceId);

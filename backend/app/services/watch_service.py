@@ -28,6 +28,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
 from datetime import UTC, datetime
 
 import numpy as np
@@ -49,6 +50,9 @@ from app.schemas.watch import (
     WatchStatus,
 )
 from app.services.memory_service import MemoryService
+
+if TYPE_CHECKING:
+    from app.services.billing_service import BillingService
 from app.services.vision_service import IGNORED_CLASSES, VisionService, annotate_locations
 from app.utils.image_processing import ValidatedImage, blur_regions, preview_jpeg
 from app.utils.spatial import center_distance, containment, describe_position, iou
@@ -244,6 +248,8 @@ class WatchService:
         self.memory = memory
         self.vision = vision
         self.recognizer: ItemRecognizer | None = None  # set by the container when available
+        # Membership limits (set by the container): which objects to track, My items.
+        self.billing: BillingService | None = None
         self._devices: dict[tuple[str, str], DeviceState] = {}
 
     def _state(self, user_id: str, device_id: str) -> DeviceState:
@@ -279,6 +285,15 @@ class WatchService:
         state.person_present = False
         state.preview = None
         state.retry_after = 0.0
+
+    def active_devices(self, user_id: str, within_seconds: float = 60.0) -> set[str]:
+        """Cameras of this user that sent a frame recently (for plan camera limits)."""
+        now = datetime.now(UTC)
+        return {
+            d
+            for (u, d), st in self._devices.items()
+            if u == user_id and st.last_seen and (now - st.last_seen).total_seconds() <= within_seconds
+        }
 
     def forget(self, user_id: str, device_id: str) -> None:
         """Remove a camera from the list (its stored memories stay)."""
@@ -521,7 +536,7 @@ class WatchService:
         generation = state.generation
         try:
             detections = await self.vision.detect_objects(image.data)
-            if self.recognizer is not None:
+            if self.recognizer is not None and (self.billing is None or self.billing.has(user_id, "my_items")):
                 detections = await self.recognizer.refine(user_id, image.data, detections)
         except Exception as exc:
             logger.exception("Detection failed for device %s", device_id)
@@ -563,6 +578,10 @@ class WatchService:
             ]
         )
 
+        if self.billing is not None:
+            keep = await asyncio.to_thread(self.billing.filter_objects, user_id, [o.name for o in objects])
+            objects = [o for o in objects if o.name in keep]
+
         diff = diff_scene(
             state.scene,
             objects,
@@ -578,7 +597,7 @@ class WatchService:
         if not events:
             return self._response(
                 device_id, state, phase, motion, analyzed=True, person_present=person_present,
-                message="No changes" if not first else "Baseline captured: no tracked objects in view",
+                message=self._quiet_message(user_id, first),
             )
 
         blurred = 0
@@ -642,6 +661,11 @@ class WatchService:
             await asyncio.to_thread(self.memory.discard_frame, user_id, frame)
             raise
         return frame
+
+    def _quiet_message(self, user_id: str, first: bool) -> str:
+        if self.billing is not None and self.billing.tracked_names(user_id) == set():
+            return "No objects picked to watch yet. Choose up to your plan's limit on the Plan page."
+        return "No changes" if not first else "Baseline captured: no tracked objects in view"
 
     def _response(
         self,

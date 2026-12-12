@@ -96,6 +96,43 @@ CREATE TABLE IF NOT EXISTS alert_rules (
     created_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_alert_rules_user_name ON alert_rules (user_id, lower(name));
+
+-- Membership tiers (Whop). One row per Whop membership; the user's tier is the
+-- highest tier among their valid rows.
+CREATE TABLE IF NOT EXISTS whop_memberships (
+    membership_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    tier TEXT NOT NULL,
+    status TEXT NOT NULL,
+    plan_id TEXT,
+    whop_user_id TEXT,
+    current_period_end TEXT,
+    cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
+    manage_url TEXT,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_whop_memberships_user ON whop_memberships (user_id);
+
+CREATE TABLE IF NOT EXISTS question_usage (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_question_usage_user_time ON question_usage (user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS watchlist (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_watchlist_user_name ON watchlist (user_id, lower(name));
+
+CREATE TABLE IF NOT EXISTS webhook_events (
+    id TEXT PRIMARY KEY,
+    type TEXT,
+    received_at TEXT NOT NULL
+);
 """
 
 JSON_COLUMNS = {"metadata", "nearby_objects", "bounding_box", "related_observation_ids", "embedding"}
