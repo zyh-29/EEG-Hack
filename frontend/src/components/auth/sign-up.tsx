@@ -5,18 +5,20 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { authMessage, confirmProblem, emailProblem, MIN_PASSWORD, newPasswordProblem } from "@/lib/auth";
+import { detailsProblem, EMPTY_PROFILE, nameProblem, toMetadata, type ProfileField } from "@/lib/profile";
 import { supabase } from "@/lib/supabase";
 import { AppleButton } from "./apple-button";
 import { EmailSent } from "./email-sent";
-import { ConfirmPasswordField, EmailField, FieldGroup, FormError, NameField, PasswordField } from "./fields";
+import { ConfirmPasswordField, EmailField, FieldGroup, FormError, PasswordField } from "./fields";
+import { NameFields, PhoneField, UseFields } from "./profile-fields";
 import { Screen } from "./screen";
 
-type FieldName = "name" | "email" | "new-password" | "confirm-password";
+type FieldName = ProfileField | "email" | "new-password" | "confirm-password";
 
 export function SignUp() {
   const router = useRouter();
   const hint = useId();
-  const [name, setName] = useState("");
+  const [profile, setProfile] = useState(EMPTY_PROFILE);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -27,9 +29,12 @@ export function SignUp() {
 
   /** The first thing to fix, from the top of the form. */
   const check = (): { field: FieldName; message: string } | null => {
-    if (!name.trim()) return { field: "name", message: "Enter your name." };
+    const badName = nameProblem(profile);
+    if (badName) return badName;
     const badEmail = emailProblem(email);
     if (badEmail) return { field: "email", message: badEmail };
+    const badDetails = detailsProblem(profile);
+    if (badDetails) return badDetails;
     const badPassword = newPasswordProblem(password);
     if (badPassword) return { field: "new-password", message: badPassword };
     const badConfirm = confirmProblem(password, confirm);
@@ -49,7 +54,7 @@ export function SignUp() {
     const { data, error } = await supabase!.auth.signUp({
       email: address,
       password,
-      options: { data: { full_name: name.trim() }, emailRedirectTo: window.location.origin },
+      options: { data: toMetadata(profile), emailRedirectTo: window.location.origin },
     });
     setBusy(false);
     if (error) setProblem({ message: authMessage(error) });
@@ -57,7 +62,7 @@ export function SignUp() {
   };
 
   /** A message goes away as soon as its field is edited. */
-  const edit = (set: (v: string) => void) => (v: string) => {
+  const edit = <T,>(set: (v: T) => void) => (v: T) => {
     set(v);
     setProblem(null);
   };
@@ -83,10 +88,14 @@ export function SignUp() {
   return (
     <Screen title="Create your account" subtitle="What your cameras see stays private to you.">
       <form onSubmit={submit} noValidate className="space-y-5">
+        <NameFields value={profile} onChange={edit(setProfile)} invalid={problem?.field} />
+        <FieldGroup>
+          <EmailField value={email} onChange={edit(setEmail)} invalid={problem?.field === "email"} />
+          <PhoneField value={profile} onChange={edit(setProfile)} invalid={problem?.field} />
+        </FieldGroup>
+        <UseFields value={profile} onChange={edit(setProfile)} invalid={problem?.field} />
         <div className="space-y-2">
           <FieldGroup>
-            <NameField value={name} onChange={edit(setName)} invalid={problem?.field === "name"} />
-            <EmailField value={email} onChange={edit(setEmail)} invalid={problem?.field === "email"} />
             <PasswordField
               kind="new"
               value={password}

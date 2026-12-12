@@ -37,22 +37,8 @@ function Field({ label, onChange, trailing, ...props }: FieldProps) {
   );
 }
 
-export function NameField(props: { value: string; onChange: (v: string) => void; invalid?: boolean }) {
-  return (
-    <Field
-      label="Name"
-      type="text"
-      name="name"
-      autoComplete="name"
-      autoCapitalize="words"
-      spellCheck={false}
-      maxLength={80}
-      placeholder="First and last"
-      value={props.value}
-      onChange={props.onChange}
-      aria-invalid={props.invalid || undefined}
-    />
-  );
+export function TextField({ invalid, ...props }: FieldProps & { invalid?: boolean }) {
+  return <Field type="text" spellCheck={false} aria-invalid={invalid || undefined} {...props} />;
 }
 
 export function EmailField(props: { value: string; onChange: (v: string) => void; invalid?: boolean }) {

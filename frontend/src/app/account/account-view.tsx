@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent, type ReactNode } from "react";
 import { ConfirmPasswordField, EmailHint, FieldGroup, FormError, PasswordField } from "@/components/auth/fields";
+import { NameFields, PhoneField, UseFields } from "@/components/auth/profile-fields";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -9,12 +10,13 @@ import { ListAction, ListGroup, ListRow } from "@/components/ui/list";
 import { useAuth } from "@/hooks/use-auth";
 import { usePlan } from "@/hooks/use-plan";
 import { authMessage, confirmProblem, MIN_PASSWORD, newPasswordProblem } from "@/lib/auth";
+import { detailsProblem, nameProblem, toMetadata } from "@/lib/profile";
 import { supabase } from "@/lib/supabase";
 
-type Sheet = "password" | "delete" | null;
+type Sheet = "details" | "password" | "delete" | null;
 
 export function AccountView() {
-  const { enabled, name, email, hasPassword, signOut } = useAuth();
+  const { enabled, name, email, profile, hasPassword, signOut } = useAuth();
   const [sheet, setSheet] = useState<Sheet>(null);
   const [error, setError] = useState<string | null>(null);
   const [changed, setChanged] = useState(false);
@@ -36,6 +38,9 @@ export function AccountView() {
           <ListGroup title="Signed in as" footer={<span role="status">{changed ? "Your password was changed." : null}</span>}>
             {name && <ListRow label={name} />}
             <ListRow label={email ?? "Your account"} />
+            {profile.phone && <ListRow label="Phone" value={profile.phone} />}
+            {profile.use === "store" && profile.storeName && <ListRow label={profile.storeName} value="Store" />}
+            <ListAction label="Edit Details" onClick={() => setSheet("details")} />
             {hasPassword && <ListAction label="Change Password" onClick={() => setSheet("password")} />}
           </ListGroup>
           <ListGroup footer="Camera phones use your account too. Signing out everywhere stops them within the hour.">
@@ -48,6 +53,9 @@ export function AccountView() {
           </ListGroup>
         </div>
       )}
+      <Dialog open={sheet === "details"} onClose={close} title="Your Details" className="md:max-w-md">
+        <EditDetails onDone={close} />
+      </Dialog>
       <Dialog open={sheet === "password"} onClose={close} title="Change Password" className="md:max-w-md">
         <ChangePassword
           onDone={() => {
@@ -84,6 +92,46 @@ function SheetForm({ onSubmit, children }: { onSubmit: () => Promise<void>; chil
     >
       <EmailHint email={email ?? ""} />
       {children}
+    </form>
+  );
+}
+
+function EditDetails({ onDone }: { onDone: () => void }) {
+  const { profile: saved } = useAuth();
+  const [profile, setProfile] = useState(saved);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<{ field?: string; message: string } | null>(null);
+  const fields = { value: profile, onChange: setProfile, invalid: problem?.field, inSheet: true };
+
+  const submit = async () => {
+    const bad = nameProblem(profile) ?? detailsProblem(profile);
+    setProblem(bad);
+    if (bad) return;
+    setBusy(true);
+    const { error } = await supabase!.auth.updateUser({ data: toMetadata(profile) });
+    setBusy(false);
+    if (error) setProblem({ message: authMessage(error) });
+    else onDone();
+  };
+
+  return (
+    <form
+      noValidate
+      className="space-y-5 px-5 pb-6"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
+    >
+      <NameFields {...fields} />
+      <FieldGroup inSheet>
+        <PhoneField {...fields} />
+      </FieldGroup>
+      <UseFields {...fields} />
+      <FormError>{problem?.message}</FormError>
+      <Button type="submit" variant="primary" className="w-full" loading={busy}>
+        Save
+      </Button>
     </form>
   );
 }

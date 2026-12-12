@@ -18,7 +18,7 @@ export function Privacy() {
     <div className="space-y-8">
       <ListGroup title="What Recall keeps">
         <Item title="Your account">
-          Your name, email address and a scrambled form of your password, or the identifier Apple gives us. Our sign-in provider,
+          Your name, email address and a scrambled form of your password, or the identifier Apple gives us. Also whether you use Recall at home or in a store, the store’s name, and your phone number if you choose to give it. Our sign-in provider,
           Supabase, stores them along with the time, IP address and browser of each sign-in.
         </Item>
         <Item title="Pictures from your cameras">

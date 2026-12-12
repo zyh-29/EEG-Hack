@@ -7,12 +7,14 @@ import { ChooseNewPassword, SignIn } from "@/components/auth/sign-in";
 import { SignedOutPrivacy } from "@/components/auth/signed-out-privacy";
 import { SignUp } from "@/components/auth/sign-up";
 import { Spinner } from "@/components/ui/spinner";
+import { EMPTY_PROFILE, fullName, profileOf, type Profile } from "@/lib/profile";
 import { authEnabled, openedFromResetLink, supabase } from "@/lib/supabase";
 import { api, setAccessToken, setUnauthorizedHandler } from "@/services/api";
 
 interface AuthValue {
   enabled: boolean;
   name: string | null;
+  profile: Profile;
   email: string | null;
   /** False for people who only use Sign in with Apple. */
   hasPassword: boolean;
@@ -24,6 +26,7 @@ interface AuthValue {
 const AuthContext = createContext<AuthValue>({
   enabled: false,
   name: null,
+  profile: EMPTY_PROFILE,
   email: null,
   hasPassword: false,
   signOut: async () => undefined,
@@ -85,7 +88,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AuthValue>(
     () => ({
       enabled: authEnabled,
-      name: (user?.user_metadata.full_name as string | undefined) || null,
+      name: (user && fullName(profileOf(user))) || null,
+      profile: user ? profileOf(user) : EMPTY_PROFILE,
       email: user?.email ?? null,
       hasPassword: user?.identities?.some((i) => i.provider === "email") ?? false,
       signOut,
