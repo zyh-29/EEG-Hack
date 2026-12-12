@@ -202,7 +202,7 @@ export function drawFloor(ctx: CanvasRenderingContext2D, sim: SimState, o: DrawO
     ctx.rotate(cam.dir);
     ctx.fillStyle = c.accent;
     ctx.beginPath();
-    ctx.roundRect(-5 * px, -4 * px, 9 * px, 8 * px, 2 * px);
+    ctx.roundRect(-5 * px, -4 * px, 9 * px, 8 * px, Math.max(0, 2 * px));
     ctx.fill();
     ctx.beginPath();
     ctx.moveTo(4 * px, -2.5 * px);
@@ -288,7 +288,7 @@ export function drawFloor(ctx: CanvasRenderingContext2D, sim: SimState, o: DrawO
 }
 
 function roundRect(ctx: CanvasRenderingContext2D, r: Rect, rad: number) {
-  ctx.roundRect(r.x, r.y, r.w, r.h, Math.min(rad, r.w / 2, r.h / 2));
+  ctx.roundRect(r.x, r.y, r.w, r.h, Math.max(0, Math.min(rad, Math.abs(r.w) / 2, Math.abs(r.h) / 2)));
 }
 
 function furnitureFill(kind: string, dark: boolean): string {
