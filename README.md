@@ -239,8 +239,8 @@ Off by default: everyone who opens Recall shares one local user. To require an a
 
 In the Supabase dashboard:
 
-- **Authentication → URL Configuration:** add the addresses people open Recall at, such as `https://localhost:3000` and `https://<computer-lan-ip>:3000`. Links in emails only return to listed addresses.
-- **Authentication → Emails → SMTP:** connect your own email sender. Supabase's built-in one only delivers to members of your Supabase organization, a few messages an hour.
+- **Authentication → URL Configuration:** already set from `supabase/config.toml`: links in emails open `https://localhost:3000`, the address `scripts/demo.sh` uses on this Mac. Supabase never sends links to plain network addresses such as `https://10.0.0.5:3000`. Someone signing up on a phone can open the link (it confirms the account even though the page after it doesn't load), then sign in. A password reset link has to be opened on the Recall computer. For a hosted site, add its address.
+- **Authentication → Emails → SMTP:** connect your own email sender. Supabase's built-in one only delivers to members of your Supabase organization, a few messages an hour. With your own sender, Supabase also allows custom emails, so they could carry a code to type on a phone.
 - **Authentication → Sign In / Providers → Apple:** the Sign in with Apple button appears in Recall once this is on (needs an Apple Developer account).
 
 For an App Store version, the app already has in-app account deletion, a privacy page at `/privacy`, password AutoFill and sign-up that asks for a name, email, password and home or store (phone is optional; App Review rejects required details the app doesn't need). Still to do for a submission: contact details on the privacy page, a demo account for App Review, revoking Apple's token when an account that uses Sign in with Apple is deleted, and memberships sold in the app, which must follow Apple's in-app purchase rules.
