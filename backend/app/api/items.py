@@ -17,7 +17,7 @@ from PIL import Image
 from app.api.deps import AppContainer, Billing, UserId
 from app.core.errors import ConfigurationError, InvalidImageError, NotFoundError
 from app.schemas.items import FromObservationRequest, ItemList, ItemOut, ItemSampleOut
-from app.services.item_recognizer import ItemRecognizer, crop
+from app.services.item_recognizer import ItemRecognizer, crop, reference_crop
 from app.utils.image_processing import validate_image
 
 logger = logging.getLogger(__name__)
@@ -83,16 +83,7 @@ async def add_photo(
 
     with Image.open(io.BytesIO(validated.data)) as src:
         img = src.convert("RGB")
-    candidates = [
-        d for d in detections
-        if d.name != "person" and d.bounding_box and d.bounding_box.width * d.bounding_box.height >= 0.01
-    ]
-    if candidates:
-        best = max(candidates, key=lambda d: d.confidence * (d.bounding_box.width * d.bounding_box.height) ** 0.5)
-        item = crop(img, best.bounding_box)
-    else:
-        w, h = img.size
-        item = img.crop((int(w * 0.1), int(h * 0.1), int(w * 0.9), int(h * 0.9)))
+    item = reference_crop(img, detections)
     row = await asyncio.to_thread(
         rec.add_sample, user_id, _clean_name(name), item, "photo", container.storage
     )

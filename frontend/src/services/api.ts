@@ -14,6 +14,7 @@ import type {
   MemoryPage,
   MemorySource,
   ObjectHistory,
+  ObjectJourney,
   ObjectList,
   PhotoKind,
   PlaceholderFeature,
@@ -214,6 +215,7 @@ export const api = {
   listObjects: () => request<ObjectList>("/api/objects"),
 
   getObjectHistory: (id: string) => request<ObjectHistory>(`/api/objects/${id}/history`),
+  getObjectJourney: (id: string) => request<ObjectJourney>(`/api/objects/${id}/journey`),
 
   search: (query: string) =>
     request<SearchResponse>("/api/search", {

@@ -144,6 +144,21 @@ The detector knows generic classes ("phone", "computer mouse") and often guesses
 
 A match needs similarity ≥ 0.50 and a 0.10 lead over your next item. On real frames this recognized 85% of sightings from 2 photos per item, with no wrong names and no false claims on other objects. Turn it off with `ITEM_RECOGNITION=false`.
 
+### Check how well it recognises them
+
+Take some new photos (one item in each, the way your cameras see it), sort them into one folder per item named as in My items, and add an `other` folder of things that aren't yours:
+
+```bash
+cd backend
+.venv/bin/python scripts/check_recognition.py ~/Desktop/recall-check
+```
+
+It runs the same detector and matching rule as Watch mode and reports, per item, how many photos were named correctly, given another item's name, or missed. With at least 20 photos of your items and an `other` folder, it also says whether a different matching rule would do better. It only reads: nothing is saved or changed. If My items is empty it compares the photos with each other, which gives a higher score than real use. iPhone HEIC photos need exporting as JPEG first.
+
+## Object journey
+
+Click an item on the dashboard, or **See its journey** on a search result or memory, to follow it through the day: each place it stayed, how long, and a photo. A stop ends with "Gone by" only when a camera recorded the item disappearing. Recall follows items by name, so two mugs share one journey unless yours is taught in My items.
+
 ## Alerts
 
 Click the bell (**Alert me**) on a search result or a My items card. While Recall is open in a browser, you get a toast, and a system notification if the tab is in the background, when that item **moves or disappears** on any camera. Allow notifications when the browser asks. Camera stations (`/station`) never show alerts.
