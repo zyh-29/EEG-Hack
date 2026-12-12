@@ -366,6 +366,36 @@ def scale_from_sizes(measured: list[tuple[str, float, float]]) -> tuple[float | 
 
 
 # --- floor ----------------------------------------------------------------------------
+FLOOR_BIN = 0.05  # m
+FLOOR_SHARE = 0.2  # of the largest level surface's area
+
+
+def floor_height(points: np.ndarray, triangles: np.ndarray) -> float | None:
+    """Height of the floor in an upright scan (meters): the lowest level surface
+    facing up that is big enough. Judged by area: a desk right in front of the
+    camera has many times more points than the floor behind it, which made the
+    desk look like the floor. None without a clear level surface."""
+    if len(triangles) == 0:
+        return None
+    a, b, c = (points[triangles[:, i]] for i in range(3))
+    n = np.cross(b - a, c - a)
+    length = np.linalg.norm(n, axis=1)
+    up = n[:, 1] > 0.9 * np.maximum(length, 1e-12)
+    if length[up].sum() / 2 < 0.1:
+        return None
+    y, area = (a[up, 1] + b[up, 1] + c[up, 1]) / 3, length[up] / 2
+    edges = np.arange(y.min() - 2 * FLOOR_BIN, y.max() + 3 * FLOOR_BIN, FLOOR_BIN)
+    smooth = np.convolve(np.histogram(y, bins=edges, weights=area)[0], [1, 1, 1], mode="same")
+    strong = np.flatnonzero(smooth >= FLOOR_SHARE * smooth.max())
+    first = int(strong[0])
+    while first + 1 < len(smooth) and smooth[first + 1] > smooth[first]:
+        first += 1
+    near = np.abs(y - (edges[first] + edges[first + 1]) / 2) < 1.5 * FLOOR_BIN
+    order = np.argsort(y[near])
+    share = np.cumsum(area[near][order])
+    return float(y[near][order][np.searchsorted(share, share[-1] / 2)])
+
+
 def floor_level(heights: np.ndarray, bins: int = 120) -> float:
     """Height of the lowest substantial horizontal layer (the floor if a camera
     sees it, otherwise the lowest table or shelf)."""

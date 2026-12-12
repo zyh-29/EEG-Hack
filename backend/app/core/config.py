@@ -77,6 +77,8 @@ class Settings(BaseSettings):
     # Live 3D model of the surroundings (Space page). Loads its models on first
     # use and runs only while the page is open.
     space_3d: bool = True
+    space_record_mode: Literal["handheld", "fixed"] = "handheld"
+    space_record_rounds: int = Field(default=0, ge=0, le=60)
     # Inventory: seconds between stock checks of the marked shelves.
     stock_check_seconds: float = Field(default=2.0, ge=0.5, le=3600)
     # Per-item overrides for small/hard objects: "airpods=0.15,keys=0.15"

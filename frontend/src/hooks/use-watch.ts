@@ -90,9 +90,15 @@ export function useWatch({ capture, deviceId, locationName, cameraName, identity
         const started = performance.now();
         let delay = INTERVAL_MS;
         try {
-          const frame = await capture(0.75, MAX_WIDTH);
+          const full = kind === "station" && identity?.fixedRig;
+          const frame = full ? await capture(0.94) : await capture(0.75, MAX_WIDTH);
+          // Bind calibration to capture settings without sending the browser's raw hardware ID.
+          const fingerprint = full ? await crypto.subtle.digest("SHA-256", new TextEncoder().encode(
+            JSON.stringify([...frame.optics, identity.facing, frame.angle, identity.calibrationRef]),
+          )) : null;
           if (run.signal.aborted) return;
           const res = await api.watchFrame(frame.blob, deviceId, location.current, name.current, {
+            ...(fingerprint && { rig_config: Array.from(new Uint8Array(fingerprint), b => b.toString(16).padStart(2, "0")).join("") }),
             capture_session_id: session, frame_sequence: String(++sequence),
             captured_at: frame.capturedAt, frame_width: String(frame.width), frame_height: String(frame.height),
             ...(frame.angle === undefined ? {} : { screen_angle_deg: String(frame.angle) }),

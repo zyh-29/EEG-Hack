@@ -16,6 +16,7 @@ export interface CameraIdentity {
   environmentId: string;
   cameraRole: CameraRole | "";
   calibrationRef: string;
+  fixedRig?: boolean;
 }
 
 const KEY = "recall.camera";
@@ -39,6 +40,7 @@ export function loadIdentity(): CameraIdentity {
           location: v.location ?? "",
           environmentId: v.environmentId ?? "demo",
           cameraRole: v.cameraRole ?? "",
+          fixedRig: v.fixedRig === true,
           calibrationRef: v.calibrationRef ?? "",
           facing: v.facing === "user" ? "user" : "environment",
         };

@@ -42,6 +42,7 @@ async def watch_frame(
     camera_role: Annotated[CameraRole | None, Form()] = None,
     calibration_ref: Annotated[str | None, Form(max_length=120)] = None,
     screen_angle_deg: Annotated[int | None, Form(ge=-360, le=360)] = None,
+    rig_config: Annotated[str | None, Form(pattern=r"^[a-f0-9]{64}$")] = None,
     camera_kind: CameraKind = "browser",
 ) -> WatchFrameResponse:
     """Send every frame here (about 1/s). Cheap unless the scene changed.
@@ -66,7 +67,7 @@ async def watch_frame(
         device_id=device_id, capture_session_id=capture_session_id, frame_sequence=frame_sequence,
         captured_at=captured_at.astimezone(UTC) if captured_at else None, received_at=received_at,
         frame_width=validated.width, frame_height=validated.height, screen_angle_deg=screen_angle_deg,
-        camera_role=camera_role, environment_id=environment_id, calibration_ref=calibration_ref,
+        rig_config=rig_config, camera_role=camera_role, environment_id=environment_id, calibration_ref=calibration_ref,
     )
     return await watch.process(user_id, device_id, validated, location, name, source=source)
 

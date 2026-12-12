@@ -3,11 +3,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Box, Eye, Link2, List, RotateCcw, Search, Smartphone, Unlink, X } from "lucide-react";
+import { Box, Eye, Link2, List, RotateCcw, Search, SlidersHorizontal, Smartphone, Unlink, X } from "lucide-react";
+import { RigSetup } from "./rig-setup";
+import { Diagnostics } from "./diagnostics";
 import { useSpace } from "@/hooks/use-space";
 import { cn } from "@/lib/cn";
 import { titleCase } from "@/lib/format";
-import { CAMERA_COLORS, SpaceScene, type SurfaceStyle, type Viewpoint } from "@/lib/space/scene";
+import { CAMERA_COLORS, defaultLayers, SpaceScene, type SurfaceStyle, type Viewpoint } from "@/lib/space/scene";
 import { shelfColor, shelfStatus } from "@/lib/space/shelves";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -42,6 +44,8 @@ export function SpaceView() {
   const flown = useRef<{ find: string; id: number; position: Vec3; released: boolean } | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const scene = useRef<SpaceScene | null>(null);
+  const [layers, setLayers] = useState(defaultLayers);
+  const [advanced, setAdvanced] = useState(false); // calibration and diagnostics
   const [unsupported, setUnsupported] = useState(false);
   const [style, setStyle] = useState<SurfaceStyle>("model");
   const [viewpoint, setViewpoint] = useState<Viewpoint>("orbit");
@@ -74,6 +78,7 @@ export function SpaceView() {
   useEffect(() => {
     if (state) scene.current?.update(state, names);
   }, [state, names]);
+  useEffect(() => { if (state) scene.current?.setLayers(layers, state); }, [state, layers]);
   useEffect(() => scene.current?.setStyle(style), [style]);
   useEffect(() => scene.current?.setSelected(selected), [selected]);
 
@@ -112,7 +117,7 @@ export function SpaceView() {
         <div>
           <h1 className="text-[1.75rem] leading-tight font-bold tracking-tight">3D space</h1>
           <StatusLine state={state} reconnecting={!!error} />
-          {style === "model" && !find && walked && <ScanHint state={state} />}
+          {style === "model" && !find && walked && state?.mode !== "fixed" && <ScanHint state={state} />}
           {find && (
             <Finding
               name={find}
@@ -150,6 +155,15 @@ export function SpaceView() {
             title="Throw this model away and rebuild it from what the cameras see now"
             icon={<RotateCcw className="size-4" />}
             onClick={() => void reset().catch(() => undefined)}
+          />
+          <Button
+            size="sm"
+            className="bg-bar! px-2.5! ring-1 ring-border backdrop-blur-xl"
+            aria-label="Advanced"
+            aria-expanded={advanced}
+            title="Fixed rig setup and diagnostics"
+            icon={<SlidersHorizontal className="size-4" />}
+            onClick={() => setAdvanced((v) => !v)}
           />
         </div>
       </div>
@@ -195,7 +209,23 @@ export function SpaceView() {
         </>
       )}
 
-      {picked && <Details object={picked} names={names} onClose={() => setSelected(null)} />}
+      {/* Beside the model, not over it: the layer switches change what it shows. */}
+      {advanced && (
+        <aside
+          aria-label="Advanced"
+          className="animate-fade-in absolute inset-x-4 bottom-4 z-20 max-h-[60%] overflow-y-auto rounded-2xl bg-bar p-4 text-xs ring-1 ring-border backdrop-blur-xl md:top-24 md:bottom-auto md:left-auto md:w-96 md:max-h-[calc(100%-8rem)]"
+        >
+          <div className="mb-2 flex items-center justify-between">
+            <h2 className="text-base font-semibold">Advanced</h2>
+            <button type="button" onClick={() => setAdvanced(false)} aria-label="Close advanced" className="rounded-full p-1.5 text-muted hover:bg-white/10 hover:text-fg">
+              <X className="size-4" />
+            </button>
+          </div>
+          <RigSetup state={state} />
+          {state && <Diagnostics state={state} layers={layers} onChange={setLayers} />}
+        </aside>
+      )}
+      {picked && !advanced && <Details object={picked} names={names} onClose={() => setSelected(null)} />}
     </div>
   );
 }
@@ -284,12 +314,12 @@ function StatusLine({ state, reconnecting }: { state: SpaceState | null; reconne
         <span
           className="text-subtle max-md:hidden"
           title={
-            state.scale_source === "objects"
+            state.mode === "fixed" ? "Measured camera poses. Depth anchored at the board only." : state.scale_source === "objects"
               ? `Sizes are estimated from ${state.scale_references} sightings of things with a known size, like laptops and mugs.`
               : "Nothing with a known size is in view yet, so distances are a guess."
           }
         >
-          {state.scale_source === "objects" ? "Estimated scale" : "Scale unknown"} · 1 square = 0.5 m
+          {state.mode === "fixed" ? "Fixed rig · experimental depth" : state.scale_source === "objects" ? "Estimated scale" : "Scale unknown"} · 1 square = 0.5 m
         </span>
       )}
     </p>

@@ -113,6 +113,8 @@ class DeviceState:
     # Live view: the newest frame (memory only, never stored) and its blurred JPEG.
     latest: ValidatedImage | None = None
     latest_seq: int = 0
+    live_source: FrameSource | None = None
+    rig_image: ValidatedImage | None = None
     live_jpeg: tuple[int, bytes] | None = None
     live_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     viewer_until: float = 0.0  # monotonic; someone watched the live view recently
@@ -131,6 +133,7 @@ class LiveImage:
     location_name: str | None
     seq: int
     image: ValidatedImage
+    source: FrameSource | None = None
 
 
 @dataclass(frozen=True)
@@ -391,6 +394,15 @@ class WatchService:
         if state is None:
             return False
         state.last_seen = datetime.now(UTC)
+        # A live JPEG has its own receive time and dimensions. Never borrow
+        # an analysis frame's timestamp, orientation or sequence.
+        previous = state.latest_received
+        state.live_source = FrameSource(
+            device_id=device_id, received_at=state.last_seen,
+            frame_width=image.width, frame_height=image.height,
+            camera_role=previous.camera_role if previous else None,
+            environment_id=previous.environment_id if previous else None,
+        )
         self._publish(state, image)
         return time.monotonic() < state.viewer_until
 
@@ -405,8 +417,19 @@ class WatchService:
             if (now - st.last_seen).total_seconds() > LIVE_VIEWER_SECONDS:
                 continue
             st.viewer_until = time.monotonic() + LIVE_VIEWER_SECONDS
-            out.append(LiveImage(device_id, st.name, st.location_name, st.latest_seq, st.latest))
+            out.append(LiveImage(device_id, st.name, st.location_name, st.latest_seq, st.latest, st.live_source))
         return out
+
+    def rig_images(self, user_id: str, environment: str) -> list[LiveImage]:
+        """Only full-resolution analysis frames. Live JPEGs never carry calibration."""
+        now = datetime.now(UTC)
+        out = []
+        for (uid, device), st in self._devices.items():
+            src = st.latest_received
+            if (uid == user_id and src and src.environment_id == environment and src.camera_role
+                    and st.rig_image and (now - src.received_at).total_seconds() <= LIVE_VIEWER_SECONDS):
+                out.append(LiveImage(device, st.name, st.location_name, st.frames_received, st.rig_image, src))
+        return sorted(out, key=lambda c: c.source.camera_role)
 
     def newest_frames(self) -> list[CameraFrame]:
         """Newest frame of every online camera, without counting as a live viewer."""
@@ -558,7 +581,8 @@ class WatchService:
                 state.session_id, state.sequence = session, None
             if sequence is not None:
                 state.sequence = sequence
-        state.latest_received = source
+        state.rig_image = image if source.rig_config else None
+        state.latest_received = state.live_source = source
         state.last_seen = datetime.now(UTC)
         state.frames_received += 1
         self._publish(state, image)

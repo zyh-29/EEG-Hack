@@ -240,6 +240,7 @@ export interface FrameSource {
   calibration_ref: string | null;
   calibration_status: "uncalibrated";
   screen_angle_deg: number | null;
+  rig_config?: string | null;
 }
 
 /** Multipart text fields emitted by the browser capture loop. */
@@ -253,6 +254,7 @@ export interface CaptureMetadata {
   environment_id?: string;
   calibration_ref?: string;
   screen_angle_deg?: string;
+  rig_config?: string;
 }
 
 export interface SpatialObservation {
@@ -386,6 +388,24 @@ export interface PlaceholderFeature {
 export type Vec3 = [number, number, number];
 
 export interface SpaceCamera {
+  camera_role?: string | null;
+  environment_id?: string | null;
+  online?: boolean;
+  receiving?: boolean;
+  resolution?: [number, number] | null;
+  sequence?: number | null;
+  frame_sequence?: number | null;
+  captured_at?: string | null;
+  age_s?: number | null;
+  alignment_error?: number | null;
+  calibration?: string | null;
+  depth_scale?: number | null;
+  scale_mad?: number | null;
+  scale_change?: number | null;
+  cross_error?: number | null;
+  pose_error_px?: number | null;
+  triangles?: number;
+  tracking?: boolean;
   device_id: string;
   name: string | null;
   location_name: string | null;
@@ -458,11 +478,33 @@ export interface SpaceShelf {
   corners: [Vec3, Vec3, Vec3, Vec3];
 }
 
+export type RigAction = "status" | "lens" | "reset_lens" | "pose" | "start" | "handheld";
+
+export interface RigStatus {
+  environment: string;
+  rounds: number;
+  cameras: {
+    device: string; role: string; size: number[]; samples: number; mismatch: boolean;
+    lens: { k: number[][]; rms_px: number; distortion: number[] } | null;
+    pose: { c2w: number[][]; worst_px: number; height: number } | null;
+  }[];
+}
+
 export interface SpaceState {
+  mode?: string;
+  environment_id?: string | null;
+  scale_factor?: number | null;
+  scale_objects?: string[];
+  world_up?: Vec3 | null;
+  floor_level?: number | null;
+  keyframes?: number;
+  placed_count?: number;
+  map_ms?: number | null;
+  supports?: SpaceLayout["tables"];
   status: "off" | "loading" | "no_cameras" | "searching" | "live" | "error";
   message: string;
   map_version: number;
-  scale_source: "objects" | "assumed";
+  scale_source: "objects" | "assumed" | "board";
   scale_references: number;
   update_ms: number | null;
   cameras: SpaceCamera[];

@@ -19,6 +19,14 @@ from app.repositories.base import Row
 logger = logging.getLogger(__name__)
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS camera_calibrations (
+    user_id TEXT NOT NULL,
+    environment_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    metadata TEXT NOT NULL,
+    PRIMARY KEY (user_id, environment_id, device_id)
+);
+
 CREATE TABLE IF NOT EXISTS objects (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,

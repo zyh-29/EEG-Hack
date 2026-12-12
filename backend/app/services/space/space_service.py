@@ -1,7 +1,7 @@
 """The live 3D space: cameras in, one shared model of the surroundings out.
 
 Runs only while someone has the Space page open (the page polls `state`, which
-keeps the loop alive); otherwise it costs nothing. Everything stays in memory:
+keeps the loop alive); otherwise it costs nothing. Unless explicitly recording in local development, everything stays in memory:
 no images, maps or people are stored.
 
 Each round:
@@ -22,6 +22,8 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 import numpy as np
 from PIL import Image
@@ -42,8 +44,10 @@ from app.schemas.vision import DetectedObject
 from app.services.item_recognizer import ItemRecognizer
 from app.services.space import coverage
 from app.services.space.geometry import (
+    KNOWN_SIZES,
     Similarity,
     estimate_up,
+    floor_height,
     floor_level,
     scale_from_sizes,
     upright_rotation,
@@ -61,10 +65,15 @@ from app.services.space.objects import (
     lift,
     longest_side,
     merge_sightings,
+    refine_centers,
 )
 from app.services.space.shelves import TRUSTED_STATES, panel
 from app.services.vision_service import VisionService
-from app.services.watch_service import LiveImage, WatchService
+from app.services.watch_service import LIVE_VIEWER_SECONDS, LiveImage, WatchService
+from app.services.space.recording import Recorder
+
+if TYPE_CHECKING:
+    from app.services.space.rig import RigDraft
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +138,13 @@ class Session:
     message: str = "Starting"
     update_ms: float | None = None
     error_count: int = 0
+    map_ms: float | None = None
+    scale_objects: list[str] = field(default_factory=list)
+    triangles: dict[str, int] = field(default_factory=dict)
+    recorder: Recorder | None = None
+    environment: str | None = None
+    draft: RigDraft | None = None
+    calibration_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 class SpaceService:
@@ -147,6 +163,8 @@ class SpaceService:
         self.recognizer = recognizer
         self.list_shelves: Callable[[str], list[ShelfOut]] | None = None  # from Inventory
         self._sessions: dict[str, Session] = {}
+        self._record = (settings.space_record_rounds if settings and settings.app_env == "development"
+                        and settings.storage_mode == "local" else 0)
 
     @property
     def enabled(self) -> bool:
@@ -165,19 +183,65 @@ class SpaceService:
             s.task = asyncio.create_task(self._run(user_id, s))
         now = time.monotonic()
         objects, tables = arrange([t for t in s.tracks if worth_showing(t)], s.layout)
+        cameras = self._diagnostics(user_id, s)
+        supports = _layout_out(s.layout, s.layout.slabs)
         return SpaceState(
+            mode="fixed" if s.environment else "handheld", environment_id=s.environment,
+            scale_factor=s.frame.scale if s.frame else None,
+            scale_objects=s.scale_objects,
+            floor_level=float(-s.frame.translation[1] / s.frame.scale) if s.frame else None,
+            world_up=_vec(s.frame.rotation[1]) if s.frame else None,
+            keyframes=len(s.map.keyframes), map_ms=s.map_ms,
+            placed_count=sum(c.placed for c in cameras),
+            supports=supports.tables if supports else [],
             status=s.status,  # type: ignore[arg-type]
             message=s.message,
             map_version=s.map_version,
-            scale_source="objects" if s.scale_references else "assumed",
+            scale_source="board" if s.environment else "objects" if s.scale_references else "assumed",
             scale_references=s.scale_references,
             update_ms=s.update_ms,
-            cameras=s.cameras,
+            cameras=cameras,
             objects=[_object_out(t, now) for t in objects],
             shelves=_shelves_out(s),
             layout=_layout_out(s.layout, tables),
             coverage=s.coverage,
         )
+
+    def _diagnostics(self, user_id: str, s: Session) -> list[SpaceCamera]:
+        # Snapshot placement and tracking refer to the last solved round.
+        # Mesh counts refer to the last published surface, even for offline phones.
+        solved = {c.device_id: c for c in s.cameras}
+        now = datetime.now(UTC)
+        out = []
+        for info in self.watch.cameras(user_id).cameras:
+            if s.environment and (not info.latest_received or info.latest_received.environment_id != s.environment):
+                continue
+            c = solved.get(info.device_id)
+            if c is None:
+                c = SpaceCamera(device_id=info.device_id, name=info.name, placed=False)
+                source = info.latest_received
+                if source:
+                    c.camera_role, c.environment_id = source.camera_role, source.environment_id
+                    c.calibration = source.calibration_status
+                    c.resolution = (source.frame_width, source.frame_height)
+                    c.frame_sequence = source.frame_sequence
+                    c.captured_at, c.received_at = source.captured_at, source.received_at
+                    if s.environment and c.device_id in s.map.profiles:
+                        c.calibration = "saved · awaiting verification"
+            else:
+                c = c.model_copy()
+            c.online = info.online
+            c.receiving = bool(info.last_seen and (now - info.last_seen).total_seconds() <= LIVE_VIEWER_SECONDS)
+            if c.received_at:
+                c.age_s = round(max(0, (now - c.received_at).total_seconds()), 2)
+            if s.environment:
+                c.receiving = bool(info.latest_received.rig_config and
+                                   (now - info.latest_received.received_at).total_seconds() <= LIVE_VIEWER_SECONDS)
+            if not c.receiving:
+                c.placed = c.tracking = False
+            c.triangles = s.triangles.get(c.device_id, 0)
+            out.append(c)
+        return out
 
     def surface(self, user_id: str) -> tuple[int, bytes]:
         s = self._sessions.get(user_id)
@@ -187,7 +251,10 @@ class SpaceService:
         """Forget the model; it is rebuilt from the next images."""
         s = self._sessions.get(user_id)
         if s is not None:
-            self._restart(s)
+            if s.environment:
+                self.switch_mode(user_id, s.environment, s.map.profiles)
+            else:
+                self._restart(s)
 
     async def close(self) -> None:
         for s in self._sessions.values():
@@ -198,15 +265,34 @@ class SpaceService:
         s = self._sessions.get(user_id)
         if s is None:
             if len(self._sessions) >= MAX_SESSIONS:
-                idle = [u for u, x in self._sessions.items() if x.task is None or x.task.done()]
+                idle = [u for u, x in self._sessions.items() if not x.environment and (x.task is None or x.task.done())]
                 if idle:
                     del self._sessions[min(idle, key=lambda u: self._sessions[u].viewer_until)]
             s = self._sessions[user_id] = Session(SpaceMap(self.model))
+            if self._record:
+                s.recorder = Recorder(self._record)
+                self._record = 0  # one bounded session per backend start
         return s
+
+    def switch_mode(self, user_id: str, environment=None, profiles=None):
+        # Never let an old worker publish into a different coordinate system.
+        old = self._session(user_id)
+        if old.task:
+            old.task.cancel()
+        if environment:
+            from app.services.space.fixed_map import FixedMap
+            mapping = FixedMap(self.model, profiles)
+        else:
+            mapping = SpaceMap(self.model)
+        self._sessions[user_id] = Session(
+            mapping, environment=environment, draft=old.draft, layout=Layout(fixed=bool(environment)),
+            calibration_lock=old.calibration_lock, map_version=old.map_version+1, recorder=old.recorder,
+        )
 
     def _restart(self, s: Session) -> None:
         # Replaced, not cleared: a round still running in a thread keeps the old objects.
         s.map, s.tracker, s.layout = SpaceMap(self.model), Tracker(), Layout()
+        s.map_ms, s.scale_objects, s.triangles = None, [], {}
         s.frame = s.origin = s.forward = None
         s.votes.clear()
         s.table_tops.clear()
@@ -262,6 +348,14 @@ class SpaceService:
     async def _round(self, user_id: str, s: Session) -> None:
         if self.list_shelves is not None:
             s.shelves = self.list_shelves(user_id)
+        if s.environment:
+            try:
+                await self._fixed_round(user_id, s)
+                s.error_count = 0
+            except ValueError as exc:
+                s.status, s.message = "searching", str(exc)
+                s.cameras, s.tracks = [], []
+            return
         live = self.watch.live_images(user_id)[:MAX_CAMERAS]
         if not live:
             s.status, s.message = "no_cameras", "No camera is online."
@@ -310,6 +404,40 @@ class SpaceService:
     async def _detect_all(self, user_id: str, live: list[LiveImage]):
         return live, [await self._detect(user_id, c) for c in live]
 
+    async def _fixed_round(self, user_id: str, s: Session):
+        from app.services.space.fixed_map import rectify
+        from app.services.space.rig import validate_group
+
+        live = self.watch.rig_images(user_id, s.environment)
+        validate_group(live, s.environment)
+        if any(s.last_seq.get(c.device_id) == c.seq for c in live):
+            return
+        s.last_seq = {c.device_id: c.seq for c in live}
+        started = time.monotonic()
+        corrected = await asyncio.to_thread(rectify, live, s.map.profiles, s.environment)
+        detections = [await self._detect(user_id, c) for c in corrected]
+        s.cameras, s.tracks, placed = await asyncio.to_thread(self.solve_together, s, corrected, detections)
+        s.update_ms = round(1000 * (time.monotonic() - started), 1)
+        if placed:
+            s.status, s.message = "live", ""
+        else:
+            s.status, s.message = "searching", "Not enough reliable depth to build a surface."
+
+    def solve_together(self, s: Session, live: list[LiveImage], detections: list[list[DetectedObject]]):
+        """Map and objects from the same frames, in that order: fixed rigs (which
+        mask people before measuring) and offline replay."""
+        now = time.monotonic()
+        for c, found in zip(live, detections, strict=True):
+            s.people[c.device_id] = (now, _people_boxes(found))
+        try:
+            mapped = self._map(s, live)
+        except ValueError as exc:
+            if s.environment and s.recorder:
+                failed = [_camera_out(c, None, None) for c in live]
+                self._record_round(s, live, detections, failed, {}, [], str(exc))
+            raise
+        return self._solve(s, live, mapped, (live, detections))
+
     async def _detect(self, user_id: str, camera: LiveImage) -> list[DetectedObject]:
         found = await self.vision.detect_objects(camera.image.data)
         if self.recognizer is not None:
@@ -351,16 +479,15 @@ class SpaceService:
         if detected is not None:
             seen_live, detections = detected
             for c, found in zip(seen_live, detections, strict=True):
-                s.people[c.device_id] = (now, [
-                    (b.x, b.y, b.width, b.height)
-                    for d in found
-                    if d.name == "person" and d.confidence >= PEOPLE_MASK_CONFIDENCE and (b := d.bounding_box)
-                ])  # fmt: skip
+                s.people[c.device_id] = (now, _people_boxes(found))
             kept = [clean_detections([d for d in found if self._reportable(d)]) for found in detections]
             then = {c.device_id: p for c in seen_live if (p := s.poses.get((c.device_id, c.seq))) is not None}
-            self._collect_scale(s, seen_live, kept, then)
+            if not s.environment:  # a fixed rig's scale comes from its board
+                self._collect_scale(s, seen_live, kept, then)
         if result.placed and (s.frame is None or (s.map_dirty and now - s.last_map_at > MAP_SECONDS)):
+            rebuilding = time.monotonic()
             self._rebuild(s, space_map, tracker, layout)
+            s.map_ms = round(1000 * (time.monotonic() - rebuilding), 2)
             s.last_map_at, s.map_dirty = now, False
 
         def view_of(p):
@@ -378,20 +505,46 @@ class SpaceService:
                 t.visible, t.cameras = False, set()
         elif detected is not None and s.frame is not None:
             looked: dict[str, View] = {}
-            per_camera = []
+            per_camera, observations = [], []
             for c, found in zip(seen_live, kept, strict=True):
                 p = s.poses.get((c.device_id, c.seq))
                 if p is None:
                     continue
                 view = looked[c.device_id] = view_of(p)
-                per_camera.append([x for d in found if (x := lift(d, view, c.device_id)) is not None])
-            self._check_floor(s, per_camera)
+                lifted = [(x, d.bounding_box, view) for d in found if (x := lift(d, view, c.device_id)) is not None]
+                per_camera.append([x for x, _, _ in lifted])
+                observations += lifted
+            if s.environment:
+                refine_centers(observations)
+            else:
+                self._check_floor(s, per_camera)
             if looked:
                 seen = merge_sightings(per_camera)
                 face_tables(seen)
                 tracks = tracker.update(seen, list(looked.values()), now)
         cameras = [_camera_out(c, views.get(c.device_id), result.placed.get(c.device_id)) for c in live]
+        for camera in cameras:
+            if s.environment:
+                camera.calibration = "board verified"
+                for name, value in space_map.metrics[camera.device_id].items():
+                    setattr(camera, name, value)
+            camera.alignment_error = space_map.alignment.get(camera.device_id)
+            camera.tracking = any(t.visible and camera.device_id in t.cameras for t in tracker.tracks)
+            camera.triangles = s.triangles.get(camera.device_id, 0)
+        if detected is not None:
+            found = {c.device_id: x for c, x in zip(seen_live, detected[1], strict=True)}
+            self._record_round(s, live, [found.get(c.device_id, []) for c in live], cameras, result.placed, tracks)
         return cameras, list(tracks), bool(views)
+
+    def _record_round(self, s, live, detections, cameras, placed, tracks, rejected=None):
+        mode = "fixed" if s.environment else "handheld"
+        if s.recorder and self.settings.space_record_mode == mode:
+            try:
+                s.recorder.write(live, detections, cameras, placed, s.frame, tracks, s.layout,
+                                 s.map.profiles if s.environment else None, rejected)
+            except Exception:
+                logger.exception("Stopping local 3D recording")
+                s.recorder = None
 
     def _reportable(self, d: DetectedObject) -> bool:
         if d.name == "person":
@@ -436,6 +589,10 @@ class SpaceService:
         if len(points) < 100:
             return
         poses = space_map.camera_poses()
+        if s.environment:
+            s.frame = Similarity.identity()
+            self._publish_surface(s, space_map, surface, poses, tracker, layout)
+            return
         up, _ = estimate_up(points, poses)
         scale, references = scale_from_sizes(list(s.votes))
         if scale is None:
@@ -445,19 +602,34 @@ class SpaceService:
         if s.origin is None:
             s.origin, s.forward = np.median(points, axis=0), poses[0][:3, 2].copy()
         rotation = upright_rotation(up, s.forward)
-        level = floor_level((points @ rotation.T)[:, 1])
+        upright = scale * (points @ rotation.T)
+        level = floor_height(upright, surface.triangles)
+        level = floor_level(upright[:, 1]) if level is None else level
         shift = -scale * (rotation @ s.origin)
-        shift[1] = s.above_floor - scale * level
+        shift[1] = s.above_floor - level
         frame = Similarity(scale, rotation, shift)
         if s.frame is not None:
             tracker.transform(s.frame.inverse().then(frame))
+        s.scale_objects = sorted({n for n, size, _ in s.votes if n in KNOWN_SIZES and size > 1e-6})
         s.frame, s.scale_references = frame, references
         placed = Surface(frame.points(points), surface.colors, surface.triangles)
+        self._publish_surface(s, space_map, placed, poses, tracker, layout)
+
+    def _publish_surface(self, s, space_map, placed, poses, tracker, layout):
+        s.triangles = getattr(space_map, "triangles_by_device", {}).copy()
         layout.update(placed, tracker.tracks)
-        cameras = np.array([frame.points(p[:3, 3]) for p in poses])
+        cameras = np.array([s.frame.points(p[:3, 3]) for p in poses])
         s.coverage = _coverage_out(coverage.measure(placed, cameras, layout))
         s.map_bytes = pack_surface(placed)
         s.map_version += 1
+
+
+def _people_boxes(found: list[DetectedObject]) -> list[tuple[float, float, float, float]]:
+    return [
+        (b.x, b.y, b.width, b.height)
+        for d in found
+        if d.name == "person" and d.confidence >= PEOPLE_MASK_CONFIDENCE and (b := d.bounding_box)
+    ]
 
 
 def pack_surface(s: Surface) -> bytes:
@@ -479,6 +651,12 @@ def _vec(v: np.ndarray) -> tuple[float, float, float]:
 
 def _camera_out(c: LiveImage, view: View | None, placement) -> SpaceCamera:
     out = SpaceCamera(device_id=c.device_id, name=c.name, location_name=c.location_name, placed=view is not None)
+    out.sequence = c.seq
+    out.resolution = (c.image.width, c.image.height)
+    if source := c.source:
+        out.camera_role, out.environment_id = source.camera_role, source.environment_id
+        out.captured_at, out.received_at = source.captured_at, source.received_at
+        out.frame_sequence, out.calibration = source.frame_sequence, source.calibration_status
     if view is None:
         return out
     h, w = view.depth.shape

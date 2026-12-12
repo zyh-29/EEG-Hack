@@ -40,7 +40,7 @@ export function useCamera() {
   }, []);
 
   /** Returns true once the stream is live. `facing`: back ("environment") or front ("user") camera. */
-  const start = useCallback(async (facing: "environment" | "user" = "environment"): Promise<boolean> => {
+  const start = useCallback(async (facing: "environment" | "user" = "environment", full = false): Promise<boolean> => {
     const id = ++generation.current;
     if (!window.isSecureContext) {
       setError("Camera access requires a secure context. Open the trusted HTTPS address for this computer’s LAN IP.");
@@ -56,7 +56,7 @@ export function useCamera() {
     setStatus("starting");
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: facing },
+        video: { width: { ideal: full ? 1920 : 1280 }, height: { ideal: full ? 1080 : 720 }, facingMode: facing },
         audio: false,
       });
       if (generation.current !== id) {
@@ -104,13 +104,17 @@ export function useCamera() {
     canvas.height = Math.round(video.videoHeight * scale);
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("Canvas is not supported in this browser.");
+    const track = streamRef.current.getVideoTracks()[0];
+    const settings = track.getSettings() as MediaTrackSettings & { zoom?: number; resizeMode?: string };
+    const optics = [settings.deviceId || track.id, settings.facingMode, settings.zoom,
+      settings.resizeMode, video.videoWidth, video.videoHeight];
     const capturedAt = new Date().toISOString();
     const angle = window.screen.orientation?.angle;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
     const blob = await new Promise<Blob>((resolve, reject) =>
       canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Could not encode frame."))), "image/jpeg", quality),
     );
-    return { blob, capturedAt, angle, width: canvas.width, height: canvas.height };
+    return { blob, optics, capturedAt, angle, width: canvas.width, height: canvas.height };
   }, []);
 
   const capture = useCallback(async (quality?: number, maxWidth?: number) =>

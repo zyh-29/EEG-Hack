@@ -46,7 +46,33 @@ interface CameraMark {
  * state, and this eases everything toward it so motion stays smooth even though
  * the backend updates only a few times per second.
  */
+export const defaultLayers = {
+  cameras: true, directions: true, axes: false, ground: false, supports: false, boxes: false,
+};
+export type Layers = typeof defaultLayers;
+
 export class SpaceScene {
+  private debug = new THREE.Group();
+  private layers = defaultLayers;
+
+  setLayers(layers: Layers, state: SpaceState) {
+    this.layers = layers;
+    disposeTree(this.debug);
+    this.debug.clear();
+    if (layers.axes) this.debug.add(new THREE.AxesHelper(1));
+    if (layers.ground) this.debug.add(new THREE.GridHelper(12, 24));
+    const box = (p: number[], size: number[], yaw: number, color: number) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(...size), new THREE.MeshBasicMaterial({ color, wireframe: true }));
+      mesh.rotation.y = yaw;
+      mesh.position.set(p[0], p[1] + size[1] / 2, p[2]);
+      this.debug.add(mesh);
+    };
+    if (layers.boxes) for (const o of state.objects) box(o.position, o.size, o.yaw, 0xfbbf24);
+    if (layers.supports) for (const s of state.supports ?? []) {
+      box([s.position[0], s.size[1], s.position[2]], [s.size[0], 0.01, s.size[2]], s.yaw, 0x4ade80);
+    }
+  }
+
   onSelect: (id: number | null) => void = () => {};
   /** The user moved the view by hand. */
   onSteer: () => void = () => {};
@@ -67,6 +93,7 @@ export class SpaceScene {
   private viewpoint: Viewpoint = "orbit";
   private selected: number | null = null;
   private framed = false;
+  private scanning = false;
   private steered = false; // the user took over the view; stop re-framing it
   private flight: { position: THREE.Vector3; target: THREE.Vector3 } | null = null;
   private sun = new THREE.DirectionalLight(0xffffff, 2.4);
@@ -107,7 +134,7 @@ export class SpaceScene {
     );
     ground.position.y = -0.04;
     ground.receiveShadow = true;
-    this.scene.add(ground, this.room.group);
+    this.scene.add(ground, this.room.group, this.debug);
     this.room.solid.add(this.coverage.group); // the Model view only
 
     this.camera.position.set(2.5, 2.4, 3.5);
@@ -161,7 +188,10 @@ export class SpaceScene {
 
     this.shelves.update(state.shelves ?? []);
     this.room.update(state.layout);
-    this.coverage.update(state.coverage ?? null);
+    // The unscanned sides only matter to someone walking around with the camera.
+    if (!state.cameras.some((c) => c.placed)) this.scanning = false;
+    else if (state.cameras.some((c) => c.placed && c.moving)) this.scanning = true;
+    this.coverage.update(this.scanning ? (state.coverage ?? null) : null);
 
     const present = new Set<string>();
     state.cameras.forEach((c, i) => {
@@ -513,7 +543,11 @@ export class SpaceScene {
 
   private moveView(ease: (rate: number) => number): void {
     const through = this.cameras.get(this.viewpoint);
-    for (const m of this.cameras.values()) m.root.visible = m !== through;
+    for (const m of this.cameras.values()) {
+      m.root.visible = m !== through && (this.layers.cameras || this.layers.directions);
+      m.root.children[0].visible = this.layers.cameras;
+      m.root.children[1].visible = m.root.children[2].visible = this.layers.directions;
+    }
     if (through) {
       this.camera.position.lerp(through.root.position, ease(6));
       this.camera.quaternion.slerp(through.root.quaternion, ease(6));
@@ -578,7 +612,7 @@ export class SpaceScene {
       e.label.style.background = chosen ? "rgba(124,140,255,0.35)" : "rgba(15,15,18,0.72)";
     }
     for (const m of this.cameras.values()) {
-      const at = m.root.visible ? spot(m.root.position.clone().add(new THREE.Vector3(0, 0.1, 0))) : null;
+      const at = m.root.visible && this.layers.cameras ? spot(m.root.position.clone().add(new THREE.Vector3(0, 0.1, 0))) : null;
       m.label.style.display = at ? "" : "none";
       if (at) m.label.style.transform = `translate(${at[0].toFixed(1)}px, ${(at[1] - 18).toFixed(1)}px) translateX(-50%)`;
     }

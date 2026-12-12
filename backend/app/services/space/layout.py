@@ -73,6 +73,8 @@ class Layout:
     walls: list[Wall] = field(default_factory=list)
     slabs: list[Slab] = field(default_factory=list)
     floor: tuple[np.ndarray, np.ndarray] | None = None  # lo, hi (room axes)
+    fixed: bool = False
+    patches: np.ndarray = field(default_factory=lambda: np.empty((0, 3)))
     _ids: Iterable[int] = field(default_factory=lambda: count(1))
 
     def to_room(self, xz: np.ndarray) -> np.ndarray:
@@ -112,6 +114,8 @@ class Layout:
         walls = join_corners(find_walls(xz[upright], centers[upright, 1], n[upright], areas[upright]))
         self.walls = self._carry(self.walls, walls, same_wall, ease_wall)
         level = np.abs(normals[:, 1]) > LEVEL
+        if self.fixed:
+            self.patches = centers[level & (areas > 1e-6)]
         chairs = [t.position[[0, 2]] for t in tracks if t.name == "chair" and t.hits >= 3]
         chairs = self.to_room(np.array(chairs)) if chairs else None
         slabs = find_slabs(xz[level], centers[level, 1], areas[level], chairs)
@@ -324,6 +328,10 @@ def ease_slab(old: Slab, new: Slab, t: float = 0.4) -> Slab:
 # --- objects on the layout -----------------------------------------------------------
 UNDER_TABLES = {"backpack", "handbag", "box", "potted plant"}  # may well stand on the floor below one
 SHELVES = {"cabinet", "bookshelf"}
+SOFT = {"bed": 1.0, "couch": 1.0}  # stand on the floor; highest believable top, m
+HUNG = 1.2  # m: a cabinet starting above this hangs on the wall
+SAME_PLACE = 0.4  # share of a footprint inside another: both can't be there
+EDGE_REACH = 0.35  # m: an item this far beside a tabletop, at its height, is on it
 SEAT_GAP = 0.22  # m from a table edge to where a seated person's middle is
 STUB_GAP = 0.3  # m
 SUPPORTS = {"table", "cabinet", "bookshelf"}
@@ -341,10 +349,17 @@ def arrange(tracks: list[Track], layout: Layout) -> tuple[list[Track], list[Slab
     loose, taken = list(layout.slabs), []
     out: list[Track] = []
     for t in copies:
-        if t.kind != "person" and not layout.contains(t.position):
+        if not layout.fixed and t.kind != "person" and not layout.contains(t.position):
             continue  # a guess far behind a window or wall
         if t.kind == "furniture" and t.name in (MEASURED.keys() | STANDS_ON_FLOOR | {"potted plant"}):
-            if t.position[1] < 0.35 or t.name in STANDS_ON_FLOOR:
+            grounded = t.position[1] < 0.35 or t.name in STANDS_ON_FLOOR
+            if layout.fixed:
+                grounded = t.name in STANDS_ON_FLOOR | {"bed", "couch", "table"} or t.position[1] < .06
+            elif t.name in SOFT or (t.name in SHELVES and t.position[1] < HUNG):
+                top = t.position[1] + t.size[1]  # nothing this heavy stands on a table
+                t.position[1], t.size[1] = 0.0, min(top, SOFT.get(t.name, top))
+                grounded = False
+            if grounded:
                 top = max(t.position[1] + t.size[1], 0.3) if t.name == "table" else t.size[1]
                 t.position[1], t.size[1] = 0.0, top
         if t.kind != "person" and t.name in MEASURED and layout.heading is not None:
@@ -365,6 +380,8 @@ def arrange(tracks: list[Track], layout: Layout) -> tuple[list[Track], list[Slab
         if t.kind == "furniture" and t.name != "table":
             inside_walls(t, layout)
     out = separate_tables(out)
+    if not layout.fixed:
+        out, loose = settle_big_furniture(out, loose, layout)
     tables = [t for t in out if t.name == "table"]
     loose = [s for s in loose if not any(covered(s, t, layout) for t in tables)]
     plain = []
@@ -380,8 +397,95 @@ def arrange(tracks: list[Track], layout: Layout) -> tuple[list[Track], list[Slab
         if t.kind == "person":
             step_out_of_tables(t, [x for x in [*out, *plain] if x.name == "table"])
         elif t.name not in SUPPORTS and t.name not in STANDS_ON_FLOOR:
-            t.position[1] = resting_height(t, tops, [x for x in out if x.name in SHELVES])
+            if layout.fixed:
+                t.position[1] = supported_height(t, layout.patches, out)
+            else:
+                if t.kind == "item":
+                    onto_the_table(t, tops)
+                t.position[1] = resting_height(t, tops, [x for x in out if x.name in SHELVES])
     return out, loose
+
+
+def share_inside(size: np.ndarray, position: np.ndarray, yaw: float, other: Track) -> float:
+    """How much of one footprint lies within another thing's."""
+    steps = (np.arange(7) + 0.5) / 7 - 0.5
+    spots = [position + _rotate(np.array([a * size[0], 0.0, b * size[2]]), yaw) for a in steps for b in steps]
+    return float(np.mean([_over(p, other.position, other.size, other.yaw, 0.0) for p in spots]))
+
+
+def settle_big_furniture(tracks: list[Track], slabs: list[Slab], layout: Layout) -> tuple[list[Track], list[Slab]]:
+    """Beds and couches have level tops at table height, so the scan reports them
+    as tabletops too. One place holds one of them: the one seen more surely. A
+    cabinet reaching into a desktop is the drawers under it."""
+    gone: set[int] = set()
+    for soft in (t for t in tracks if t.name in SOFT):
+        for table in (t for t in tracks if t.name == "table"):
+            if max(share_inside(soft.size, soft.position, soft.yaw, table),
+                   share_inside(table.size, table.position, table.yaw, soft)) > SAME_PLACE:  # fmt: skip
+                gone.add(id(min(soft, table, key=lambda t: t.hits * t.confidence)))
+    kept = [t for t in tracks if id(t) not in gone]
+    free = []
+    for s in slabs:
+        x, z = layout.to_space((s.lo + s.hi) / 2)
+        size, at = np.array([s.hi[0] - s.lo[0], s.height, s.hi[1] - s.lo[1]]), np.array([x, 0.0, z])
+        soft = next(
+            (t for t in kept if t.name in SOFT and share_inside(size, at, -(layout.heading or 0.0), t) > SAME_PLACE), None
+        )
+        if soft is None:
+            free.append(s)
+        else:
+            soft.size[1] = s.height  # the mattress; what was measured includes pillows
+    for t in (t for t in kept if t.name in SHELVES and t.position[1] == 0.0):
+        for table in (x for x in kept if x.name == "table"):
+            if _over(t.position, table.position, table.size, table.yaw, 0.0) and t.size[1] < table.size[1] + EDGE_REACH:
+                t.size[1] = min(t.size[1], table.size[1] - 0.03)
+    return kept, free
+
+
+def onto_the_table(t: Track, tops: list) -> None:
+    """Seen at desktop height just beside the desk: the desk is a bit bigger than
+    the scan shows, or the item a bit off. It belongs on the desk, not in the air."""
+    if any(_over(t.position, p, size, yaw) for p, size, yaw in tops):
+        return
+    best = None
+    for p, size, yaw in tops:
+        if abs(t.position[1] - (p[1] + size[1])) > SNAP:
+            continue
+        local = _rotate(t.position - p, -yaw)
+        room = np.maximum(size[[0, 2]] / 2 - t.size[[0, 2]].max() / 2, 0.0)
+        target = np.clip(local[[0, 2]], -room, room)
+        beside = np.linalg.norm(np.maximum(np.abs(local[[0, 2]]) - size[[0, 2]] / 2, 0.0))
+        if beside < EDGE_REACH and (best is None or beside < best[0]):
+            best = (beside, p + _rotate(np.array([target[0], 0.0, target[1]]), yaw))
+    if best is not None:
+        t.position[[0, 2]] = best[1][[0, 2]]
+
+
+def supported_height(t: Track, patches: np.ndarray, tracks: list[Track]) -> float:
+    """Require a nearby horizontal patch around the base, not just a table label."""
+    y = max(0., float(t.position[1]))
+    for person in tracks:
+        if (person.kind == "person" and person.visible and
+                np.linalg.norm((person.position - t.position)[[0, 2]]) < .65 and
+                person.position[1] <= y <= person.position[1] + person.size[1]):
+            return y
+    if y < .035:
+        return 0.
+    delta = patches - t.position
+    radius = np.linalg.norm(delta[:, [0, 2]], axis=1)
+    # Exclude the centre of the object itself. A shelf well above table
+    # height is just as valid as a desk. Avoid pulling an item up through it.
+    near = patches[(radius > .045) & (radius < .19) & (delta[:, 1] > -.12) & (delta[:, 1] < .055)]
+    if len(near) < 8:
+        return y
+    level = float(np.median(near[:, 1]))
+    flat = near[np.abs(near[:, 1] - level) < .025]
+    if len(flat) < max(8, .65 * len(near)):
+        return y
+    offsets = flat[:, [0, 2]] - t.position[[0, 2]]
+    if not (np.all(offsets.min(0) < -.025) and np.all(offsets.max(0) > .025)):
+        return y
+    return max(0., float(np.median(flat[:, 1])))
 
 
 def resting_height(t: Track, tops: list, shelves: list[Track]) -> float:

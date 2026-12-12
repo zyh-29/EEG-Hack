@@ -40,6 +40,7 @@ from app.repositories.search_history_repository import (
     SQLiteSearchHistoryRepository,
     SupabaseSearchHistoryRepository,
 )
+from app.repositories.calibration_repository import CalibrationRepository
 from app.repositories.sqlite import LocalDatabase
 
 
@@ -54,6 +55,7 @@ class Repositories:
     billing: BillingRepository
     inventory: InventoryRepository
     ping: Callable[[], None]
+    calibrations: CalibrationRepository
 
 
 def build_repositories(settings: Settings) -> Repositories:
@@ -69,6 +71,7 @@ def build_repositories(settings: Settings) -> Repositories:
             billing=SQLiteBillingRepository(db),
             inventory=SQLiteInventoryRepository(db),
             ping=db.ping,
+            calibrations=CalibrationRepository(db=db),
         )
 
     client = get_supabase_client(settings.supabase_url, settings.supabase_service_role_key)
@@ -86,4 +89,5 @@ def build_repositories(settings: Settings) -> Repositories:
         billing=SupabaseBillingRepository(client),
         inventory=SupabaseInventoryRepository(client),
         ping=ping,
+        calibrations=CalibrationRepository(client=client),
     )

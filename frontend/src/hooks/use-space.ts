@@ -25,14 +25,16 @@ export function useSpace(onSurface: (data: ArrayBuffer) => void) {
           try {
             const next = await api.spaceState();
             if (!alive) return;
-            setState(next);
-            setError(null);
             if (next.map_version !== version.current) {
               const surface = await api.spaceSurface();
               if (!alive) return;
+              // A mode switch or rebuild may have landed between the two requests.
+              if (surface.version !== next.map_version) continue;
               version.current = surface.version;
               onSurface(surface.data);
             }
+            setState(next);
+            setError(null);
           } catch (e) {
             if (!alive) return;
             setError(e instanceof Error ? e.message : "Could not load the 3D space");
