@@ -302,7 +302,7 @@ Backend tests use a scripted fake detector, so they run in under a second withou
 
 - **"Address already in use"**: an old backend is still running. Run `pkill -f "uvicorn app.main:app"`, then start it again.
 - **"Another next dev server is already running"**: only one frontend can run per folder. Stop the other one (Ctrl+C in its tab).
-- **"Watch mode needs a real detector"**: the backend is in mock mode or wasn't restarted after editing `.env`. Check `VISION_MODE=yolo_world`, then restart the backend.
+- **"Test mode: pictures are saved, but Recall doesn’t look for things in them"**: the backend is in mock mode or wasn't restarted after editing `.env`. Check `VISION_MODE=yolo_world`, then restart the backend.
 - **"Cannot reach the backend"**: the backend tab isn't running, or it isn't on port 8000.
 - **An item isn't detected**: try it in **Camera → Manual capture**. If it's small, move the camera closer, add prompts in `VISION_CLASSES`, or lower its value in `VISION_CLASS_THRESHOLDS`.
 
