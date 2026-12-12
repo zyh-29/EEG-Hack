@@ -14,8 +14,9 @@ BACKEND_ROOT = Path(__file__).resolve().parents[2]
 
 AppEnv = Literal["development", "test", "production"]
 StorageMode = Literal["local", "supabase"]
-VisionMode = Literal["mock"]
+VisionMode = Literal["mock", "yolo_world"]
 LLMMode = Literal["mock"]
+EnrichmentMode = Literal["auto", "claude", "off"]
 
 
 class Settings(BaseSettings):
@@ -46,13 +47,38 @@ class Settings(BaseSettings):
     )
     supabase_storage_bucket: str = "recall-frames"
 
+    # --- Object detection (VISION_MODE=yolo_world) ---------------------------
+    vision_model: str = "yolov8s-worldv2.pt"
+    # Comma-separated open-vocabulary prompts. "person" is always detected too
+    # (to avoid recording occluded objects as missing) but never stored.
+    vision_classes: str = (
+        "wallet,keys,phone,airpods case,earbuds,headphones,laptop,laptop charger,"
+        "charging cable,glasses,sunglasses,watch,water bottle,mug,backpack,handbag,"
+        "book,notebook,pen,remote control,umbrella,passport,id card,tablet"
+    )
+    vision_confidence: float = Field(default=0.25, ge=0.01, le=0.99)
+    vision_device: str = "auto"  # auto | mps | cpu | cuda
+    vision_models_dir: Path = Field(default=Path("./models"))
+
+    # --- Claude enrichment (location wording for stored changes) -------------
+    # auto: on when ANTHROPIC_API_KEY is set or an `ant auth login` profile exists.
+    enrichment_mode: EnrichmentMode = "auto"
+    anthropic_api_key: str = ""
+    claude_model: str = "claude-opus-5-5"
+
+    # --- Watch mode (continuous camera) --------------------------------------
+    watch_motion_threshold: float = Field(default=6.0, gt=0)  # mean abs pixel diff (0-255)
+    watch_settle_seconds: float = Field(default=2.0, ge=0)
+    watch_heartbeat_seconds: float = Field(default=300.0, ge=10)
+    watch_move_threshold: float = Field(default=0.08, gt=0, le=1)  # center shift, frame fraction
+
     dev_user_id: UUID = UUID("00000000-0000-4000-8000-000000000001")
     local_data_dir: Path = Field(default=Path("./data"))
     max_upload_mb: int = Field(default=10, ge=1, le=50)
     signed_url_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
     log_level: str = "INFO"
 
-    @field_validator("local_data_dir")
+    @field_validator("local_data_dir", "vision_models_dir")
     @classmethod
     def _resolve_data_dir(cls, value: Path) -> Path:
         # Relative paths are resolved against backend/, not the shell's cwd.
@@ -67,6 +93,15 @@ class Settings(BaseSettings):
     def dev_auth_enabled(self) -> bool:
         """The fixed development user is only honoured outside production."""
         return self.app_env in ("development", "test")
+
+    @property
+    def vision_class_list(self) -> list[str]:
+        seen: dict[str, None] = {}
+        for raw in self.vision_classes.split(","):
+            name = " ".join(raw.strip().lower().split())
+            if name:
+                seen[name] = None
+        return list(seen)
 
     @property
     def max_upload_bytes(self) -> int:

@@ -46,7 +46,12 @@ function BackendStatus() {
           <dt>storage</dt>
           <dd className="text-right text-muted">{health.storage_mode}</dd>
           <dt>vision</dt>
-          <dd className="text-right text-muted">{health.vision_mode}</dd>
+          <dd className="text-right text-muted">
+            {health.vision_mode}
+            {health.vision_status !== "ready" && ` (${health.vision_status})`}
+          </dd>
+          <dt>claude</dt>
+          <dd className="text-right text-muted">{health.enrichment}</dd>
           <dt>llm</dt>
           <dd className="text-right text-muted">{health.llm_mode}</dd>
           <dt>env</dt>

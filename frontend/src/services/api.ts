@@ -1,6 +1,7 @@
 import type {
   CaptureInput,
   CaptureResponse,
+  WatchFrameResponse,
   Frame,
   HealthResponse,
   MemoryPage,
@@ -76,6 +77,16 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ query }),
     }),
+
+  watchFrame: (image: Blob, deviceId: string, locationName?: string) => {
+    const form = new FormData();
+    form.append("image", image, "frame.jpg");
+    form.append("device_id", deviceId);
+    if (locationName?.trim()) form.append("location_name", locationName.trim());
+    return request<WatchFrameResponse>("/api/watch/frame", { method: "POST", body: form });
+  },
+  resetWatch: (deviceId: string) =>
+    request<void>(`/api/watch/state?device_id=${encodeURIComponent(deviceId)}`, { method: "DELETE" }),
 
   capture: (input: CaptureInput) => {
     const form = new FormData();

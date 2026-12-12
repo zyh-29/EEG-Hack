@@ -1,0 +1,167 @@
+"""Watch-mode change detection, driven by a scripted fake detector."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.factory import create_app
+from app.schemas.observations import BoundingBox
+from app.schemas.vision import DetectedObject
+from app.services.vision_service import VisionService
+from app.services.watch_service import Tracked, diff_scene
+from tests.conftest import make_settings
+
+Img = Callable[..., bytes]
+
+
+class ScriptedVision(VisionService):
+    """Returns whatever detections the test sets; counts how often it ran."""
+
+    name = "scripted"
+
+    def __init__(self) -> None:
+        self.detections: list[DetectedObject] = []
+        self.calls = 0
+        self.report_confidence = 0.3
+
+    async def detect_objects(self, image: bytes) -> list[DetectedObject]:
+        self.calls += 1
+        return list(self.detections)
+
+    async def describe_scene(self, image: bytes) -> str | None:
+        return None
+
+
+def det(name: str, x: float, y: float, conf: float = 0.8) -> DetectedObject:
+    return DetectedObject(
+        name=name, confidence=conf, bounding_box=BoundingBox(x=x, y=y, width=0.15, height=0.15)
+    )
+
+
+@pytest.fixture
+def watch_env(tmp_path: Path) -> Iterator[tuple[TestClient, ScriptedVision]]:
+    app = create_app(make_settings(tmp_path, watch_settle_seconds=0))
+    vision = ScriptedVision()
+    container = app.state.container
+    container.vision = vision
+    container.watch.vision = vision
+    with TestClient(app) as c:
+        yield c, vision
+
+
+def send(client: TestClient, image: bytes, location: str = "Desk") -> dict:
+    res = client.post(
+        "/api/watch/frame",
+        files={"image": ("f.jpg", image, "image/jpeg")},
+        data={"device_id": "phone-1", "location_name": location},
+    )
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def test_baseline_then_still_frames_store_nothing(watch_env, make_image: Img) -> None:
+    client, vision = watch_env
+    vision.detections = [det("wallet", 0.1, 0.6), det("laptop", 0.4, 0.3)]
+
+    first = send(client, make_image(box=(20, 140)))
+    assert first["phase"] == "baseline" and first["stored"] is True
+    assert {c["kind"] for c in first["changes"]} == {"appeared"}
+    assert first["frame"]["metadata"]["trigger"] == "baseline"
+    obs = {o["object_name"]: o for o in first["frame"]["observations"]}
+    assert obs["wallet"]["source"] == "vision"
+    assert obs["wallet"]["location_description"].startswith("Desk · ")
+
+    for _ in range(3):  # identical frames: no motion, no detector calls, nothing stored
+        r = send(client, make_image(box=(20, 140)))
+        assert r["phase"] == "idle" and not r["analyzed"] and not r["stored"]
+    assert vision.calls == 1
+    assert client.get("/api/stats").json()["frames"] == 1
+
+
+def test_move_is_detected_after_scene_settles(watch_env, make_image: Img) -> None:
+    client, vision = watch_env
+    vision.detections = [det("wallet", 0.1, 0.6)]
+    send(client, make_image(box=(20, 140)))
+
+    vision.detections = [det("wallet", 0.7, 0.2)]  # wallet now top right
+    moving = send(client, make_image(box=(230, 30)))
+    assert moving["phase"] == "motion" and not moving["analyzed"]
+
+    settled = send(client, make_image(box=(230, 30)))
+    assert settled["analyzed"] and settled["stored"]
+    change = settled["changes"][0]
+    assert change["kind"] == "moved"
+    assert change["previous_location"] == "lower left of the frame"
+    assert change["location"] == "upper right of the frame"
+
+    search = client.post("/api/search", json={"query": "where is my wallet"}).json()
+    assert search["found"] and "upper right" in search["location"]
+    assert len(search["related_observations"]) == 1  # the baseline sighting is kept as history
+
+
+def test_motion_that_returns_to_same_scene_is_ignored(watch_env, make_image: Img) -> None:
+    client, vision = watch_env
+    vision.detections = [det("mug", 0.5, 0.5)]
+    send(client, make_image(box=(20, 140)))
+    assert send(client, make_image(box=(200, 100)))["phase"] == "motion"  # hand passes through
+    back = send(client, make_image(box=(20, 140)))
+    assert back["phase"] in ("motion", "idle")
+    final = send(client, make_image(box=(20, 140)))
+    assert final["phase"] == "idle" and not final["stored"]
+    assert vision.calls == 1
+
+
+def test_people_are_never_stored(watch_env, make_image: Img) -> None:
+    client, vision = watch_env
+    vision.detections = [det("person", 0.3, 0.1), det("keys", 0.6, 0.7)]
+    first = send(client, make_image(box=(20, 140)))
+    assert first["person_present"] is True
+    assert [o["object_name"] for o in first["frame"]["observations"]] == ["keys"]
+    assert client.post("/api/search", json={"query": "person"}).json()["found"] is False
+
+
+def test_reset_starts_a_new_baseline(watch_env, make_image: Img) -> None:
+    client, vision = watch_env
+    vision.detections = [det("book", 0.2, 0.2)]
+    send(client, make_image(box=(20, 140)))
+    assert client.get("/api/watch/status", params={"device_id": "phone-1"}).json()["active"]
+    assert client.delete("/api/watch/state", params={"device_id": "phone-1"}).status_code == 204
+    assert send(client, make_image(box=(20, 140)))["phase"] == "baseline"
+
+
+# --- pure diff logic ---------------------------------------------------------
+
+def tracked(name: str, x: float, y: float) -> Tracked:
+    return Tracked(name, BoundingBox(x=x, y=y, width=0.15, height=0.15), 0.8, "somewhere")
+
+
+def test_diff_small_jitter_is_not_a_move() -> None:
+    d = diff_scene([tracked("pen", 0.5, 0.5)], [det("pen", 0.51, 0.505)],
+                   report_confidence=0.3, move_threshold=0.08, person_present=False)
+    assert d.changed == [] and d.disappeared == [] and len(d.scene) == 1
+
+
+def test_diff_disappearance_is_suppressed_while_person_present() -> None:
+    scene = [tracked("wallet", 0.1, 0.6)]
+    occluded = diff_scene(scene, [], report_confidence=0.3, move_threshold=0.08, person_present=True)
+    assert occluded.disappeared == [] and len(occluded.scene) == 1
+    gone = diff_scene(scene, [], report_confidence=0.3, move_threshold=0.08, person_present=False)
+    assert [e.kind for e in gone.disappeared] == ["disappeared"] and gone.scene == []
+
+
+def test_diff_weak_new_detections_are_ignored() -> None:
+    d = diff_scene([], [det("keys", 0.3, 0.3, conf=0.1)],
+                   report_confidence=0.3, move_threshold=0.08, person_present=False)
+    assert d.changed == [] and d.scene == []
+
+
+def test_diff_two_objects_with_same_name() -> None:
+    scene = [tracked("mug", 0.1, 0.1), tracked("mug", 0.7, 0.7)]
+    d = diff_scene(scene, [det("mug", 0.1, 0.1), det("mug", 0.7, 0.1)],
+                   report_confidence=0.3, move_threshold=0.08, person_present=False)
+    assert [e.kind for _, e in d.changed] == ["moved"]
+    assert len(d.scene) == 2

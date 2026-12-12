@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api import camera, health, memories, objects, search, stats
+from app.api import camera, health, memories, objects, search, stats, watch
 from app.core.config import Settings, get_settings
 from app.core.container import build_container
 from app.core.errors import RecallError
@@ -23,7 +26,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
     )
 
+    container = build_container(settings)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        # Load detector weights in the background so the first frame isn't slow
+        # and the server still starts instantly.
+        warmup = asyncio.create_task(asyncio.to_thread(container.vision.load))
+        yield
+        warmup.cancel()
+        await container.enrichment.aclose()
+
     app = FastAPI(
+        lifespan=lifespan,
         title=f"{settings.app_name} API",
         version=settings.app_version,
         description="Recall — a search engine for the physical world.",
@@ -31,7 +46,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url=None,
     )
     app.state.settings = settings
-    app.state.container = build_container(settings)
+    app.state.container = container
 
     app.add_middleware(
         CORSMiddleware,
@@ -56,7 +71,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status_code=500, content={"error": "internal_error", "detail": "Internal server error."}
         )
 
-    for module in (health, stats, camera, objects, memories, search):
+    for module in (health, stats, camera, watch, objects, memories, search):
         app.include_router(module.router, prefix="/api")
 
     @app.get("/", include_in_schema=False)

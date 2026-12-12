@@ -1,0 +1,9 @@
+# Heavy dependencies for VISION_MODE=yolo_world (~1 GB with PyTorch).
+# Install with: .venv/bin/pip install -r requirements-vision.txt
+-r requirements.txt
+ultralytics==8.4.233
+torch==2.15.0
+torchvision==0.29.2
+numpy==2.5.5
+# CLIP text encoder used by YOLO-World for open-vocabulary prompts
+clip @ git+https://github.com/ultralytics/CLIP.git@7ffa84b3bfa40c42ecc1c77147a855e69cb2dd40
