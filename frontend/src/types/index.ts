@@ -178,6 +178,7 @@ export type WatchPhase = "baseline" | "idle" | "motion" | "settling" | "analyzed
 export type ChangeKind = "appeared" | "moved" | "disappeared";
 
 export interface ChangeEvent {
+  source?: FrameSource | null;
   kind: ChangeKind;
   object_name: string;
   location: string | null;
@@ -187,13 +188,59 @@ export interface ChangeEvent {
 }
 
 export interface TrackedObject {
+  source?: FrameSource | null;
   name: string;
   confidence: number;
   location: string | null;
   bounding_box: BoundingBox;
 }
 
-export interface WatchFrameResponse {
+export type CameraRole = "camera_a" | "camera_b" | "camera_c";
+
+export interface FrameSource {
+  device_id: string;
+  capture_session_id: string | null;
+  frame_sequence: number | null;
+  captured_at: string | null;
+  received_at: string;
+  frame_width: number;
+  frame_height: number;
+  environment_id: string | null;
+  camera_role: CameraRole | null;
+  calibration_ref: string | null;
+  calibration_status: "uncalibrated";
+  screen_angle_deg: number | null;
+}
+
+/** Multipart text fields emitted by the browser capture loop. */
+export interface CaptureMetadata {
+  capture_session_id: string;
+  frame_sequence: string;
+  captured_at: string;
+  frame_width: string;
+  frame_height: string;
+  camera_role?: CameraRole;
+  environment_id?: string;
+  calibration_ref?: string;
+  screen_angle_deg?: string;
+}
+
+export interface SpatialObservation {
+  source: FrameSource;
+  label: string;
+  confidence: number;
+  bounding_box: BoundingBox;
+}
+
+interface FrameState {
+  latest_received: FrameSource | null;
+  latest_analyzed: FrameSource | null;
+  latest_stored: FrameSource | null;
+  spatial_observations: SpatialObservation[];
+  analysis_error: string | null;
+}
+
+export interface WatchFrameResponse extends FrameState {
   device_id: string;
   phase: WatchPhase;
   motion: number;
@@ -218,7 +265,9 @@ export interface CaptureInput {
   includeDemoDetections?: boolean;
 }
 
-export interface CameraInfo {
+export interface CameraInfo extends FrameState {
+  analysis_busy: boolean;
+  analysis_stale: boolean;
   device_id: string;
   name: string | null;
   location_name: string | null;

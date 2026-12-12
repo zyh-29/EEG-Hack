@@ -2,6 +2,7 @@ import type {
   AlertFeed,
   CameraList,
   CaptureInput,
+  CaptureMetadata,
   CaptureResponse,
   Frame,
   HealthResponse,
@@ -43,6 +44,7 @@ function messageFrom(body: ErrorBody | null, status: number): string {
   return `Request failed with status ${status}`;
 }
 
+const NETWORK_ERROR = "Cannot reach Recall. Check Wi-Fi, the station HTTPS address and the computer’s firewall.";
 const UNREACHABLE = `Cannot reach the backend${API_URL ? ` at ${API_URL}` : ""}. Is it running on port 8000?`;
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -50,7 +52,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     res = await fetch(`${API_URL}${path}`, { cache: "no-store", ...init });
   } catch {
-    throw new ApiError(UNREACHABLE, 0);
+    if (init?.signal?.aborted) throw new ApiError("Upload interrupted or timed out. Retrying…", 0);
+    throw new ApiError(NETWORK_ERROR, 0);
   }
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as ErrorBody | null;
@@ -60,6 +63,20 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
+}
+
+async function upload<T>(path: string, body: FormData, run?: AbortSignal): Promise<T> {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (run?.aborted) cancel();
+  run?.addEventListener("abort", cancel, { once: true });
+  const timer = setTimeout(cancel, 30_000);
+  try {
+    return await request<T>(path, { method: "POST", body, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    run?.removeEventListener("abort", cancel);
+  }
 }
 
 /** Local-mode image URLs are relative API paths; Supabase signed URLs are absolute. */
@@ -119,20 +136,22 @@ export const api = {
       body: JSON.stringify({ query }),
     }),
 
-  watchFrame: (image: Blob, deviceId: string, locationName?: string, cameraName?: string) => {
+  watchFrame: (image: Blob, deviceId: string, locationName?: string, cameraName?: string,
+    metadata?: CaptureMetadata, run?: AbortSignal) => {
     const form = new FormData();
     form.append("image", image, "frame.jpg");
     form.append("device_id", deviceId);
     if (locationName?.trim()) form.append("location_name", locationName.trim());
     if (cameraName?.trim()) form.append("camera_name", cameraName.trim());
-    return request<WatchFrameResponse>("/api/watch/frame", { method: "POST", body: form });
+    for (const [key, value] of Object.entries(metadata ?? {})) form.set(key, value);
+    return upload<WatchFrameResponse>("/api/watch/frame", form, run);
   },
   /** Extra small frame for the live view while someone watches (not analyzed or stored). */
-  watchLiveFrame: (image: Blob, deviceId: string) => {
+  watchLiveFrame: (image: Blob, deviceId: string, run?: AbortSignal) => {
     const form = new FormData();
     form.append("image", image, "live.jpg");
     form.append("device_id", deviceId);
-    return request<{ live_viewer: boolean }>("/api/watch/live-frame", { method: "POST", body: form });
+    return upload<{ live_viewer: boolean }>("/api/watch/live-frame", form, run);
   },
   /** MJPEG stream URL of a camera's live view (play it in an <img>). */
   cameraStreamUrl: (deviceId: string) => `${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/stream`,
@@ -140,8 +159,8 @@ export const api = {
   forgetCamera: (deviceId: string) =>
     request<void>(`/api/watch/cameras/${encodeURIComponent(deviceId)}`, { method: "DELETE" }),
   /** `version` busts the browser cache when the preview changes. */
-  cameraPreviewUrl: (deviceId: string, version: string | number) =>
-    `${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/preview?v=${encodeURIComponent(String(version))}`,
+  cameraPreviewUrl: (deviceId: string, version: string | number, sourceTime?: string) =>
+    `${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/preview?v=${encodeURIComponent(String(version))}${sourceTime ? `&source_received_at=${encodeURIComponent(sourceTime)}` : ""}`,
   /** Newest frame for the live view (people blurred), or null if the camera hasn't sent one. */
 
   resetWatch: (deviceId: string) =>

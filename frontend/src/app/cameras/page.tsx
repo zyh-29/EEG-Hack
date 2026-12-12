@@ -12,6 +12,7 @@ import { Card } from "@/components/ui/card";
 import { ErrorState, LoadingState } from "@/components/ui/state";
 import { StatusDot } from "@/components/ui/status-dot";
 import { PhaseBadge } from "@/components/camera/watch-status";
+import { LiveOverlay } from "@/components/camera/live-overlay";
 import { LiveViewer } from "@/components/camera/live-viewer";
 import type { CameraInfo } from "@/types";
 
@@ -90,6 +91,22 @@ export default function CamerasPage() {
   );
 }
 
+function AnalyzedPreview({ camera }: { camera: CameraInfo }) {
+  const [loaded, setLoaded] = useState(false);
+  return (
+    <div className="absolute inset-0">
+      {/* eslint-disable-next-line @next/next/no-img-element -- versioned analyzed JPEG */}
+      <img
+        src={api.cameraPreviewUrl(camera.device_id, camera.last_analysis ?? "0", camera.latest_analyzed?.received_at)}
+        alt={`Analyzed preview from ${camera.name ?? camera.device_id}`}
+        className="size-full object-contain"
+        onLoad={() => setLoaded(true)}
+      />
+      {loaded && <LiveOverlay observations={camera.spatial_observations} />}
+    </div>
+  );
+}
+
 function CameraCard({
   camera: c,
   now,
@@ -101,6 +118,12 @@ function CameraCard({
   onChanged: () => void;
   onWatch: () => void;
 }) {
+  const frame = c.latest_analyzed;
+  const received = c.latest_received;
+  const ready = !!(frame?.camera_role && received && frame.camera_role === received.camera_role
+    && frame.environment_id === received.environment_id && frame.capture_session_id === received.capture_session_id
+    && frame.frame_width === received.frame_width && frame.frame_height === received.frame_height
+    && frame.screen_angle_deg === received.screen_angle_deg && !c.analysis_stale);
   const [busy, setBusy] = useState(false);
   const act = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -117,17 +140,13 @@ function CameraCard({
       <button
         type="button"
         onClick={onWatch}
-        disabled={!c.online && !c.has_preview}
+        disabled={!c.online}
+        style={c.latest_analyzed ? { aspectRatio: `${c.latest_analyzed.frame_width} / ${c.latest_analyzed.frame_height}` } : undefined}
         className="group relative block aspect-video w-full bg-bg text-left disabled:cursor-default"
         aria-label={`Watch ${c.name ?? c.device_id} live`}
       >
         {c.has_preview ? (
-          // eslint-disable-next-line @next/next/no-img-element -- in-memory preview served by the API
-          <img
-            src={api.cameraPreviewUrl(c.device_id, c.last_analysis ?? "0")}
-            alt={`Latest view from ${c.name ?? c.device_id}`}
-            className="size-full object-cover"
-          />
+          <AnalyzedPreview key={c.latest_analyzed?.received_at} camera={c} />
         ) : (
           <div className="flex size-full items-center justify-center text-xs text-subtle">
             <Cctv className="mr-2 size-4" /> No analyzed view yet
@@ -138,6 +157,7 @@ function CameraCard({
             <StatusDot tone={c.online ? "success" : "neutral"} pulse={c.online} />
             {c.online ? "Online" : "Offline"}
           </span>
+          <span className="rounded bg-black/70 px-2 py-1 text-[11px]">Analyzed preview</span>
           {c.online && <PhaseBadge phase={c.phase} />}
         </div>
         {c.person_present && c.online && (
@@ -169,6 +189,20 @@ function CameraCard({
               </span>
             )}
           </div>
+        </div>
+
+        <div className="space-y-1 text-xs text-muted">
+          <p className="break-all font-mono">{c.device_id}</p>
+          <p>{c.latest_received?.environment_id ?? "No environment"} · {c.latest_received?.camera_role ?? "Role unassigned"}</p>
+          <p>{c.frames_received} frames received · {received ? new Date(received.received_at).toLocaleTimeString() : "Awaiting first frame"}</p>
+          <p>Last analysis {c.last_analysis ? new Date(c.last_analysis).toLocaleTimeString() : "pending"}
+            {c.latest_analyzed && ` · source #${c.latest_analyzed.frame_sequence ?? "unknown"}`}
+            {c.analysis_stale && " · stale or unavailable"}
+          </p>
+          <p>{ready
+              ? "Ready for calibration" : "Awaiting assigned role and fresh analysis"} · uncalibrated</p>
+          {c.analysis_busy && <p>Processing a frame…</p>}
+          {c.analysis_error && <p className="text-warning">{c.analysis_error}</p>}
         </div>
 
         <div className="flex min-h-5 flex-wrap gap-1">
@@ -243,7 +277,7 @@ function AddCamera({ empty }: { empty: boolean }) {
               <code className="font-mono break-all text-fg">
                 {onLan ? `${origin}/station` : "https://<computer-ip>:3000/station"}
               </code>{" "}
-              and accept the certificate warning once.
+              using a certificate trusted by this phone.
             </li>
             <li>Name it, tap Start, prop it up and plug it in.</li>
           </ol>

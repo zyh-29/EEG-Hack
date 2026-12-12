@@ -43,3 +43,8 @@ class DatabaseError(RecallError):
 class AuthenticationError(RecallError):
     status_code = 401
     code = "unauthenticated"
+
+
+class CameraConflictError(RecallError):
+    status_code = 409
+    code = "camera_conflict"
