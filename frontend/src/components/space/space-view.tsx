@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { EmptyState, ErrorState } from "@/components/ui/state";
 import { StatusDot } from "@/components/ui/status-dot";
-import type { SpaceCamera, SpaceObject, SpaceState } from "@/types";
+import type { SpaceCamera, SpaceCoverage, SpaceObject, SpaceState } from "@/types";
 
 const STYLES: { value: SurfaceStyle; label: string }[] = [
   { value: "model", label: "Model" },
@@ -18,6 +18,7 @@ const STYLES: { value: SurfaceStyle; label: string }[] = [
 ];
 
 const cameraName = (c: SpaceCamera) => c.name ?? c.location_name ?? c.device_id;
+const WELL_SCANNED = 0.9; // the scan hint goes away from here on
 
 export function SpaceView() {
   const host = useRef<HTMLDivElement>(null);
@@ -69,6 +70,7 @@ export function SpaceView() {
         <div>
           <h1 className="text-lg font-semibold tracking-tight">3D space</h1>
           <StatusLine state={state} />
+          {style === "model" && <ScanHint state={state} />}
         </div>
         <div className="pointer-events-auto flex flex-wrap items-center gap-2">
           <Segmented label="Show" options={STYLES} value={style} onChange={setStyle} />
@@ -136,6 +138,36 @@ function StatusLine({ state }: { state: SpaceState | null }) {
       )}
     </p>
   );
+}
+
+/** "Room 70% scanned · turn the camera left, toward the glowing side": the
+ * unscanned sides glow on the floor; this says which way to turn to reach them. */
+function ScanHint({ state }: { state: SpaceState | null }) {
+  const coverage = state?.coverage;
+  if (state?.status !== "live" || !coverage || coverage.scanned >= WELL_SCANNED) return null;
+  const placed = state.cameras.filter((c) => c.placed);
+  const turn = placed.length === 1 ? turnToward(coverage, placed[0]) : null;
+  return (
+    <p className="animate-fade-in mt-1 text-xs text-muted">
+      <span className="text-warning/90">Room {Math.round(coverage.scanned * 100)}% scanned</span>
+      {" · "}
+      {turn === "ahead" ? "keep the camera on the glowing side" : `turn the camera ${turn ? `${turn}, ` : ""}toward the glowing side`}
+    </p>
+  );
+}
+
+/** Which way the camera has to turn to face the middle of the biggest unscanned side. */
+function turnToward(coverage: SpaceCoverage, camera: SpaceCamera): "left" | "right" | "around" | "ahead" | null {
+  const { position, forward, right } = camera;
+  if (coverage.gap_bearing === null || !position || !forward || !right) return null;
+  const n = coverage.seen.length;
+  const reach = coverage.reach[Math.floor((coverage.gap_bearing / (Math.PI * 2)) * n) % n];
+  const dx = coverage.center[0] + Math.cos(coverage.gap_bearing) * reach - position[0];
+  const dz = coverage.center[1] + Math.sin(coverage.gap_bearing) * reach - position[2];
+  const angle = Math.atan2(dx * right[0] + dz * right[2], dx * forward[0] + dz * forward[2]);
+  if (Math.abs(angle) < Math.PI / 7) return "ahead";
+  if (Math.abs(angle) > (Math.PI * 3) / 4) return "around";
+  return angle > 0 ? "right" : "left";
 }
 
 function Waiting({ state }: { state: SpaceState | null }) {
