@@ -33,11 +33,19 @@ done
 IP="$(ipconfig getifaddr en0 2>/dev/null || true)"
 [ -n "$IP" ] || fail "no Wi-Fi address. Connect to the hotspot first."
 
+start_backend() {
+  # Keep-alive longer than the website's proxy: otherwise it now and then reuses a
+  # connection the backend just closed, and that request fails.
+  (cd "$ROOT/backend" && exec caffeinate -dis .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --timeout-keep-alive 75) >>"$LOGS/backend.log" 2>&1 &
+  BACK=$!
+}
+start_frontend() {
+  (cd "$ROOT/frontend" && exec npm run dev:phone) >>"$LOGS/frontend.log" 2>&1 &
+  FRONT=$!
+}
+
 echo "Starting the backend (loading models)..."
-# Keep-alive longer than the website's proxy: otherwise it now and then reuses a
-# connection the backend just closed, and that request fails.
-(cd "$ROOT/backend" && exec caffeinate -dis .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --timeout-keep-alive 75) >"$LOGS/backend.log" 2>&1 &
-BACK=$!
+start_backend
 ready=""
 for _ in $(seq 1 180); do
   kill -0 "$BACK" 2>/dev/null || fail "the backend stopped." "$LOGS/backend.log"
@@ -52,8 +60,7 @@ done
 echo "  Models ready."
 
 echo "Starting the website..."
-(cd "$ROOT/frontend" && exec npm run dev:phone) >"$LOGS/frontend.log" 2>&1 &
-FRONT=$!
+start_frontend
 up=""
 for _ in $(seq 1 60); do
   kill -0 "$FRONT" 2>/dev/null || fail "the website stopped." "$LOGS/frontend.log"
@@ -83,12 +90,24 @@ cat <<MSG
 
 MSG
 
-while kill -0 "$BACK" 2>/dev/null && kill -0 "$FRONT" 2>/dev/null; do
+# Keep the show running: a server that stops is started again. The open pages and
+# the camera phones reconnect on their own.
+restarts=0
+while [ "$restarts" -le 5 ]; do
   sleep 3
+  for which in backend website; do
+    if [ "$which" = backend ]; then pid="$BACK"; else pid="$FRONT"; fi
+    kill -0 "$pid" 2>/dev/null && continue
+    restarts=$((restarts + 1))
+    echo "$(date +%H:%M:%S) The $which stopped. Starting it again (about 15 seconds)..."
+    kill -- "-$pid" 2>/dev/null # anything it left behind would hold the port
+    sleep 1
+    if [ "$which" = backend ]; then start_backend; else start_frontend; fi
+  done
   now="$(ipconfig getifaddr en0 2>/dev/null || true)"
   if [ "$now" != "$IP" ]; then
     echo "WARNING: the Mac's address changed ($IP -> ${now:-none}). Rejoin the hotspot and run this again."
     IP="$now"
   fi
 done
-fail "a server stopped." "$LOGS/backend.log"
+fail "the servers keep stopping." "$LOGS/backend.log"

@@ -218,7 +218,7 @@ export class SpaceScene {
     target.y += o.size[1] / 2;
     const away = this.camera.position.clone().sub(target).setY(0);
     if (away.lengthSq() < 0.01) away.set(0.6, 0, 1);
-    const distance = THREE.MathUtils.clamp(Math.max(...o.size) * 4, 1.1, 3);
+    const distance = THREE.MathUtils.clamp(Math.max(...o.size) * 4, 1.1, 3) * Math.min(1.3, this.stepBack());
     this.steered = true; // don't re-frame the whole room right after
     this.flight = { position: target.clone().addScaledVector(away.normalize(), distance).setY(target.y + distance * 0.7), target };
   }
@@ -419,6 +419,11 @@ export class SpaceScene {
     };
   }
 
+  /** How much farther to stand in a tall, narrow window to still fit the width. */
+  private stepBack(): number {
+    return THREE.MathUtils.clamp(0.8 / this.camera.aspect, 1, 1.6);
+  }
+
   /** Behind and above the cameras, looking where they look. */
   private goHome(jump: boolean): void {
     const { center, radius } = this.extent();
@@ -426,7 +431,7 @@ export class SpaceScene {
     for (const m of this.cameras.values()) look.add(new THREE.Vector3(0, 0, -1).applyQuaternion(m.rotation).setY(0));
     if (look.lengthSq() < 0.01) look.set(0, 0, -1);
     look.normalize().applyAxisAngle(new THREE.Vector3(0, 1, 0), 0.45);
-    const position = center.clone().addScaledVector(look, -2.1 * radius).setY(center.y + 1.5 * radius);
+    const position = center.clone().addScaledVector(look, -2.1 * radius * this.stepBack()).setY(center.y + 1.5 * radius * this.stepBack());
     if (jump) {
       this.camera.position.copy(position);
       this.controls.target.copy(center);
@@ -453,6 +458,8 @@ export class SpaceScene {
     this.camera.aspect = w / h;
     // Center the scene in the part the side panel doesn't cover.
     if (w > 900) this.camera.setViewOffset(w, h, -120, 0, w, h);
+    // Phones: the controls cover the top, so center it in what is left below them.
+    else if (w < h) this.camera.setViewOffset(w, h, 0, -0.07 * h, w, h);
     else this.camera.clearViewOffset();
     this.camera.updateProjectionMatrix();
   };

@@ -71,7 +71,7 @@ function messageFrom(body: ErrorBody | null, status: number): string {
   return `Request failed with status ${status}`;
 }
 
-const NETWORK_ERROR = "Cannot reach Recall. Check Wi-Fi, the station HTTPS address and the computer’s firewall.";
+const NETWORK_ERROR = "Can’t reach Recall. Check that this device is on the same Wi-Fi or hotspot.";
 
 // Signed-in user's access token (set by AuthProvider; null in local dev).
 let accessToken: string | null = null;
@@ -93,7 +93,7 @@ export function withToken(url: string): string {
   return `${url}${url.includes("?") ? "&" : "?"}access_token=${encodeURIComponent(accessToken)}`;
 }
 
-const UNREACHABLE = `Cannot reach the backend${API_URL ? ` at ${API_URL}` : ""}. Is it running on port 8000?`;
+const UNREACHABLE = "Recall isn’t answering. Trying again…";
 
 function authFetch(path: string, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers);

@@ -124,6 +124,15 @@ body {
   overscroll-behavior-y: none;
 }
 
+/* A long press on a control is a press, not a text selection. */
+button,
+summary,
+nav a {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
 button:not(:disabled),
 select,
 summary {

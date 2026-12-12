@@ -77,6 +77,10 @@ export function SpaceView() {
   useEffect(() => scene.current?.setStyle(style), [style]);
   useEffect(() => scene.current?.setSelected(selected), [selected]);
 
+  // Scanning advice is for someone walking around with the camera, not for a fixed one.
+  const [walked, setWalked] = useState(false);
+  if (!walked && state?.cameras.some((c) => c.placed && c.moving)) setWalked(true);
+
   const placed = state?.cameras.filter((c) => c.placed) ?? [];
   // Looking through a camera that went away: fall back to the free view.
   const activeView = viewpoint === "orbit" || viewpoint === "top" || names.has(viewpoint) ? viewpoint : "orbit";
@@ -107,8 +111,8 @@ export function SpaceView() {
       <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-wrap items-start justify-between gap-x-4 gap-y-3 bg-linear-to-b from-bg/90 to-transparent px-4 pt-[max(env(safe-area-inset-top),1.25rem)] pb-8 md:px-6">
         <div>
           <h1 className="text-[1.75rem] leading-tight font-bold tracking-tight">3D space</h1>
-          <StatusLine state={state} />
-          {style === "model" && <ScanHint state={state} />}
+          <StatusLine state={state} reconnecting={!!error} />
+          {style === "model" && !find && walked && <ScanHint state={state} />}
           {find && (
             <Finding
               name={find}
@@ -150,7 +154,7 @@ export function SpaceView() {
         </div>
       </div>
 
-      {(error || state?.status === "error" || unsupported) && (
+      {((error && !state) || state?.status === "error" || unsupported) && (
         <ErrorState
           className="absolute inset-x-4 top-44 mx-auto max-w-lg bg-surface md:top-28"
           message={unsupported ? "This browser can't show 3D graphics (WebGL is off)." : (error ?? state?.message ?? "Something went wrong")}
@@ -262,7 +266,13 @@ function Contents({
   );
 }
 
-function StatusLine({ state }: { state: SpaceState | null }) {
+function StatusLine({ state, reconnecting }: { state: SpaceState | null; reconnecting: boolean }) {
+  if (reconnecting)
+    return (
+      <p className="mt-1 flex items-center gap-2 text-xs text-muted">
+        <Spinner className="size-3" /> Reconnecting…
+      </p>
+    );
   if (!state) return <p className="mt-1 text-xs text-subtle">Connecting…</p>;
   const live = state.status === "live";
   const busy = state.status === "loading" || state.status === "searching";
