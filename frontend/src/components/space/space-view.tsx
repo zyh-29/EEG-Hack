@@ -4,12 +4,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Box, Eye, Link2, List, RotateCcw, Search, SlidersHorizontal, Smartphone, Unlink, X } from "lucide-react";
-import { RigSetup } from "./rig-setup";
+import { RigDetails } from "./rig-details";
+import { CalibrationLink } from "./calibration-setup";
 import { Diagnostics } from "./diagnostics";
 import { useSpace } from "@/hooks/use-space";
+import { useRig } from "@/hooks/use-rig";
 import { api } from "@/services/api";
 import { cn } from "@/lib/cn";
 import { titleCase } from "@/lib/format";
+import { pauseReason, rigCameras, rigReady, savedHeight, stepText } from "@/lib/space/rig";
 import { CAMERA_COLORS, defaultLayers, SpaceScene, type SurfaceStyle, type Viewpoint } from "@/lib/space/scene";
 import { shelfColor, shelfStatus } from "@/lib/space/shelves";
 import { Button } from "@/components/ui/button";
@@ -17,8 +20,14 @@ import { Dialog } from "@/components/ui/dialog";
 import { Segmented } from "@/components/ui/segmented";
 import { Spinner } from "@/components/ui/spinner";
 import { EmptyState, ErrorState } from "@/components/ui/state";
-import { StatusDot } from "@/components/ui/status-dot";
-import type { SpaceCamera, SpaceCoverage, SpaceObject, SpaceShelf, SpaceState, Vec3 } from "@/types";
+import { StatusDot, type DotTone } from "@/components/ui/status-dot";
+import type { RigStatus, SpaceCamera, SpaceCoverage, SpaceObject, SpaceShelf, SpaceState, Vec3 } from "@/types";
+
+type Mode = "automatic" | "fixed";
+const MODES: { value: Mode; label: string }[] = [
+  { value: "automatic", label: "Automatic" },
+  { value: "fixed", label: "Fixed cameras" },
+];
 
 const STYLES: { value: SurfaceStyle; label: string }[] = [
   { value: "model", label: "Model" },
@@ -52,10 +61,14 @@ export function SpaceView() {
   const [viewpoint, setViewpoint] = useState<Viewpoint>("orbit");
   const [selected, setSelected] = useState<number | null>(null);
   const [listing, setListing] = useState(false); // phones: the list is a sheet
+  const [asking, setAsking] = useState<Mode | null>(null); // a mode switch waiting for confirmation
 
   const onSurface = useCallback((data: ArrayBuffer) => scene.current?.setSurface(data), []);
   const { state, error, reset } = useSpace(onSurface);
   const names = useMemo(() => new Map((state?.cameras ?? []).map((c) => [c.device_id, cameraName(c)])), [state?.cameras]);
+  const mode: Mode = state?.mode === "fixed" ? "fixed" : "automatic";
+  // The rig's own status names the cameras by role and says why a fixed model paused.
+  const rig = useRig({ environment: state?.environment_id, poll: mode === "fixed" || asking === "fixed" ? 5000 : 0 });
 
   useEffect(() => {
     if (!host.current) return;
@@ -119,6 +132,7 @@ export function SpaceView() {
         <div>
           <h1 className="text-[1.75rem] leading-tight font-bold tracking-tight">3D space</h1>
           <StatusLine state={state} reconnecting={!!error} />
+          {mode === "fixed" && state && <RigStrip state={state} rig={rig.status} />}
           {style === "model" && !find && walked && state?.mode !== "fixed" && <ScanHint state={state} />}
           {find && (
             <Finding
@@ -138,6 +152,13 @@ export function SpaceView() {
           )}
         </div>
         <div className="no-scrollbar pointer-events-auto -mx-4 flex max-w-[100vw] items-center gap-2 overflow-x-auto px-4 md:mx-0 md:px-0">
+          <Segmented
+            className="shrink-0 bg-bar! ring-1 ring-border backdrop-blur-xl"
+            label="Reconstruction mode"
+            options={MODES}
+            value={mode}
+            onChange={(m) => m !== mode && setAsking(m)}
+          />
           <Segmented className="shrink-0 bg-bar! ring-1 ring-border backdrop-blur-xl" label="Show" options={STYLES} value={style} onChange={setStyle} />
           <Segmented
             className="shrink-0 bg-bar! ring-1 ring-border backdrop-blur-xl"
@@ -163,7 +184,7 @@ export function SpaceView() {
             className="bg-bar! px-2.5! ring-1 ring-border backdrop-blur-xl"
             aria-label="Advanced"
             aria-expanded={advanced}
-            title="Fixed rig setup and diagnostics"
+            title="Diagnostics and calibration data"
             icon={<SlidersHorizontal className="size-4" />}
             onClick={() => setAdvanced((v) => !v)}
           />
@@ -232,11 +253,138 @@ export function SpaceView() {
               <X className="size-4" />
             </button>
           </div>
-          <RigSetup state={state} />
+          <RigDetails state={state} />
           {state && <Diagnostics state={state} layers={layers} onChange={setLayers} />}
         </aside>
       )}
       {picked && !advanced && <Details object={picked} names={names} onClose={() => setSelected(null)} />}
+      <ModeDialog
+        to={asking}
+        rig={rig}
+        onClose={() => {
+          setAsking(null);
+          rig.setError("");
+        }}
+      />
+    </div>
+  );
+}
+
+/** Switching modes throws the current model away, so it is asked first. Fixed
+ * mode can only start once all three cameras are calibrated. */
+function ModeDialog({ to, rig, onClose }: { to: Mode | null; rig: ReturnType<typeof useRig>; onClose: () => void }) {
+  const cameras = rigCameras(rig.status);
+  const ready = rigReady(rig.status);
+  const problem = rig.error ? pauseReason(rig.error, rig.status) : null;
+  async function confirm() {
+    const done =
+      to === "fixed"
+        ? await rig.run("start", { height: savedHeight(rig.status) ?? 0 })
+        : await rig.run("handheld");
+    if (done) onClose();
+  }
+  return (
+    <Dialog open={to !== null} onClose={onClose} title={to === "fixed" ? "Use fixed cameras" : "Use automatic mode"}>
+      <div className="space-y-4 px-5 pb-6 text-sm text-muted">
+        {to === "fixed" ? (
+          <>
+            <p>
+              Three mounted phones with measured positions. Environment <span className="text-fg">{rig.environment}</span>.
+            </p>
+            {rig.status ? (
+              <ul className="space-y-1.5">
+                {cameras.map((c) => (
+                  <li key={c.role} className="flex items-center gap-2">
+                    <StatusDot tone={c.step === "ready" ? "success" : c.step === "offline" ? "neutral" : "warning"} />
+                    <span className="text-fg">{c.label}</span>
+                    <span className="ml-auto text-xs text-subtle">{stepText(c)}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="flex items-center gap-2">
+                <Spinner className="size-3" /> Checking the cameras…
+              </p>
+            )}
+            {rig.status && !ready && <p>These cameras need calibrating first.</p>}
+          </>
+        ) : (
+          <p>
+            Camera positions are estimated again from what the cameras see. The saved calibration is kept, so you can
+            switch back.
+          </p>
+        )}
+        <p className="text-xs text-subtle">Switching rebuilds the 3D model from scratch.</p>
+        {problem && (
+          <p role="alert" className="text-warning">
+            {problem.cameras.length ? `${problem.cameras.join(" / ")}: ` : ""}
+            {problem.text}
+          </p>
+        )}
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button size="sm" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          {to === "fixed" && rig.status && !ready ? (
+            <Link href="/space/calibrate">
+              <Button size="sm" variant="primary">
+                Calibrate cameras
+              </Button>
+            </Link>
+          ) : (
+            <Button
+              size="sm"
+              variant="primary"
+              loading={rig.busy}
+              disabled={rig.busy || (to === "fixed" && !ready)}
+              onClick={() => void confirm()}
+            >
+              {to === "fixed" ? "Start reconstruction" : "Switch to automatic"}
+            </Button>
+          )}
+        </div>
+      </div>
+    </Dialog>
+  );
+}
+
+/** Fixed mode at a glance: one dot per camera, and why the model is paused. */
+function RigStrip({ state, rig }: { state: SpaceState; rig: RigStatus | null }) {
+  const live = state.status === "live";
+  const paused = !live && state.message ? pauseReason(state.message, rig) : null;
+  const tone = (label: string, step: string): DotTone =>
+    paused?.cameras.includes(label)
+      ? "danger"
+      : !rig
+        ? "neutral" // not checked yet
+        : step !== "ready"
+          ? "warning"
+          : live
+            ? "success"
+            : "neutral";
+  const recalibrate = paused && /moved|changed|recalibrate/i.test(paused.text);
+  return (
+    <div className="pointer-events-auto mt-2 max-w-sm space-y-1 text-xs">
+      <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        {rigCameras(rig).map((c) => (
+          <span key={c.role} className="flex items-center gap-1.5" title={stepText(c)}>
+            <StatusDot tone={tone(c.label, c.step)} />
+            {c.label}
+          </span>
+        ))}
+      </p>
+      {paused && (
+        <p className="text-warning/90">
+          {paused.cameras.length ? `${paused.cameras.join(" / ")}: ` : ""}
+          {paused.text}
+          {recalibrate && (
+            <>
+              {" "}
+              <CalibrationLink>Recalibrate</CalibrationLink>
+            </>
+          )}
+        </p>
+      )}
     </div>
   );
 }
@@ -320,7 +468,7 @@ function StatusLine({ state, reconnecting }: { state: SpaceState | null; reconne
   return (
     <p className="mt-1 flex items-center gap-2 text-xs text-muted">
       {busy ? <Spinner className="size-3" /> : <StatusDot tone={live ? "success" : "neutral"} pulse={live} />}
-      {live ? "Live" : state.message}
+      {live ? "Live" : state.mode === "fixed" && state.status === "searching" ? "Paused" : state.message}
       {live && (
         <span
           className="text-subtle max-md:hidden"
