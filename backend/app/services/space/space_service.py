@@ -26,9 +26,10 @@ import numpy as np
 from PIL import Image
 
 from app.core.config import Settings
-from app.schemas.space import SpaceCamera, SpaceLayout, SpaceObject, SpaceState, SpaceTable, SpaceWall
+from app.schemas.space import SpaceCamera, SpaceCoverage, SpaceLayout, SpaceObject, SpaceState, SpaceTable, SpaceWall
 from app.schemas.vision import DetectedObject
 from app.services.item_recognizer import ItemRecognizer
+from app.services.space import coverage
 from app.services.space.geometry import (
     Similarity,
     estimate_up,
@@ -98,6 +99,7 @@ class Session:
     map_dirty: bool = False
     map_version: int = 0
     map_bytes: bytes = b""
+    coverage: SpaceCoverage | None = None  # recomputed with the map, not per request
     cameras: list[SpaceCamera] = field(default_factory=list)
     tracks: list = field(default_factory=list)
     status: str = "loading"
@@ -149,6 +151,7 @@ class SpaceService:
             cameras=s.cameras,
             objects=[_object_out(t, now) for t in objects],
             layout=_layout_out(s.layout, tables),
+            coverage=s.coverage,
         )
 
     def surface(self, user_id: str) -> tuple[int, bytes]:
@@ -184,7 +187,7 @@ class SpaceService:
         s.table_tops.clear()
         s.above_floor = 0.0
         s.scale_references, s.last_map_at, s.map_dirty = 0, 0.0, False
-        s.map_bytes, s.map_version = b"", s.map_version + 1
+        s.map_bytes, s.map_version, s.coverage = b"", s.map_version + 1, None
         s.tracks, s.cameras, s.last_seq = [], [], {}
         s.last_placed_at = time.monotonic()
 
@@ -371,6 +374,8 @@ class SpaceService:
         s.frame, s.scale_references = frame, references
         placed = Surface(frame.points(points), surface.colors, surface.triangles)
         layout.update(placed, tracker.tracks)
+        cameras = np.array([frame.points(p[:3, 3]) for p in poses])
+        s.coverage = _coverage_out(coverage.measure(placed, cameras, layout))
         s.map_bytes = pack_surface(placed)
         s.map_version += 1
 
@@ -438,6 +443,20 @@ def _layout_out(layout: Layout, tables: list[Slab]) -> SpaceLayout | None:
         size = (round(float(t.hi[0] - t.lo[0]), 3), round(t.height, 3), round(float(t.hi[1] - t.lo[1]), 3))
         out.tables.append(SpaceTable(id=t.id, position=(x, 0.0, z), size=size, yaw=out.yaw))
     return out
+
+
+def _coverage_out(c: coverage.Coverage | None) -> SpaceCoverage | None:
+    if c is None:
+        return None
+    gap = c.biggest_gap()
+    return SpaceCoverage(
+        center=(round(float(c.center[0]), 3), round(float(c.center[1]), 3)),
+        seen=[bool(x) for x in c.seen],
+        reach=[round(float(r), 3) for r in c.reach],
+        scanned=round(c.scanned, 3),
+        gap_bearing=None if gap is None else round(gap[0], 4),
+        gap_slices=0 if gap is None else gap[1],
+    )
 
 
 def _object_out(t, now: float) -> SpaceObject:

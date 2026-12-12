@@ -287,6 +287,22 @@ export interface SpaceLayout {
   tables: { id: number; position: Vec3; size: Vec3; yaw: number }[];
 }
 
+/** Which directions around the room's middle have been scanned. */
+export interface SpaceCoverage {
+  /** x, z of the room's middle. */
+  center: [number, number];
+  /** Equal slices; slice i spans bearings i..i+1 times 2π / length, a bearing
+   * being the angle from +x toward +z. */
+  seen: boolean[];
+  /** Meters from the middle to the room's edge, mid-slice. */
+  reach: number[];
+  /** Share of slices seen, 0-1. */
+  scanned: number;
+  /** Middle of the widest unseen stretch, radians. */
+  gap_bearing: number | null;
+  gap_slices: number;
+}
+
 export interface SpaceState {
   status: "off" | "loading" | "no_cameras" | "searching" | "live" | "error";
   message: string;
@@ -297,6 +313,8 @@ export interface SpaceState {
   cameras: SpaceCamera[];
   objects: SpaceObject[];
   layout: SpaceLayout | null;
+  /** Missing from older backends. */
+  coverage?: SpaceCoverage | null;
 }
 
 /** Normalized box on a camera's image (0-1). */
