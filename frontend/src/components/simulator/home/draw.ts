@@ -67,6 +67,7 @@ function rectPath(ctx: CanvasRenderingContext2D, r: Rect) {
 
 export function drawFloor(ctx: CanvasRenderingContext2D, sim: SimState, o: DrawOptions) {
   const { palette: c, floor } = o;
+  if (!(o.width > 1 && o.height > 1)) return;
   const { s, ox, oy } = viewTransform(o);
   ctx.setTransform(o.dpr, 0, 0, o.dpr, 0, 0);
   ctx.clearRect(0, 0, o.width, o.height);
@@ -74,6 +75,8 @@ export function drawFloor(ctx: CanvasRenderingContext2D, sim: SimState, o: DrawO
   ctx.fillRect(0, 0, o.width, o.height);
   ctx.setTransform(o.dpr * s, 0, 0, o.dpr * s, o.dpr * ox, o.dpr * oy);
   const px = 1 / s; // one CSS pixel in feet
+  // Phones: the plan is small, so give the text a little more size than the drawing.
+  const fpx = px * (o.width < 560 ? 1.3 : 1);
 
   const rooms = ROOMS.filter((r) => r.floor === floor);
   const watched = new Set(CAMERAS.flatMap((cam) => cam.rooms));
@@ -147,7 +150,7 @@ export function drawFloor(ctx: CanvasRenderingContext2D, sim: SimState, o: DrawO
       ctx.stroke();
     }
     ctx.fillStyle = c.subtle;
-    ctx.font = `600 ${11 * px}px system-ui, sans-serif`;
+    ctx.font = `600 ${11 * fpx}px system-ui, sans-serif`;
     ctx.textAlign = "center";
     ctx.fillText(floor === 1 ? "UP" : "DOWN", r.x + r.w / 2, r.y + r.h / 2);
   }
@@ -185,12 +188,12 @@ export function drawFloor(ctx: CanvasRenderingContext2D, sim: SimState, o: DrawO
       const cx = r.x + r.w / 2;
       const cy = room.id === "hall" ? r.y + r.h / 2 : r.y + r.h - 1.4;
       ctx.fillStyle = c.muted;
-      ctx.font = `600 ${11 * px}px system-ui, sans-serif`;
-      ctx.fillText(room.name, cx, cy - (watched.has(room.id) ? 0 : 6 * px));
+      ctx.font = `600 ${11 * fpx}px system-ui, sans-serif`;
+      ctx.fillText(room.name, cx, cy - (watched.has(room.id) ? 0 : 6 * fpx));
       if (!watched.has(room.id)) {
         ctx.fillStyle = c.subtle;
-        ctx.font = `${9.5 * px}px system-ui, sans-serif`;
-        ctx.fillText(room.privacy ? "not watched · private" : "not watched", cx, cy + 7 * px);
+        ctx.font = `${9.5 * fpx}px system-ui, sans-serif`;
+        ctx.fillText(o.width < 560 ? (room.privacy ? "private" : "no camera") : room.privacy ? "not watched · private" : "not watched", cx, cy + 7 * fpx);
       }
     }
   }
@@ -259,7 +262,7 @@ export function drawFloor(ctx: CanvasRenderingContext2D, sim: SimState, o: DrawO
     ctx.fillStyle = p.def.color;
     ctx.fill();
     ctx.fillStyle = "#fff";
-    ctx.font = `700 ${(dog ? 6 : 8) * px}px system-ui, sans-serif`;
+    ctx.font = `700 ${(dog ? 6 : 8) * fpx}px system-ui, sans-serif`;
     ctx.fillText(p.def.name[0], p.x, p.y + 0.5 * px);
     if (p.carrying.length) {
       ctx.beginPath();
@@ -275,13 +278,14 @@ export function drawFloor(ctx: CanvasRenderingContext2D, sim: SimState, o: DrawO
       ctx.lineWidth = 1.5 * px;
       ctx.strokeRect(p.x - bw / 2, p.y - bw / 2, bw, bw);
       const label = `${dog ? "dog" : "person"} · ${p.def.name}`;
-      ctx.font = `600 ${9 * px}px system-ui, sans-serif`;
+      ctx.font = `600 ${9 * fpx}px system-ui, sans-serif`;
       const tw = ctx.measureText(label).width + 6 * px;
+      const lh = 12 * fpx;
       ctx.fillStyle = p.def.color;
-      ctx.fillRect(p.x - bw / 2, p.y - bw / 2 - 12 * px, tw, 12 * px);
+      ctx.fillRect(p.x - bw / 2, p.y - bw / 2 - lh, tw, lh);
       ctx.fillStyle = "#fff";
       ctx.textAlign = "left";
-      ctx.fillText(label, p.x - bw / 2 + 3 * px, p.y - bw / 2 - 6 * px);
+      ctx.fillText(label, p.x - bw / 2 + 3 * px, p.y - bw / 2 - lh / 2);
       ctx.textAlign = "center";
     }
   }
