@@ -25,6 +25,7 @@ from app.services.space.geometry import (
     feature_matches,
     fit_similarity_robust,
     in_frame,
+    locate_by_features,
     match_evidence,
     overlap_mask,
     project,
@@ -36,7 +37,7 @@ from app.services.space.geometry_model import GeometryModel, View
 
 logger = logging.getLogger(__name__)
 
-MAX_KEYFRAMES = 36
+MAX_KEYFRAMES = 60  # about one whole room
 MAX_VIEWS = 8  # per network pass
 MAX_ALIGN_ERROR = 0.12  # median alignment error (fraction of range) to trust a pass
 LOST_AFTER = 3  # failed checks in a row before a placed camera counts as lost
@@ -46,6 +47,7 @@ RELOCATE_SECONDS = 20.0
 UNPLACED_EVERY = 3  # rounds between attempts to place an unmatched camera
 STILL_DISTANCE = 0.03  # pose change (fraction of scene depth) treated as "not moving"
 STILL_DEGREES = 2.0
+SURE_FEATURES = 60  # this many agreeing features settle a position at once
 MIN_SHARPNESS = 25.0  # variance of the Laplacian; below this an image is motion-blurred
 SURFACE_STEP = 5  # pixels between surface vertices
 
@@ -95,6 +97,7 @@ class SpaceMap:
         self.placements: dict[str, Placement] = {}
         self._round = 0
         self._placed_at: dict[str, float] = {}
+        self._last_view: dict[str, View] = {}  # newest sharp image with a confirmed position
         self._candidates: dict[str, np.ndarray] = {}  # matched once; needs a second, consistent match
 
     # --- update -------------------------------------------------------------------
@@ -148,28 +151,25 @@ class SpaceMap:
         views = self.model.infer([Image.fromarray(k.view.image) for k in anchors] + [i.image for i in images])
         solved, current = views[: len(anchors)], views[len(anchors) :]
         fit, error = self._align(solved, anchors)
-        if error > MAX_ALIGN_ERROR:
+        aligned = error <= MAX_ALIGN_ERROR
+        if not aligned:  # the network contradicts the map; features may still place the cameras
             logger.debug("3D map: pass rejected (alignment error %.3f)", error)
-            for img in images:
-                p = self.placements.get(img.device_id)
-                if p is not None:
-                    p.misses += 1
-                    if p.misses >= LOST_AFTER:  # stop relying on its old position; look it up afresh
-                        del self.placements[img.device_id]
-            return UpdateResult({}, aligned=False)
 
         placed: dict[str, Placement] = {}
         for img, view in zip(images, current, strict=True):
             view = view.moved(fit.pose(view.c2w), fit.scale)
             view.blocked = people_mask(view.depth.shape, img.people)
-            placement = self._place(img.device_id, view, anchors)
+            placement = self._place(img.device_id, view, anchors, aligned)
             if placement is not None:
                 placed[img.device_id] = placement
         self.placements = {**{d: p for d, p in self.placements.items() if d not in {i.device_id for i in images}}, **placed}
         confirmed = {d: p for d, p in placed.items() if p.misses == 0}
         changed = self._maybe_refresh(confirmed)
-        changed |= self._maybe_extend(confirmed, anchors, solved, fit)
-        return UpdateResult(confirmed, changed)
+        changed |= self._maybe_extend(confirmed, anchors, solved, fit if aligned else None)
+        for device, p in confirmed.items():
+            if p.view.sharpness() >= MIN_SHARPNESS:
+                self._last_view[device] = p.view
+        return UpdateResult(confirmed, changed, aligned)
 
     def _start(self, images: list[CameraImage]) -> UpdateResult:
         """First pass: keep the largest group of cameras that really share a view."""
@@ -265,14 +265,18 @@ class SpaceMap:
         a, b, r = np.concatenate(src), np.concatenate(dst), np.concatenate(spread)
         return fit_similarity_robust(a, b, r) if len(a) >= 50 else (Similarity.identity(), np.inf)
 
-    def _place(self, device: str, view: View, anchors: list[Keyframe]) -> Placement | None:
+    def _place(self, device: str, view: View, anchors: list[Keyframe], aligned: bool) -> Placement | None:
         pts = view.points()[::12, ::12].reshape(-1, 3)
         order = sorted(anchors, key=lambda k: -float(overlap_mask(pts, k.view)[0].mean()))
         best: MatchEvidence | None = None
-        for key in order[:2]:
+        for key in order[:2] if aligned else []:
             best = match_evidence(view, key.view)
             if best.matched:
                 break
+        if best is None or not best.matched:
+            rescued = self._rescue(device, view)
+            if rescued is not None:
+                view, best = rescued
         before = self.placements.get(device)
         if best is None or not best.matched:
             self._candidates.pop(device, None)
@@ -285,7 +289,8 @@ class SpaceMap:
         if before is None:
             # One lucky match could put a camera from another room on the map.
             first = self._candidates.pop(device, None)
-            if (
+            sure = best.features >= SURE_FEATURES
+            if not sure and (
                 first is None
                 or np.linalg.norm(first[:3, 3] - view.c2w[:3, 3]) > 0.5 * reach
                 or rotation_angle(first[:3, :3].T @ view.c2w[:3, :3]) > 35
@@ -301,6 +306,22 @@ class SpaceMap:
                 moving = False
                 view = view.moved(_blend_pose(before.view.c2w, view.c2w, 0.1))
         return Placement(view, best, before.matched_with if before else set(), 0, moving)
+
+    def _rescue(self, device: str, view: View) -> tuple[View, MatchEvidence] | None:
+        """The network placed this image wrongly (fast turns do that). Compute the
+        position from features shared with known images instead."""
+        known = [k.view for k in self.keyframes]
+        last = self._last_view.get(device)
+        if last is not None:
+            known.append(last)
+        shared = [len(feature_matches(view, v)[0]) for v in known]
+        best = [known[i] for i in np.argsort(shared)[::-1][:4] if shared[i] >= 8]
+        found = locate_by_features(view, best) if best else None
+        if found is None:
+            return None
+        c2w, scale, features = found
+        view = view.moved(c2w, scale)
+        return view, MatchEvidence(features, features, 0.0, 0.0)
 
     @staticmethod
     def _find_shared_views(placed: dict[str, Placement]) -> None:
@@ -337,7 +358,7 @@ class SpaceMap:
         return changed
 
     def _maybe_extend(
-        self, placed: dict[str, Placement], anchors: list[Keyframe], solved: list[View], fit: Similarity
+        self, placed: dict[str, Placement], anchors: list[Keyframe], solved: list[View], fit: Similarity | None
     ) -> bool:
         changed = False
         for device, p in placed.items():
@@ -352,7 +373,7 @@ class SpaceMap:
                 covered |= overlap_mask(pts, key.view, 0.12)[0]
             if covered.mean() >= NEW_KEYFRAME_COVERAGE:
                 continue
-            if not changed and all(any(k is a for a in anchors) for k in self.keyframes):
+            if not changed and fit is not None and all(any(k is a for a in anchors) for k in self.keyframes):
                 # This pass saw the whole map: adopt its jointly solved geometry.
                 for key, view in zip(anchors, solved, strict=True):
                     if not any(key is k for k in self.keyframes):
@@ -362,11 +383,24 @@ class SpaceMap:
                         image.image, view.depth * fit.scale, view.conf, view.k, fit.pose(view.c2w), blocked, image._cache
                     )
             if len(self.keyframes) >= MAX_KEYFRAMES:
-                self.keyframes.pop(int(np.argmin([k.at for k in self.keyframes])))
+                self._drop_most_redundant()
             self.keyframes.append(Keyframe(device, p.view, self.clock()))
             changed = True
             logger.info("3D map: %s added keyframe %d", device, len(self.keyframes))
         return changed
+
+    def _drop_most_redundant(self) -> None:
+        """Make room by losing as little of the room as possible: the keyframe whose
+        surfaces the others cover best goes, not simply the oldest."""
+        covered = []
+        for a in self.keyframes:
+            pts = a.view.points()[::16, ::16][a.view.solid()[::16, ::16]]
+            seen = np.zeros(len(pts), bool)
+            for b in self.keyframes:
+                if b is not a:
+                    seen |= overlap_mask(pts, b.view, 0.12)[0]
+            covered.append(float(seen.mean()) if len(pts) else 1.0)
+        self.keyframes.pop(int(np.argmax(covered)))
 
     # --- output -----------------------------------------------------------------------
     def surface(self) -> Surface:

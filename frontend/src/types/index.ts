@@ -276,6 +276,17 @@ export interface SpaceObject {
   seconds_since_seen: number;
 }
 
+/** The tidy room read out of the scan: what the "Model" view draws. */
+export interface SpaceLayout {
+  /** Heading of the room's walls, radians around y. */
+  yaw: number;
+  floor_center: [number, number];
+  floor_size: [number, number];
+  walls: { id: number; start: [number, number]; end: [number, number] }[];
+  /** Tabletops no detected table accounts for. */
+  tables: { id: number; position: Vec3; size: Vec3; yaw: number }[];
+}
+
 export interface SpaceState {
   status: "off" | "loading" | "no_cameras" | "searching" | "live" | "error";
   message: string;
@@ -285,6 +296,7 @@ export interface SpaceState {
   update_ms: number | null;
   cameras: SpaceCamera[];
   objects: SpaceObject[];
+  layout: SpaceLayout | null;
 }
 
 /** Normalized box on a camera's image (0-1). */

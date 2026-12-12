@@ -17,6 +17,8 @@ import numpy as np
 # same place. The network always returns *some* pose, even for unrelated rooms.
 # Calibrated on TUM RGB-D (90 same-room pairs, 40 unrelated pairs): no unrelated
 # pair passes; unrelated pairs reached at most 2 matches / 0.08 two-way overlap.
+LOCATE_MIN_FEATURES = 18  # shared features that must agree on one camera pose
+LOCATE_MIN_RATIO = 0.25
 MATCH_MIN_FEATURES = 5
 MATCH_MIN_FEATURE_RATIO = 0.06
 MATCH_MIN_OVERLAP = 0.20
@@ -189,6 +191,57 @@ def feature_matches(a, b) -> tuple[np.ndarray, np.ndarray]:
     if not pairs:
         return none, none
     return ka[[m.queryIdx for m in pairs]], kb[[m.trainIdx for m in pairs]]
+
+
+def locate_by_features(view, known: list) -> tuple[np.ndarray, float, int] | None:
+    """Camera pose computed directly from features shared with already placed
+    views, whose 3D points are known. Independent of the pose the network guessed.
+    Each known view is tried alone first: ones that are slightly off would
+    otherwise outvote the good one. Returns (c2w, depth scale, agreeing features)."""
+    import cv2
+
+    tolerance = 0.012 * max(view.depth.shape)
+    pairs = []
+    best: tuple[int, np.ndarray, np.ndarray] | None = None
+    for other in known:
+        xa, xb = feature_matches(view, other)
+        if len(xa):
+            use = sample(other.solid(), xb[:, 0], xb[:, 1]).astype(bool)
+            xa, xb = xa[use], xb[use]
+        if len(xa) < 8:
+            continue
+        uv, xyz = xa.astype(np.float64), sample(other.points(), xb[:, 0], xb[:, 1]).astype(np.float64)
+        pairs.append((uv, xyz))
+        cv2.setRNGSeed(0)
+        ok, rvec, tvec, inliers = cv2.solvePnPRansac(
+            xyz, uv, view.k, None,
+            iterationsCount=400, reprojectionError=tolerance, confidence=0.999, flags=cv2.SOLVEPNP_EPNP,
+        )  # fmt: skip
+        if not ok or inliers is None or len(inliers) < LOCATE_MIN_RATIO * len(uv):
+            continue
+        if best is None or len(inliers) > best[0]:
+            best = len(inliers), rvec, tvec
+    if best is None or best[0] < LOCATE_MIN_FEATURES:
+        return None
+    # Every other view that agrees with this pose helps to refine it.
+    uv, xyz = np.concatenate([p[0] for p in pairs]), np.concatenate([p[1] for p in pairs])
+    _, rvec, tvec = best
+    miss = np.linalg.norm(cv2.projectPoints(xyz, rvec, tvec, view.k, None)[0][:, 0] - uv, axis=1)
+    uv, xyz = uv[miss < tolerance], xyz[miss < tolerance]
+    if len(uv) < LOCATE_MIN_FEATURES:
+        return None
+    spread = np.ptp(np.percentile(uv, [10, 90], axis=0), axis=0)
+    if spread.max() < 0.15 * max(view.depth.shape):
+        return None  # all on one small thing: the angle would be a guess
+    rvec, tvec = cv2.solvePnPRefineLM(xyz, uv, view.k, None, rvec, tvec)
+    w2c = np.eye(4)
+    w2c[:3, :3], w2c[:3, 3] = cv2.Rodrigues(rvec)[0], tvec[:, 0]
+    z = xyz @ w2c[2, :3] + w2c[2, 3]
+    ratio = z / np.maximum(sample(view.depth, uv[:, 0], uv[:, 1]), 1e-9)
+    scale = float(np.median(ratio))
+    if scale <= 0 or np.median(np.abs(ratio / scale - 1)) > 0.15:
+        return None  # the depths don't fit this pose
+    return np.linalg.inv(w2c), scale, len(uv)
 
 
 def _local_correlation(a: np.ndarray, b: np.ndarray, mask: np.ndarray, window: int = 15) -> float:

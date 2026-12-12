@@ -14,8 +14,7 @@ import type { SpaceCamera, SpaceObject, SpaceState } from "@/types";
 
 const STYLES: { value: SurfaceStyle; label: string }[] = [
   { value: "model", label: "Model" },
-  { value: "color", label: "Real colors" },
-  { value: "off", label: "Objects only" },
+  { value: "scan", label: "Raw scan" },
 ];
 
 const cameraName = (c: SpaceCamera) => c.name ?? c.location_name ?? c.device_id;
@@ -72,7 +71,7 @@ export function SpaceView() {
           <StatusLine state={state} />
         </div>
         <div className="pointer-events-auto flex flex-wrap items-center gap-2">
-          <Segmented label="Surfaces" options={STYLES} value={style} onChange={setStyle} />
+          <Segmented label="Show" options={STYLES} value={style} onChange={setStyle} />
           <Segmented
             label="Viewpoint"
             options={[

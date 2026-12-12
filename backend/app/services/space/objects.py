@@ -329,6 +329,8 @@ class Track:
     velocity: np.ndarray = field(default_factory=lambda: np.zeros(3))
     measured: np.ndarray | None = None  # last raw position; speed comes from this, not the smoothed one
     names: dict[str, float] = field(default_factory=dict)
+    seen_by: set[str] = field(default_factory=set)  # cameras at the last sighting
+    shown: bool = False  # has been seen often enough to appear in the model
 
     @property
     def center(self) -> np.ndarray:
@@ -378,7 +380,8 @@ class Tracker:
             if i not in used_s:
                 self.tracks.append(
                     Track(next(self._ids), s.name, s.kind, s.position.copy(), s.size.copy(), s.yaw, s.confidence,
-                          set(s.cameras), now, now, measured=s.position.copy(), names={s.name: s.confidence})
+                          set(s.cameras), now, now, measured=s.position.copy(), names={s.name: s.confidence},
+                          seen_by=set(s.cameras))
                 )  # fmt: skip
         return [t for t in self.tracks if t.confirmed]
 
@@ -441,6 +444,7 @@ class Tracker:
         t.name = max(t.names, key=t.names.__getitem__)
         t.confidence = 0.7 * t.confidence + 0.3 * s.confidence
         t.cameras = set(s.cameras)
+        t.seen_by = set(s.cameras)
         t.last_seen, t.visible, t.misses = now, True, 0
         t.hits += 1
 

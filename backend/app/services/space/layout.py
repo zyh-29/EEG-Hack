@@ -1,0 +1,431 @@
+"""The clean model: straight walls, a flat floor and tabletops.
+
+The scanned surface is a noisy guess: torn at the edges, wavy, and drawn twice
+where two camera positions disagree by a few centimeters. People expect a tidy
+room instead, so this reads the room's structure out of the scan:
+
+* rooms are mostly rectangular: find the one heading most walls share
+* along each axis, upright surfaces at (nearly) the same distance are one wall
+* level patches at table height are tabletops
+* furniture stands on the floor and items stand on whatever is below them
+
+Only surfaces that were actually scanned become walls; open sides stay open.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
+from itertools import count
+
+import numpy as np
+
+from app.services.space.mapper import Surface
+from app.services.space.objects import MEASURED, STANDS_ON_FLOOR, Sighting, Track, face_tables
+
+UPRIGHT = 0.3  # |normal.y| below this is a wall-like surface
+LEVEL = 0.9  # ...above this a floor- or table-like one
+ALIGNED = np.cos(np.radians(22))
+CELL = 0.1  # m
+MERGE_WALLS = 0.55  # parallel surfaces closer than this are one wall seen twice
+MIN_WALL_LENGTH = 1.4
+MIN_WALL_AREA = 0.6
+MIN_WALL_TOP = 1.45  # lower things are furniture
+MAX_GAP = 1.0  # a hole in a wall this wide is an unseen part, not a door
+CORNER_REACH = 0.9  # walls that nearly meet are joined
+TABLE_HEIGHTS = (0.5, 1.05)
+MIN_TABLE_AREA = 0.3
+MIN_TABLE_SIDE = 0.4
+MIN_JOINED_TABLE = 1.0  # m2
+MAX_TABLES = 6
+EMPTY_PENALTY = 1.5  # an unscanned cell costs more than a scanned one earns
+CHAIR_PENALTY = 60.0
+KEEP_ROUNDS = 4  # a wall must be missing this many times before it goes
+
+
+@dataclass
+class Wall:
+    """A straight wall in room axes: at `offset` along `axis`, from lo to hi."""
+
+    axis: int  # 0: constant x, 1: constant z (room axes)
+    offset: float
+    lo: float
+    hi: float
+    area: float = 0.0
+    id: int = 0
+    missed: int = 0
+
+
+@dataclass
+class Slab:
+    """A tabletop in room axes."""
+
+    lo: np.ndarray  # x, z
+    hi: np.ndarray
+    height: float
+    id: int = 0
+    missed: int = 0
+
+
+@dataclass
+class Layout:
+    heading: float | None = None  # radians; room axes -> space
+    walls: list[Wall] = field(default_factory=list)
+    slabs: list[Slab] = field(default_factory=list)
+    floor: tuple[np.ndarray, np.ndarray] | None = None  # lo, hi (room axes)
+    _ids: Iterable[int] = field(default_factory=lambda: count(1))
+
+    def to_room(self, xz: np.ndarray) -> np.ndarray:
+        c, s = np.cos(self.heading or 0.0), np.sin(self.heading or 0.0)
+        return np.asarray(xz) @ np.array([[c, -s], [s, c]])
+
+    def to_space(self, xz: np.ndarray) -> np.ndarray:
+        c, s = np.cos(self.heading or 0.0), np.sin(self.heading or 0.0)
+        return np.asarray(xz) @ np.array([[c, s], [-s, c]])
+
+    def contains(self, p: np.ndarray, margin: float = 0.4) -> bool:
+        if self.floor is None:
+            return True
+        xz = self.to_room(p[[0, 2]])
+        return bool(np.all(xz > self.floor[0] - margin) and np.all(xz < self.floor[1] + margin))
+
+    def update(self, surface: Surface, tracks: Iterable[Track] = ()) -> None:
+        """Read the layout from a new scan (space frame), easing from the old one."""
+        centers, normals, areas = faces(surface)
+        if not len(centers):
+            return
+        upright = np.abs(normals[:, 1]) < UPRIGHT
+        heading = room_heading(normals[upright], areas[upright])
+        if heading is not None:
+            if self.heading is None:
+                self.heading = heading
+            else:  # the same room turned by 90 degrees looks the same: take the nearest
+                turn = (heading - self.heading + np.pi / 4) % (np.pi / 2) - np.pi / 4
+                if abs(turn) > np.radians(12):  # first guess was wrong: start over
+                    self.heading, self.walls, self.slabs = heading, [], []
+                else:
+                    self.heading += 0.3 * turn
+        if self.heading is None:
+            self.heading = 0.0
+        xz = self.to_room(centers[:, [0, 2]])
+        n = self.to_room(normals[:, [0, 2]])
+        walls = join_corners(find_walls(xz[upright], centers[upright, 1], n[upright], areas[upright]))
+        self.walls = self._carry(self.walls, walls, same_wall, ease_wall)
+        level = np.abs(normals[:, 1]) > LEVEL
+        chairs = [t.position[[0, 2]] for t in tracks if t.name == "chair" and t.hits >= 3]
+        chairs = self.to_room(np.array(chairs)) if chairs else None
+        slabs = find_slabs(xz[level], centers[level, 1], areas[level], chairs)
+        self.slabs = self._carry(self.slabs, slabs, same_slab, ease_slab)
+        self.floor = self._floor_extent(xz, centers[:, 1], areas)
+
+    def _carry(self, old: list, new: list, same, ease) -> list:
+        """Keep identities and move gently, so nothing flickers between scans."""
+        out, free = [], list(old)
+        for item in new:
+            twin = next((o for o in free if same(o, item)), None)
+            if twin is None:
+                out.append(replace(item, id=next(self._ids)))
+            else:
+                free = [o for o in free if o is not twin]
+                out.append(ease(twin, item))
+        return out + [replace(o, missed=o.missed + 1) for o in free if o.missed + 1 < KEEP_ROUNDS]
+
+    def _floor_extent(self, xz: np.ndarray, y: np.ndarray, areas: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        low = y < 1.2
+        pts = xz[low] if low.sum() > 50 else xz
+        lo, hi = np.percentile(pts, [4, 96], axis=0)
+        for w in self.walls:
+            ends = np.array([[w.offset, w.lo], [w.offset, w.hi]])
+            ends = ends if w.axis == 0 else ends[:, ::-1]
+            lo, hi = np.minimum(lo, ends.min(0)), np.maximum(hi, ends.max(0))
+        if self.floor is not None and self.floor[0].shape == lo.shape:
+            lo, hi = 0.6 * self.floor[0] + 0.4 * lo, 0.6 * self.floor[1] + 0.4 * hi
+        return lo, hi
+
+
+def faces(s: Surface) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Center, unit normal and area of every triangle."""
+    if not len(s.triangles):
+        return np.zeros((0, 3)), np.zeros((0, 3)), np.zeros(0)
+    p = s.vertices[s.triangles]
+    n = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+    length = np.linalg.norm(n, axis=1)
+    ok = length > 1e-10
+    return p[ok].mean(1), n[ok] / length[ok, None], length[ok] / 2
+
+
+def room_heading(normals: np.ndarray, areas: np.ndarray) -> float | None:
+    """The heading shared by most upright surfaces, modulo 90 degrees."""
+    if areas.sum() < 1.0:
+        return None
+    angle = np.arctan2(normals[:, 2], normals[:, 0]) % (np.pi / 2)
+    hist, _ = np.histogram(angle, bins=45, range=(0, np.pi / 2), weights=areas)
+    smooth = sum(np.roll(hist, k) for k in (-2, -1, 0, 1, 2))
+    peak = (int(np.argmax(smooth)) + 0.5) * np.pi / 90
+    off = (angle - peak + np.pi / 4) % (np.pi / 2) - np.pi / 4
+    near = np.abs(off) < np.radians(10)
+    if areas[near].sum() < 0.25 * areas.sum():
+        return None
+    return float(peak + np.average(off[near], weights=areas[near]))
+
+
+def find_walls(xz: np.ndarray, y: np.ndarray, n: np.ndarray, areas: np.ndarray) -> list[Wall]:
+    out: list[Wall] = []
+    for axis in (0, 1):
+        facing = np.abs(n[:, axis]) > ALIGNED
+        at, along, h, a = xz[facing, axis], xz[facing, 1 - axis], y[facing], areas[facing]
+        while a.sum() > MIN_WALL_AREA:
+            # The distance with the most wall around it.
+            lo = at.min()
+            hist = np.bincount(((at - lo) / CELL).astype(int), weights=a)
+            width = max(1, round(MERGE_WALLS / CELL))
+            near = np.convolve(hist, np.ones(width), mode="same")
+            middle = lo + (int(np.argmax(near)) + 0.5) * CELL
+            mine = np.abs(at - middle) <= MERGE_WALLS / 2 + CELL
+            if a[mine].sum() < MIN_WALL_AREA:
+                break
+            offset = weighted_median(at[mine], a[mine])
+            for lo_, hi_ in runs(along[mine], a[mine]):
+                part = mine & (along >= lo_) & (along <= hi_)
+                area = float(a[part].sum())
+                if hi_ - lo_ < MIN_WALL_LENGTH or area < MIN_WALL_AREA:
+                    continue
+                bottom, top = np.percentile(h[part], [5, 95])
+                if top < MIN_WALL_TOP or top - bottom < 0.5:
+                    continue
+                out.append(Wall(axis, offset, lo_, hi_, area))
+            at, along, h, a = at[~mine], along[~mine], h[~mine], a[~mine]
+    return drop_echoes(out)
+
+
+def drop_echoes(walls: list[Wall]) -> list[Wall]:
+    """Position errors can show one wall twice, up to a meter apart: keep the
+    better-scanned one when two parallel walls cover the same stretch."""
+    kept: list[Wall] = []
+    for w in sorted(walls, key=lambda w: -w.area):
+        echo = any(
+            k.axis == w.axis
+            and abs(k.offset - w.offset) < 2 * MERGE_WALLS
+            and min(k.hi, w.hi) - max(k.lo, w.lo) > 0.4 * (w.hi - w.lo)
+            for k in kept
+        )
+        if not echo:
+            kept.append(w)
+    return kept
+
+
+def runs(along: np.ndarray, areas: np.ndarray) -> list[tuple[float, float]]:
+    """Stretches with enough surface, bridging gaps up to MAX_GAP."""
+    lo = along.min()
+    hist = np.bincount(((along - lo) / CELL).astype(int), weights=areas)
+    filled = np.flatnonzero(hist > 0.15 * CELL)  # at least 15 cm of height was seen
+    if not len(filled):
+        return []
+    breaks = np.flatnonzero(np.diff(filled) > MAX_GAP / CELL)
+    starts, ends = np.r_[filled[0], filled[breaks + 1]], np.r_[filled[breaks], filled[-1]]
+    return [(float(lo + s * CELL), float(lo + (e + 1) * CELL)) for s, e in zip(starts, ends, strict=True)]
+
+
+def join_corners(walls: list[Wall]) -> list[Wall]:
+    """Extend or trim walls that nearly meet so that they form a clean corner."""
+    out = [replace(w) for w in walls]
+    for w in out:
+        for other in out:
+            if other.axis == w.axis or not other.lo - CORNER_REACH < w.offset < other.hi + CORNER_REACH:
+                continue
+            if abs(w.lo - other.offset) < CORNER_REACH and w.hi - other.offset > MIN_WALL_LENGTH:
+                w.lo = other.offset
+            elif abs(w.hi - other.offset) < CORNER_REACH and other.offset - w.lo > MIN_WALL_LENGTH:
+                w.hi = other.offset
+    return out
+
+
+def find_slabs(xz: np.ndarray, y: np.ndarray, areas: np.ndarray, chairs: np.ndarray | None = None) -> list[Slab]:
+    """Tabletops: level patches at table height, as rectangles in room axes.
+    `chairs` (n x 2, room axes) stand around tables, never inside one."""
+    import cv2
+
+    ok = (y > TABLE_HEIGHTS[0]) & (y < TABLE_HEIGHTS[1])
+    if areas[ok].sum() < MIN_TABLE_AREA:
+        return []
+    xz, y, areas = xz[ok], y[ok], areas[ok]
+    lo = xz.min(0) - CELL
+    cell = ((xz - lo) / CELL).astype(int)
+    grid = np.zeros(cell.max(0) + 2)
+    np.add.at(grid, (cell[:, 0], cell[:, 1]), areas)
+    mask = cv2.morphologyEx((grid > 0.2 * CELL**2).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)) > 0
+    worth = np.where(mask, 1.0, -EMPTY_PENALTY)
+    for c in np.zeros((0, 2)) if chairs is None else chairs:
+        at = ((c - lo) / CELL).astype(int)
+        if np.all(at >= 0) and np.all(at < worth.shape):
+            worth[tuple(at)] = -CHAIR_PENALTY
+    out: list[Slab] = []
+    for _ in range(3 * MAX_TABLES):
+        a, b, score = best_rectangle(worth)
+        if len(out) == MAX_TABLES or score * CELL**2 < MIN_TABLE_AREA:
+            break
+        box = np.s_[a[0] : b[0] + 1, a[1] : b[1] + 1]
+        worth[box] = -CHAIR_PENALTY  # taken: the next table lies elsewhere
+        inside = np.all((cell >= a) & (cell <= b), axis=1)
+        if (b - a + 1).min() * CELL < MIN_TABLE_SIDE or not inside.any():
+            continue
+        slab = Slab(lo + a * CELL, lo + (b + 1) * CELL, weighted_median(y[inside], areas[inside]))
+        touching = any(np.all(np.minimum(s.hi, slab.hi) > np.maximum(s.lo, slab.lo) - 1.5 * CELL) for s in out)
+        if touching and (slab.hi - slab.lo).prod() < MIN_JOINED_TABLE:
+            continue  # ragged rest of the bigger table next to it
+        out.append(slab)
+    return out
+
+
+def best_rectangle(worth: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+    """The rectangle of cells with the highest sum: first cell, last cell, sum."""
+    best = (np.zeros(2, int), np.zeros(2, int), -np.inf)
+    total = np.vstack([np.zeros(worth.shape[1]), np.cumsum(worth, axis=0)])
+    for top in range(worth.shape[0]):
+        # Sums of every column for all rectangles starting at this row.
+        strips = total[top + 1 :] - total[top]
+        run = np.hstack([np.zeros((len(strips), 1)), np.cumsum(strips, axis=1)])
+        lowest = np.minimum.accumulate(run, axis=1)
+        gain = run[:, 1:] - lowest[:, :-1]
+        k, right = np.unravel_index(int(np.argmax(gain)), gain.shape)
+        if gain[k, right] > best[2]:
+            left = int(np.argmin(run[k, : right + 1]))
+            best = (np.array([top, left]), np.array([top + k, right]), float(gain[k, right]))
+    return best
+
+
+def weighted_median(x: np.ndarray, w: np.ndarray) -> float:
+    order = np.argsort(x)
+    c = np.cumsum(w[order])
+    return float(x[order][np.searchsorted(c, c[-1] / 2)])
+
+
+def same_wall(a: Wall, b: Wall) -> bool:
+    return a.axis == b.axis and abs(a.offset - b.offset) < MERGE_WALLS and min(a.hi, b.hi) > max(a.lo, b.lo)
+
+
+def ease_wall(old: Wall, new: Wall, t: float = 0.4) -> Wall:
+    mix = lambda a, b: (1 - t) * a + t * b  # noqa: E731
+    return replace(
+        new, id=old.id, offset=mix(old.offset, new.offset), lo=mix(old.lo, new.lo), hi=mix(old.hi, new.hi)
+    )
+
+
+def same_slab(a: Slab, b: Slab) -> bool:
+    return bool(np.all(np.minimum(a.hi, b.hi) > np.maximum(a.lo, b.lo)))
+
+
+def ease_slab(old: Slab, new: Slab, t: float = 0.4) -> Slab:
+    return Slab(
+        (1 - t) * old.lo + t * new.lo, (1 - t) * old.hi + t * new.hi, (1 - t) * old.height + t * new.height, old.id
+    )
+
+
+# --- objects on the layout -----------------------------------------------------------
+UNDER_TABLES = {"backpack", "handbag", "box", "potted plant"}  # may well stand on the floor below one
+SUPPORTS = {"table", "cabinet", "bookshelf"}
+GHOST_REACH = 0.4  # m
+SNAP = 0.25  # an item this close above or below a surface stands on it
+
+
+def arrange(tracks: list[Track], layout: Layout) -> tuple[list[Track], list[Slab]]:
+    """Copies of the tracks, put where they plausibly stand: furniture upright on
+    the floor and square to the room, items on a tabletop or the floor. Returns
+    them with the tabletops no detected table accounts for."""
+    copies = [replace(t, position=t.position.copy(), size=t.size.copy()) for t in tracks]
+    loose, taken = list(layout.slabs), []
+    out: list[Track] = []
+    for t in copies:
+        if t.kind != "person" and not layout.contains(t.position):
+            continue  # a guess far behind a window or wall
+        if t.kind == "furniture" and t.name in (MEASURED.keys() | STANDS_ON_FLOOR | {"potted plant"}):
+            if t.position[1] < 0.35 or t.name in STANDS_ON_FLOOR:
+                top = max(t.position[1] + t.size[1], 0.3) if t.name == "table" else t.size[1]
+                t.position[1], t.size[1] = 0.0, top
+        if t.kind != "person" and t.name in MEASURED and layout.heading is not None:
+            t.yaw = square_to_room(t.yaw, layout.heading)
+        if t.name == "table":
+            center = layout.to_room(t.position[[0, 2]])
+            hit = next((s for s in layout.slabs if np.all(center > s.lo - 0.2) and np.all(center < s.hi + 0.2)), None)
+            if hit is not None:  # the scan knows its outline better than one detection
+                if any(hit is x for x in taken):
+                    continue  # a second sighting of the same table
+                taken.append(hit)
+                loose = [s for s in loose if s is not hit]
+                t.position[[0, 2]] = layout.to_space((hit.lo + hit.hi) / 2)
+                t.size = np.array([hit.hi[0] - hit.lo[0], hit.height, hit.hi[1] - hit.lo[1]])
+                t.yaw = -layout.heading
+        out.append(t)
+    out = separate_tables(out)
+    tables = [t for t in out if t.name == "table"]
+    loose = [s for s in loose if not any(covered(s, t, layout) for t in tables)]
+    plain = []
+    for s in loose:
+        x, z = layout.to_space((s.lo + s.hi) / 2)
+        size = np.array([s.hi[0] - s.lo[0], s.height, s.hi[1] - s.lo[1]])
+        yaw = -(layout.heading or 0.0)
+        plain.append(Sighting("table", 1.0, np.array([x, 0.0, z]), size, yaw, 1.0, set()))
+    face_tables([*out, *plain])  # chairs at the final tables' edges
+    out = drop_ghosts(out)
+    tops = [(t.position, t.size, t.yaw) for t in [*out, *plain] if t.name in SUPPORTS]
+    for t in out:
+        if t.kind == "person" or t.name in SUPPORTS or t.name in STANDS_ON_FLOOR:
+            continue
+        below = [p[1] + size[1] for p, size, yaw in tops if _over(t.position, p, size, yaw)]
+        if t.name not in UNDER_TABLES or t.position[1] > SNAP:
+            # Cameras look down on tables: what seems to be inside one lies on top.
+            below = [y for y in below if t.position[1] < y + SNAP]
+        else:
+            below = []
+        if below:
+            t.position[1] = min(below, key=lambda y: abs(y - t.position[1]))
+        elif t.position[1] < SNAP:
+            t.position[1] = 0.0
+    return out, loose
+
+
+def separate_tables(tracks: list[Track]) -> list[Track]:
+    """Tables can't overlap: of two that do, keep the larger."""
+    kept: list[Track] = []
+    for t in sorted((t for t in tracks if t.name == "table"), key=lambda t: -t.size[0] * t.size[2]):
+        if not any(_over(t.position, k.position, k.size, k.yaw, 0.1) for k in kept):
+            kept.append(t)
+    return [t for t in tracks if t.name != "table" or any(t is k for k in kept)]
+
+
+def covered(s: Slab, table: Track, layout: Layout) -> bool:
+    """Does this scanned tabletop lie (mostly) within a detected table, or around it?"""
+    grid = np.stack(np.meshgrid(*(np.linspace(a, b, 5) for a, b in zip(s.lo, s.hi, strict=True))), -1).reshape(-1, 2)
+    xz = layout.to_space(grid)
+    inside = [_over(np.array([x, 0, z]), table.position, table.size, table.yaw, 0.05) for x, z in xz]
+    return float(np.mean(inside)) > 0.2
+
+
+def drop_ghosts(tracks: list[Track]) -> list[Track]:
+    """A moving camera can leave a second copy of a thing beside it. Two chairs
+    can't stand inside each other, and an item that is in view right now isn't
+    also still at its old spot next to it."""
+    kept: list[Track] = []
+    for t in sorted(tracks, key=lambda t: (t.kind == "item" and not t.visible, -t.hits, t.id)):
+        ghost = t.kind != "person" and any(
+            k.name == t.name
+            and (t.kind == "furniture" or not t.visible)
+            and np.linalg.norm((k.position - t.position)[[0, 2]])
+            < (0.8 * min(k.size[0], t.size[0]) if t.kind == "furniture" else GHOST_REACH)
+            for k in kept
+        )
+        if not ghost:
+            kept.append(t)
+    return sorted(kept, key=lambda t: t.id)
+
+
+def square_to_room(yaw: float, heading: float, limit: float = 30) -> float:
+    """Turn to the nearest room axis unless it clearly stands at an angle."""
+    off = (yaw + heading + np.pi / 4) % (np.pi / 2) - np.pi / 4
+    return yaw - off if abs(off) < np.radians(limit) else yaw
+
+
+def _over(p: np.ndarray, center: np.ndarray, size: np.ndarray, yaw: float, margin: float = 0.12) -> bool:
+    c, s = np.cos(yaw), np.sin(yaw)
+    dx, dz = p[0] - center[0], p[2] - center[2]
+    return abs(c * dx - s * dz) < size[0] / 2 + margin and abs(s * dx + c * dz) < size[2] / 2 + margin

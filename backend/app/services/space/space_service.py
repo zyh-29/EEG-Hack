@@ -26,7 +26,7 @@ import numpy as np
 from PIL import Image
 
 from app.core.config import Settings
-from app.schemas.space import SpaceCamera, SpaceObject, SpaceState
+from app.schemas.space import SpaceCamera, SpaceLayout, SpaceObject, SpaceState, SpaceTable, SpaceWall
 from app.schemas.vision import DetectedObject
 from app.services.item_recognizer import ItemRecognizer
 from app.services.space.geometry import (
@@ -37,6 +37,7 @@ from app.services.space.geometry import (
     upright_rotation,
 )
 from app.services.space.geometry_model import GeometryModel, View
+from app.services.space.layout import Layout, Slab, arrange
 from app.services.space.mapper import CameraImage, SpaceMap, Surface
 from app.services.space.objects import (
     FURNITURE,
@@ -58,9 +59,12 @@ VIEWER_SECONDS = 6.0  # keep updating this long after the page's last request
 MAX_CAMERAS = 5  # solved together per round
 MAP_SECONDS = 3.0  # rebuild the surface map at most this often
 ROUND_SECONDS = 0.15  # shortest round, so the GPU also serves Watch mode
-RESTART_SECONDS = 45.0  # no camera recognizes the map for this long: start over
+RESTART_SECONDS = 4.0  # no camera recognizes a barely started map for this long: start over
+KEEP_SECONDS = 600.0  # a scanned room is kept much longer (the Rebuild button drops it at once)
+KEEP_KEYFRAMES = 5
 MAX_SESSIONS = 4
 PEOPLE_MASK_CONFIDENCE = 0.12  # hide anything that might be a person from the map
+BLINK_SECONDS = 1.2  # the detector misses things for a moment; still "in view" until then
 ASSUMED_DEPTH = 1.6  # meters to the middle of the scene when nothing gives the scale
 SCALE_VOTES = 160
 TABLE_HEIGHT = 0.74  # used when a table is the lowest thing any camera sees
@@ -78,6 +82,7 @@ SCENE_CONFIDENCE = 0.35
 class Session:
     map: SpaceMap
     tracker: Tracker = field(default_factory=Tracker)
+    layout: Layout = field(default_factory=Layout)
     frame: Similarity | None = None  # map -> space
     origin: np.ndarray | None = None  # map point that stays at x = z = 0
     forward: np.ndarray | None = None  # map direction that stays at -z
@@ -133,6 +138,7 @@ class SpaceService:
         if s.task is None or s.task.done():
             s.task = asyncio.create_task(self._run(user_id, s))
         now = time.monotonic()
+        objects, tables = arrange([t for t in s.tracks if worth_showing(t)], s.layout)
         return SpaceState(
             status=s.status,  # type: ignore[arg-type]
             message=s.message,
@@ -141,7 +147,8 @@ class SpaceService:
             scale_references=s.scale_references,
             update_ms=s.update_ms,
             cameras=s.cameras,
-            objects=[_object_out(t, now) for t in s.tracks],
+            objects=[_object_out(t, now) for t in objects],
+            layout=_layout_out(s.layout, tables),
         )
 
     def surface(self, user_id: str) -> tuple[int, bytes]:
@@ -171,7 +178,7 @@ class SpaceService:
 
     def _restart(self, s: Session) -> None:
         # Replaced, not cleared: a round still running in a thread keeps the old objects.
-        s.map, s.tracker = SpaceMap(self.model), Tracker()
+        s.map, s.tracker, s.layout = SpaceMap(self.model), Tracker(), Layout()
         s.frame = s.origin = s.forward = None
         s.votes.clear()
         s.table_tops.clear()
@@ -246,8 +253,9 @@ class SpaceService:
             s.status, s.message = "searching", "Hold the camera steady to start the model."
         else:
             s.status, s.message = "searching", "No camera sees the mapped area right now."
-            if time.monotonic() - s.last_placed_at > RESTART_SECONDS:
-                logger.info("3D map: no camera recognized it for %.0f s; starting over", RESTART_SECONDS)
+            patience = restart_after(len(s.map.keyframes))
+            if time.monotonic() - s.last_placed_at > patience:
+                logger.info("3D map: no camera recognized it for %.0f s; starting over", patience)
                 self._restart(s)
         took = (time.monotonic() - started) * 1000
         s.update_ms = round(took if s.update_ms is None else 0.8 * s.update_ms + 0.2 * took, 1)
@@ -270,7 +278,7 @@ class SpaceService:
                 if d.name == "person" and d.confidence >= PEOPLE_MASK_CONFIDENCE and (b := d.bounding_box)
             ]
             images.append(CameraImage(c.device_id, rgb, people))
-        space_map, tracker = s.map, s.tracker
+        space_map, tracker, layout = s.map, s.tracker, s.layout
         result = space_map.update(images)
         s.map_dirty |= result.map_changed
 
@@ -278,7 +286,7 @@ class SpaceService:
         self._collect_scale(s, live, kept, result.placed)
         now = time.monotonic()
         if result.placed and (s.frame is None or (s.map_dirty and now - s.last_map_at > MAP_SECONDS)):
-            self._rebuild(s, space_map, tracker)
+            self._rebuild(s, space_map, tracker, layout)
             s.last_map_at, s.map_dirty = now, False
 
         views: dict[str, View] = {}
@@ -297,6 +305,8 @@ class SpaceService:
             tracks = tracker.update(seen, list(views.values()), now)
         else:
             tracks = [t for t in tracks if t.confirmed and t.kind != "person"]
+            for t in tracks:  # nothing is in view while no camera knows where it is
+                t.visible, t.cameras = False, set()
         cameras = [_camera_out(c, views.get(c.device_id), result.placed.get(c.device_id)) for c in live]
         return cameras, list(tracks), bool(views)
 
@@ -335,7 +345,7 @@ class SpaceService:
         s.last_map_at = 0.0
         s.tracker.tracks.clear()  # heights were judged against the wrong floor
 
-    def _rebuild(self, s: Session, space_map: SpaceMap, tracker: Tracker) -> None:
+    def _rebuild(self, s: Session, space_map: SpaceMap, tracker: Tracker, layout: Layout) -> None:
         """Re-derive the space frame from the whole map, then redraw the surfaces.
         Origin and heading stay fixed so the view never jumps."""
         surface = space_map.surface()
@@ -359,7 +369,9 @@ class SpaceService:
         if s.frame is not None:
             tracker.transform(s.frame.inverse().then(frame))
         s.frame, s.scale_references = frame, references
-        s.map_bytes = pack_surface(Surface(frame.points(points), surface.colors, surface.triangles))
+        placed = Surface(frame.points(points), surface.colors, surface.triangles)
+        layout.update(placed, tracker.tracks)
+        s.map_bytes = pack_surface(placed)
         s.map_version += 1
 
 
@@ -394,7 +406,42 @@ def _camera_out(c: LiveImage, view: View | None, placement) -> SpaceCamera:
     return out
 
 
+def restart_after(keyframes: int) -> float:
+    return KEEP_SECONDS if keyframes >= KEEP_KEYFRAMES else RESTART_SECONDS * keyframes
+
+
+def worth_showing(t) -> bool:
+    """Wait until a thing has been seen a few times; one-off detections flicker.
+    Once shown it stays, even if its confidence dips."""
+    t.shown = t.shown or t.kind == "person" or t.hits >= (4 if t.confidence >= 0.4 else 10)
+    return t.shown
+
+
+def _layout_out(layout: Layout, tables: list[Slab]) -> SpaceLayout | None:
+    if layout.heading is None or layout.floor is None:
+        return None
+
+    def point(x: float, z: float) -> tuple[float, float]:
+        p = layout.to_space(np.array([x, z]))
+        return round(float(p[0]), 3), round(float(p[1]), 3)
+
+    lo, hi = layout.floor
+    out = SpaceLayout(
+        yaw=round(-layout.heading, 4), floor_center=point(*(lo + hi) / 2), floor_size=tuple(np.round(hi - lo, 3).tolist())
+    )
+    for w in layout.walls:
+        ends = [(w.offset, w.lo), (w.offset, w.hi)]
+        a, b = ends if w.axis == 0 else [e[::-1] for e in ends]
+        out.walls.append(SpaceWall(id=w.id, start=point(*a), end=point(*b)))
+    for t in tables:
+        x, z = point(*(t.lo + t.hi) / 2)
+        size = (round(float(t.hi[0] - t.lo[0]), 3), round(t.height, 3), round(float(t.hi[1] - t.lo[1]), 3))
+        out.tables.append(SpaceTable(id=t.id, position=(x, 0.0, z), size=size, yaw=out.yaw))
+    return out
+
+
 def _object_out(t, now: float) -> SpaceObject:
+    visible = t.visible or (t.kind != "person" and now - t.last_seen < BLINK_SECONDS)
     return SpaceObject(
         id=t.id,
         name=t.name,
@@ -404,7 +451,7 @@ def _object_out(t, now: float) -> SpaceObject:
         yaw=round(float(t.yaw), 3),
         velocity=_vec(t.velocity if t.visible else np.zeros(3)),
         confidence=round(min(1.0, t.confidence), 3),
-        visible=t.visible,
-        cameras=sorted(t.cameras),
+        visible=visible,
+        cameras=sorted(t.cameras or t.seen_by) if visible else [],
         seconds_since_seen=round(max(0.0, now - t.last_seen), 1),
     )

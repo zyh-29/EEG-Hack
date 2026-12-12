@@ -40,6 +40,31 @@ class SpaceObject(BaseModel):
     seconds_since_seen: float = 0.0
 
 
+class SpaceWall(BaseModel):
+    id: int
+    start: tuple[float, float] = Field(description="x, z")
+    end: tuple[float, float]
+
+
+class SpaceTable(BaseModel):
+    """A tabletop found in the scan that no detected table accounts for."""
+
+    id: int
+    position: Vec3
+    size: Vec3
+    yaw: float
+
+
+class SpaceLayout(BaseModel):
+    """The tidy room read out of the scan."""
+
+    yaw: float = Field(description="Heading of the room's walls, radians around y")
+    floor_center: tuple[float, float]
+    floor_size: tuple[float, float]
+    walls: list[SpaceWall] = Field(default_factory=list)
+    tables: list[SpaceTable] = Field(default_factory=list)
+
+
 class SpaceState(BaseModel):
     status: SpaceStatus
     message: str = ""
@@ -49,3 +74,4 @@ class SpaceState(BaseModel):
     update_ms: float | None = None
     cameras: list[SpaceCamera] = Field(default_factory=list)
     objects: list[SpaceObject] = Field(default_factory=list)
+    layout: SpaceLayout | None = None

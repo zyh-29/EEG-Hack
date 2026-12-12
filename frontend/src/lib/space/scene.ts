@@ -1,9 +1,11 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { buildModel, disposeTree } from "./models";
+import { Room } from "./room";
 import type { SpaceCamera, SpaceObject, SpaceState } from "@/types";
 
-export type SurfaceStyle = "model" | "color" | "off";
+/** "model": the tidy room. "scan": the raw measured surfaces in real colors. */
+export type SurfaceStyle = "model" | "scan";
 /** "orbit", "top", or a camera's device_id (look through that camera). */
 export type Viewpoint = string;
 
@@ -12,7 +14,7 @@ const BACKGROUND = 0x08080a;
 export const CAMERA_COLORS = ["#7c8cff", "#4ade80", "#fbbf24", "#f472b6", "#38bdf8"];
 const WALKING_SPEED = 0.25; // m/s
 const PATH_SECONDS = 1.6;
-const CUTAWAY = 2.1; // m; ceilings and upper walls are left out, like a dollhouse
+const CUTAWAY = 1.9; // m; ceilings and upper walls are left out of the scan, like a dollhouse
 
 interface Entity {
   data: SpaceObject;
@@ -52,6 +54,7 @@ export class SpaceScene {
   private labels: HTMLDivElement;
   private entities = new Map<number, Entity>();
   private cameras = new Map<string, CameraMark>();
+  private room = new Room();
   private surface: THREE.Mesh | null = null;
   private surfaceData: { positions: Float32Array; indices: Uint32Array; colors: Uint8Array } | null = null;
   private style: SurfaceStyle = "model";
@@ -94,17 +97,15 @@ export class SpaceScene {
       new THREE.CircleGeometry(60, 64).rotateX(-Math.PI / 2),
       new THREE.MeshStandardMaterial({ color: 0x15151b, roughness: 1 }),
     );
-    ground.position.y = -0.012;
+    ground.position.y = -0.04;
     ground.receiveShadow = true;
-    const grid = new THREE.GridHelper(60, 120, 0x2c2d38, 0x1d1e26); // 0.5 m squares
-    grid.position.y = -0.008;
-    this.scene.add(ground, grid);
+    this.scene.add(ground, this.room.group);
 
     this.camera.position.set(2.5, 2.4, 3.5);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
-    this.controls.maxPolarAngle = Math.PI * 0.495;
+    this.controls.maxPolarAngle = Math.PI * 0.45;
     this.controls.minDistance = 0.2;
     this.controls.maxDistance = 25;
     this.controls.addEventListener("start", () => {
@@ -148,6 +149,8 @@ export class SpaceScene {
     }
     for (const [id, e] of this.entities) if (!seen.has(id)) e.leaving = true;
 
+    this.room.update(state.layout);
+
     const present = new Set<string>();
     state.cameras.forEach((c, i) => {
       if (!c.placed || !c.position) return;
@@ -161,7 +164,7 @@ export class SpaceScene {
       mark.label.remove();
       this.cameras.delete(id);
     }
-    if (this.viewpoint === "orbit" && !this.steered && this.surfaceData && this.cameras.size > 0) {
+    if (this.viewpoint === "orbit" && !this.steered && state.layout) {
       this.goHome(!this.framed); // keep the whole scene in frame while it grows
       this.framed = true;
     }
@@ -189,6 +192,7 @@ export class SpaceScene {
   setStyle(style: SurfaceStyle): void {
     if (style === this.style) return;
     this.style = style;
+    this.room.solid.visible = style === "model";
     this.drawSurface();
   }
 
@@ -330,7 +334,7 @@ export class SpaceScene {
       this.surface = null;
     }
     const d = this.surfaceData;
-    if (!d || !d.indices.length || this.style === "off") return;
+    if (!d || !d.indices.length || this.style !== "scan") return;
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.BufferAttribute(d.positions, 3));
     geometry.setIndex(new THREE.BufferAttribute(d.indices, 1));
@@ -339,30 +343,16 @@ export class SpaceScene {
     const n = d.positions.length / 3;
     const colors = new Float32Array(n * 3);
     const color = new THREE.Color();
-    const low = new THREE.Color(0x40434f);
-    const high = new THREE.Color(0xa4a8b8);
     for (let i = 0; i < n; i++) {
-      if (this.style === "color") {
-        color.setRGB(d.colors[i * 3] / 255, d.colors[i * 3 + 1] / 255, d.colors[i * 3 + 2] / 255, THREE.SRGBColorSpace);
-      } else {
-        color.lerpColors(low, high, THREE.MathUtils.clamp(d.positions[i * 3 + 1] / 1.6, 0, 1));
-      }
+      color.setRGB(d.colors[i * 3] / 255, d.colors[i * 3 + 1] / 255, d.colors[i * 3 + 2] / 255, THREE.SRGBColorSpace);
       color.toArray(colors, i * 3);
     }
     geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
 
-    // In model view, clean models replace the raw surface of recognized things.
-    const modeled = this.style === "model" ? [...this.entities.values()].filter((e) => !e.leaving) : [];
-    const p = new THREE.Vector3();
-    const hidden = new Uint8Array(n);
-    for (let i = 0; i < n; i++) {
-      p.fromArray(d.positions, i * 3);
-      if (p.y > CUTAWAY || modeled.some((e) => insideModel(p, e))) hidden[i] = 1;
-    }
     const kept: number[] = [];
     for (let t = 0; t < d.indices.length; t += 3) {
-      const [a, b, c] = [d.indices[t], d.indices[t + 1], d.indices[t + 2]];
-      if (hidden[a] + hidden[b] + hidden[c] < 2) kept.push(a, b, c);
+      const corners = [d.indices[t], d.indices[t + 1], d.indices[t + 2]];
+      if (corners.every((i) => d.positions[i * 3 + 1] < CUTAWAY)) kept.push(...corners);
     }
     geometry.setIndex(kept);
     const mesh = new THREE.Mesh(
@@ -376,8 +366,18 @@ export class SpaceScene {
 
   // --- viewpoint -----------------------------------------------------------------
   private extent(): { center: THREE.Vector3; radius: number } {
-    const points = [...this.entities.values()].filter((e) => !e.leaving && e.data.visible).map((e) => e.target);
+    const points = [...this.entities.values()].filter((e) => !e.leaving).map((e) => e.target);
     for (const m of this.cameras.values()) points.push(m.target);
+    const room = this.room.extent;
+    if (room) {
+      if (points.length < 4) return { center: room.center, radius: THREE.MathUtils.clamp(room.radius * 0.8, 0.9, 5) };
+      // Where things are, with some of the room around them.
+      const middle = points.reduce((sum, p) => sum.add(p), new THREE.Vector3()).divideScalar(points.length);
+      const spread = points.map((p) => Math.hypot(p.x - middle.x, p.z - middle.z)).sort((a, b) => a - b);
+      const things = spread[Math.floor((spread.length - 1) * 0.85)] + 0.6;
+      const radius = THREE.MathUtils.clamp((things + room.radius * 0.8) / 2, 0.9, 5);
+      return { center: middle.lerp(room.center, 0.25).setY(0.4), radius };
+    }
     const d = points.length < 5 ? this.surfaceData : null; // few objects: frame the surfaces
     const step = d ? Math.max(1, Math.floor(d.positions.length / 3 / 400)) : 1;
     for (let i = 0; d && i < d.positions.length / 3; i += step) {
@@ -452,7 +452,7 @@ export class SpaceScene {
       const turn = THREE.MathUtils.euclideanModulo(heading - e.model.rotation.y + Math.PI, Math.PI * 2) - Math.PI;
       e.model.rotation.y += turn * ease(5);
       e.model.scale.lerp(new THREE.Vector3(...size), ease(5));
-      e.opacity += ((e.leaving ? 0 : visible ? 1 : 0.32) - e.opacity) * ease(6);
+      e.opacity += ((e.leaving ? 0 : visible || e.data.kind === "furniture" ? 1 : 0.35) - e.opacity) * ease(6);
       for (const m of e.materials) {
         m.opacity = e.opacity;
         m.depthWrite = e.opacity > 0.6;
@@ -473,6 +473,7 @@ export class SpaceScene {
       m.root.position.lerp(m.target, ease(6));
       m.root.quaternion.slerp(m.rotation, ease(6));
     }
+    this.room.animate(ease, this.camera.position);
     this.moveView(ease);
     this.placeLabels();
     this.renderer.render(this.scene, this.camera);
@@ -507,8 +508,9 @@ export class SpaceScene {
     this.sun.position.copy(this.sun.target.position).add(new THREE.Vector3(3, 7, 4));
   }
 
-  /** Labels are HTML (crisp, clickable). People first, then items; a label that
-   * would cover another one is hidden. */
+  /** Labels are HTML (crisp, clickable). Only what a camera sees right now is
+   * labeled, and furniture speaks for itself; everything is in the side list. A
+   * label that would cover another one is hidden. */
   private placeLabels(): void {
     const { clientWidth: w, clientHeight: h } = this.host;
     const taken: [number, number, number, number][] = [];
@@ -525,8 +527,9 @@ export class SpaceScene {
       return p.z < 1 && Math.abs(p.x) < 1.05 && Math.abs(p.y) < 1.05 ? [((p.x + 1) / 2) * w, ((1 - p.y) / 2) * h] : null;
     };
     for (const e of all) {
-      const at = e.leaving ? null : spot(e.root.position.clone().setY(e.root.position.y + e.model.scale.y + 0.03));
       const chosen = e.data.id === this.selected;
+      const quiet = !chosen && (!e.data.visible || e.data.kind === "furniture");
+      const at = e.leaving || quiet ? null : spot(e.root.position.clone().setY(e.root.position.y + e.model.scale.y + 0.03));
       const text = e.data.name;
       if (e.label.textContent !== text) e.label.textContent = text;
       const lw = text.length * 6.4 + 14;
@@ -547,16 +550,4 @@ export class SpaceScene {
       if (at) m.label.style.transform = `translate(${at[0].toFixed(1)}px, ${(at[1] - 18).toFixed(1)}px) translateX(-50%)`;
     }
   }
-}
-
-function insideModel(p: THREE.Vector3, e: Entity): boolean {
-  const [w, h, d] = e.data.size;
-  const dx = p.x - e.target.x;
-  const dz = p.z - e.target.z;
-  const dy = p.y - e.target.y;
-  if (dy < -0.03 || dy > h + 0.04) return false;
-  const c = Math.cos(e.data.yaw);
-  const s = Math.sin(e.data.yaw);
-  const margin = e.data.kind === "furniture" ? 0.06 : 0.02;
-  return Math.abs(c * dx - s * dz) < w / 2 + margin && Math.abs(s * dx + c * dz) < d / 2 + margin;
 }
