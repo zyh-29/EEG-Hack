@@ -60,7 +60,7 @@ export default function MorePage() {
         <ListGroup title="Account">
           {enabled && <ListRow href="/account" icon={CircleUserRound} label={name ?? email ?? "Account"} />}
           {account.map((n) => (
-            <ListRow key={n.href} href={n.href} icon={n.icon} label={n.label} value={status?.enforced ? status.plan.name : undefined} />
+            <ListRow key={n.href} href={n.href} icon={n.icon} label={n.label} value={status?.enforced ? (status.plan?.name ?? "Trial ended") : undefined} />
           ))}
           <ListRow href="/privacy" icon={Hand} label="Privacy" />
         </ListGroup>

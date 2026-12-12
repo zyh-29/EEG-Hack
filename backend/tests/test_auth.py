@@ -123,7 +123,7 @@ def save_something(client: TestClient, who: dict[str, str]) -> None:
     assert r.status_code in (200, 201), r.text
     body = {"device_id": "a", "product": "Milk", "zone": {"x": 0.1, "y": 0.1, "width": 0.5, "height": 0.5}}
     assert client.post("/api/inventory", json=body, headers=who).status_code in (200, 201)
-    assert client.put("/api/watchlist/keys", headers=who).status_code == 200
+    assert client.put("/api/alerts/rules/keys", headers=who).status_code == 204
 
 
 def test_login_required_outside_production(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

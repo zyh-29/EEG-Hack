@@ -15,14 +15,11 @@ import { isActive, navFor, type NavItem } from "./nav";
 
 function PlanSummary() {
   const { status } = usePlan();
-  if (!status?.enforced) return null; // limits are off: no plan or question count to show
-  const q = status.questions;
-  const left =
-    q.day_limit === null ? null : Math.max(0, Math.min(q.day_limit - q.today, (q.week_limit ?? Infinity) - q.this_week));
+  if (!status?.enforced) return null; // plans are off: nothing to show
   return (
     <Link href="/plan" className="flex items-center justify-between rounded-xl bg-fill px-3 py-2.5 text-xs text-muted">
-      <PlanBadge tier={status.plan.id} name={status.plan.name} />
-      <span>{left === null ? "Unlimited questions" : `${left} question${left === 1 ? "" : "s"} left`}</span>
+      {status.plan ? <PlanBadge tier={status.plan.id} name={status.plan.name} /> : <span className="text-danger">Trial ended</span>}
+      <span>{status.state === "trial" ? "No card yet" : status.state === "locked" ? "Pick a plan" : "Active"}</span>
     </Link>
   );
 }

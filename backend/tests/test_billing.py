@@ -1,9 +1,10 @@
-"""Membership tiers: limits per plan, Whop checkout, webhook sync."""
+"""Membership: 3-day Pro trial, then Home or Pro (monthly) via Whop."""
 
 from __future__ import annotations
 
 import json
 import time
+from datetime import UTC, datetime
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -18,16 +19,12 @@ from tests.conftest import make_settings
 from tests.test_watch import ScriptedVision, det
 
 SECRET = "ws_test_secret"
-PLANS = {
-    "whop_plan_home_monthly": "plan_home_m",
-    "whop_plan_home_yearly": "plan_home_y",
-    "whop_plan_pro_monthly": "plan_pro_m",
-}
+PLANS = {"whop_plan_home_monthly": "plan_home_m", "whop_plan_pro_monthly": "plan_pro_m"}
 
 
 def build(tmp_path: Path, **overrides) -> tuple[TestClient, ScriptedVision]:
     settings = make_settings(
-        tmp_path, billing_enforced=True, whop_webhook_secret=SECRET, **{**PLANS, **overrides}
+        tmp_path, **{"billing_enforced": True, "whop_webhook_secret": SECRET, **PLANS, **overrides}
     )
     app = create_app(settings)
     vision = ScriptedVision()
@@ -91,111 +88,82 @@ def membership(status: str = "active", plan: str = "plan_home_m", user: str | No
     }
 
 
-# --- plans -------------------------------------------------------------------
-def test_plans_list_three_tiers_with_prices(env) -> None:
+# --- plans and trial -----------------------------------------------------------
+def test_two_monthly_plans(env) -> None:
     client, _ = env
     plans = client.get("/api/billing/plans").json()
-    assert [p["id"] for p in plans] == ["free", "home", "pro"]
-    free, home, pro = plans
-    assert free["max_objects"] == 3 and free["questions_per_day"] == 2 and free["questions_per_week"] == 7
-    assert home["max_objects"] == 10 and home["max_cameras"] == 3 and home["price_monthly"] == "$4.99"
-    assert home["price_yearly"] == "$49" and home["purchasable"] == ["monthly", "yearly"]
-    assert pro["max_objects"] is None and pro["questions_per_day"] is None and pro["purchasable"] == ["monthly"]
-    assert [p["history_days"] for p in plans] == [3, 3, 7]
-    assert "theft_check" in pro["features"] and "theft_check" not in home["features"]
-    assert "room_3d" in home["features"] and "room_3d" not in free["features"]
+    assert [p["id"] for p in plans] == ["home", "pro"]
+    home, pro = plans
+    assert home["price_monthly"] == "$9.99" and pro["price_monthly"] == "$199.99"
+    assert home["purchasable"] and pro["purchasable"]
+    assert "theft_check" not in home["features"] and "guide_me" not in home["features"]
+    assert {"theft_check", "guide_me", "room_3d", "my_items"} <= set(pro["features"])
+    assert "room_3d" in home["features"] and "export" in home["features"]
 
 
-def test_new_user_is_free(env) -> None:
+def test_new_account_gets_three_day_pro_trial(env) -> None:
     client, _ = env
     me = client.get("/api/billing/me").json()
-    assert me["plan"]["id"] == "free" and me["membership"] is None
-    assert me["questions"] == {"today": 0, "this_week": 0, "day_limit": 2, "week_limit": 7, "next_reset": None}
-
-
-# --- questions ------------------------------------------------------------------
-def test_free_plan_allows_two_questions_a_day(env) -> None:
-    client, _ = env
-    assert ask(client).status_code == 200
-    assert ask(client).status_code == 200
-    blocked = ask(client)
-    assert blocked.status_code == 402
-    assert blocked.json()["error"] == "upgrade_required" and blocked.json()["required_tier"] == "home"
-    me = client.get("/api/billing/me").json()
-    assert me["questions"]["today"] == 2 and me["questions"]["next_reset"]
-
-
-def test_pro_has_unlimited_questions(env) -> None:
-    client, _ = env
-    set_tier(client, "pro")
-    for _ in range(10):
+    assert me["state"] == "trial" and me["plan"]["id"] == "trial" and me["membership"] is None
+    assert me["trial_days"] == 3
+    left = (datetime.fromisoformat(me["trial_ends_at"]) - datetime.now(UTC)).total_seconds() / 86400
+    assert 2.99 < left <= 3
+    # Pro features during the trial, no limits
+    assert client.get("/api/features/theft-check").status_code == 200
+    assert client.get("/api/features/guide-me").status_code == 200
+    for _ in range(12):
         assert ask(client).status_code == 200
 
 
-# --- objects -----------------------------------------------------------------------
-def test_free_tracks_only_hand_picked_objects(env, make_image) -> None:
-    client, vision = env
-    vision.detections = [det("wallet", 0.1, 0.6), det("laptop", 0.5, 0.3)]
-    first = frame(client, make_image(box=(20, 140))).json()
-    assert first["changes"] == [] and "No objects picked" in first["message"]
-
-    client.put("/api/watchlist/wallet")
-    client.delete("/api/watch/state?device_id=cam-1")
-    res = frame(client, make_image(box=(20, 140))).json()
-    assert {c["object_name"] for c in res["changes"]} == {"wallet"}
-
-
-def test_free_watchlist_is_capped_at_three(env) -> None:
+def test_app_locks_when_trial_ends(env, make_image) -> None:
     client, _ = env
-    for name in ("wallet", "keys", "phone"):
-        assert client.put(f"/api/watchlist/{name}").status_code == 200
-    over = client.put("/api/watchlist/laptop")
-    assert over.status_code == 402 and over.json()["required_tier"] == "home"
-    wl = client.get("/api/watchlist").json()
-    assert wl["names"] == ["wallet", "keys", "phone"] and wl["limit"] == 3 and wl["manual"] is True
+    set_tier(client, "locked")
+    blocked = client.get("/api/memories")
+    assert blocked.status_code == 402 and blocked.json()["error"] == "plan_required"
+    assert ask(client).status_code == 402
+    assert frame(client, make_image()).status_code == 402
+    # Picking a plan, the account and health still work
+    me = client.get("/api/billing/me").json()
+    assert me["state"] == "locked" and me["plan"] is None
+    assert client.get("/api/billing/plans").status_code == 200
+    assert client.get("/api/health").status_code == 200
 
 
-def test_home_auto_detects_up_to_the_limit(tmp_path, make_image) -> None:
-    client, vision = build(tmp_path, tier_home_max_objects=2)
-    with client:
-        set_tier(client, "home")
-        vision.detections = [det("wallet", 0.1, 0.6, 0.9), det("laptop", 0.5, 0.3, 0.8), det("mug", 0.7, 0.7, 0.7)]
-        res = frame(client, make_image(box=(20, 140))).json()
-        assert len(res["changes"]) == 2  # no hand-picking, but capped at 2 distinct objects
-
-
-# --- cameras and features ---------------------------------------------------------------
-def test_free_allows_one_camera_and_no_station(env, make_image) -> None:
-    client, _ = env
-    assert frame(client, make_image(), "cam-1").status_code == 200
-    second = frame(client, make_image(), "cam-2")
-    assert second.status_code == 402 and "1 camera" in second.json()["detail"]
-    station = frame(client, make_image(), "cam-1", kind="station")
-    assert station.status_code == 402 and station.json()["required_tier"] == "home"
-
-
-def test_home_allows_station_but_not_ip_cameras(env, make_image) -> None:
+def test_home_has_everything_but_theft_and_guide(env, make_image) -> None:
     client, _ = env
     set_tier(client, "home")
-    assert frame(client, make_image(), "phone", kind="station").status_code == 200
-    rtsp = frame(client, make_image(), "cctv", kind="stream")
-    assert rtsp.status_code == 402 and rtsp.json()["required_tier"] == "pro"
-
-
-def test_feature_gates(env) -> None:
-    client, _ = env
-    assert client.get("/api/features/room-3d").status_code == 402
-    assert client.put("/api/alerts/rules/wallet").status_code == 402
-    assert client.get("/api/alerts/events").json()["rules"] == []
-    set_tier(client, "home")
-    assert client.get("/api/features/room-3d").json()["status"] == "coming_soon"
+    assert client.get("/api/billing/me").json()["state"] == "active"
+    assert client.get("/api/features/room-3d").status_code == 200
     assert client.put("/api/alerts/rules/wallet").status_code == 204
-    assert client.get("/api/features/theft-check").json()["required_tier"] == "pro"
-    assert client.get("/api/export").status_code == 402
+    assert client.get("/api/export").status_code == 200
+    for device in ("a", "b", "c", "d", "e"):
+        assert frame(client, make_image(), device, kind="station").status_code == 200
+    theft = client.get("/api/features/theft-check")
+    assert theft.status_code == 402 and theft.json()["required_tier"] == "pro"
+    assert client.get("/api/features/guide-me").json()["required_tier"] == "pro"
+
+
+def test_pro_unlocks_theft_and_guide(env) -> None:
+    client, _ = env
+    set_tier(client, "locked")
     set_tier(client, "pro")
+    assert client.get("/api/memories").status_code == 200
     assert client.get("/api/features/theft-check").status_code == 200
-    exported = client.get("/api/export")
-    assert exported.status_code == 200 and "objects" in exported.json()
+    assert client.get("/api/features/guide-me").status_code == 200
+
+
+def test_trial_length_is_configurable(tmp_path) -> None:
+    client, _ = build(tmp_path, trial_days=0)
+    with client:
+        assert client.get("/api/billing/me").json()["state"] == "locked"
+        assert client.get("/api/memories").status_code == 402
+
+
+def test_nothing_locks_when_billing_is_off(tmp_path) -> None:
+    client, _ = build(tmp_path, trial_days=0, billing_enforced=False)
+    with client:
+        assert client.get("/api/memories").status_code == 200
+        assert client.get("/api/billing/me").json()["state"] == "active"
 
 
 def test_dev_override_is_off_in_production(tmp_path) -> None:
@@ -211,12 +179,14 @@ def test_webhook_activates_and_deactivates_membership(env) -> None:
     res = webhook(client, {"type": "membership.activated", "data": membership(user=uid)})
     assert res.status_code == 200 and res.json()["result"] == "membership active"
     me = client.get("/api/billing/me").json()
-    assert me["plan"]["id"] == "home" and me["membership"]["source"] == "whop"
+    assert me["state"] == "active" and me["plan"]["id"] == "home" and me["membership"]["source"] == "whop"
     assert me["membership"]["manage_url"].endswith("mem_123")
 
     # Later updates carry no metadata; the stored membership keeps the user link.
     webhook(client, {"type": "membership.updated", "data": membership(status="expired")}, msg_id="msg_2")
-    assert client.get("/api/billing/me").json()["plan"]["id"] == "free"
+    assert client.get("/api/billing/me").json()["state"] == "trial"  # back to the (still running) trial
+    set_tier(client, "locked")
+    assert client.get("/api/billing/me").json()["state"] == "locked"
 
 
 def test_upgrade_keeps_highest_tier(env) -> None:
@@ -233,7 +203,7 @@ def test_webhook_rejects_bad_signature_and_duplicates(env) -> None:
     uid = user_id(client)
     assert webhook(client, {"type": "membership.activated", "data": membership(user=uid)},
                    secret="ws_wrong").status_code == 401
-    assert client.get("/api/billing/me").json()["plan"]["id"] == "free"
+    assert client.get("/api/billing/me").json()["state"] == "trial"
     event = {"type": "membership.activated", "data": membership(user=uid)}
     assert webhook(client, event, msg_id="dup").json()["result"] == "membership active"
     assert webhook(client, event, msg_id="dup").json()["result"] == "duplicate"
@@ -266,13 +236,12 @@ def test_checkout_creates_whop_checkout_tagged_with_user(tmp_path) -> None:
     with client:
         container = client.app.state.container
         container.billing.whop = WhopClient(container.settings, transport=httpx.MockTransport(handler))
-        res = client.post("/api/billing/checkout", json={"tier": "home", "period": "yearly"})
+        res = client.post("/api/billing/checkout", json={"tier": "home"})
         assert res.status_code == 200 and res.json()["url"] == "https://whop.com/checkout/ch_1/"
-        assert seen[0]["variant_id"] == "plan_home_y"
+        assert seen[0]["variant_id"] == "plan_home_m"
         assert seen[0]["metadata"] == {"recall_user_id": user_id(client), "recall_tier": "home"}
         assert seen[0]["redirect_url"].endswith("/plan?checkout=done")
-        # Pro yearly has no plan configured
-        assert client.post("/api/billing/checkout", json={"tier": "pro", "period": "yearly"}).status_code == 404
+        assert client.post("/api/billing/checkout", json={"tier": "home", "period": "yearly"}).status_code == 200
 
 
 def test_checkout_drops_rejected_optional_fields(tmp_path) -> None:
@@ -330,22 +299,22 @@ def test_checkout_without_whop_key_says_so(env) -> None:
     assert res.status_code == 503 and "WHOP_API_KEY" in res.json()["detail"]
 
 
-def test_history_length_follows_plan(env, monkeypatch) -> None:
-    from datetime import UTC, datetime
-
-    from app.factory import prune_once
-
+def test_payment_succeeded_unlocks_the_plan(env) -> None:
     client, _ = env
-    container = client.app.state.container
-    cutoffs: dict[str, datetime] = {}
-    uid = user_id(client)
+    set_tier(client, "locked")
+    payment = {"id": "pay_1", "status": "paid", "membership_id": "mem_789", "plan_id": "plan_pro_m",
+               "user_id": "user_abc", "metadata": {"recall_user_id": user_id(client), "recall_tier": "pro"}}
+    res = webhook(client, {"type": "payment.succeeded", "data": payment})
+    assert res.json()["result"] == "membership active"
+    me = client.get("/api/billing/me").json()
+    assert me["state"] == "active" and me["plan"]["id"] == "pro"
+    # The membership's own events then keep it in sync (cancel -> locked again).
+    webhook(client, {"type": "membership.updated", "data": membership(status="canceled", plan="plan_pro_m", id="mem_789")},
+            msg_id="msg_2")
+    assert client.get("/api/billing/me").json()["state"] == "locked"
 
-    def days() -> int:
-        cutoffs.clear()
-        prune_once(container, container.settings)
-        return round((datetime.now(UTC) - cutoffs[uid]).total_seconds() / 86400)
 
-    monkeypatch.setattr(container.memory, "prune_watch_frames", lambda u, c: cutoffs.__setitem__(u, c) or 0)
-    assert days() == 3
-    set_tier(client, "pro")
-    assert days() == 7
+def test_payment_without_membership_is_ignored(env) -> None:
+    client, _ = env
+    res = webhook(client, {"type": "payment.succeeded", "data": {"id": "pay_2", "metadata": {}}})
+    assert res.json()["result"] == "ignored"

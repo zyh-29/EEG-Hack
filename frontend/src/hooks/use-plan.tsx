@@ -21,11 +21,12 @@ const PlanContext = createContext<PlanValue>({
 
 export const usePlan = () => useContext(PlanContext);
 
-const TIER_NAMES = { free: "Free", home: "Home", pro: "Pro" } as const;
+const TIER_NAMES = { trial: "Pro trial", home: "Home", pro: "Pro" } as const;
 
 /**
- * Current membership plan for the sidebar badge and limit hints, plus one
- * banner that offers an upgrade whenever the backend answers 402.
+ * Current membership (trial, plan, or locked) for the sidebar badge and the
+ * lock screen, plus one banner that offers an upgrade when a feature isn't in
+ * the plan (402 upgrade_required).
  */
 export function PlanProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname();
@@ -43,7 +44,9 @@ export function PlanProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const first = setTimeout(refresh, 0);
     const onUpgrade = (e: Event) => {
-      setPrompt((e as CustomEvent<UpgradeEventDetail>).detail);
+      const detail = (e as CustomEvent<UpgradeEventDetail>).detail;
+      // Trial over: the lock screen says it; no banner on top.
+      if (detail.code !== "plan_required") setPrompt(detail);
       void refresh();
     };
     window.addEventListener(UPGRADE_EVENT, onUpgrade);
@@ -53,7 +56,7 @@ export function PlanProvider({ children }: { children: ReactNode }) {
     };
   }, [refresh]);
 
-  // Refresh usage when moving between pages (e.g. after asking questions).
+  // Refresh when moving between pages (the trial may have ended meanwhile).
   useEffect(() => {
     const t = setTimeout(refresh, 0);
     return () => clearTimeout(t);
@@ -90,5 +93,6 @@ export function PlanProvider({ children }: { children: ReactNode }) {
 /** Whether the current plan lacks a feature. */
 export function useLocked() {
   const { status } = usePlan();
-  return (feature?: string) => !!feature && !!status?.enforced && !status.plan.features.includes(feature);
+  return (feature?: string) =>
+    !!feature && !!status?.enforced && status.state !== "locked" && !status.plan?.features.includes(feature);
 }

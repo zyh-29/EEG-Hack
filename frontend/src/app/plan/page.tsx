@@ -9,7 +9,7 @@ export const metadata: Metadata = { title: "Plan" };
 export default function PlanPage() {
   return (
     <>
-      <PageHeader title="Plan" description="Pick a membership. Payments and renewals are handled by Whop." />
+      <PageHeader title="Plan" description="Every account starts with a free Pro trial. Then pick Home or Pro; Whop handles payment." />
       {/* useSearchParams needs a Suspense boundary for prerendering. */}
       <Suspense fallback={<LoadingState />}>
         <PlanView />

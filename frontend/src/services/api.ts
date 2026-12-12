@@ -1,6 +1,5 @@
 import type {
   AlertFeed,
-  BillingPeriod,
   BillingStatus,
   CameraList,
   CaptureInput,
@@ -26,9 +25,9 @@ import type {
   RigStatus,
   Stats,
   StockEvents,
+  PaidTier,
   TierId,
   WatchFrameResponse,
-  Watchlist,
   Zone,
 } from "@/types";
 
@@ -40,8 +39,10 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
-    /** Set on 402 (plan limit): the plan that unlocks it. */
+    /** Set on 402 (feature not in the plan): the plan that unlocks it. */
     readonly requiredTier: TierId | null = null,
+    /** Backend error code, e.g. "upgrade_required" or "plan_required" (trial over). */
+    readonly code: string | null = null,
   ) {
     super(message);
     this.name = "ApiError";
@@ -57,11 +58,14 @@ export const UPGRADE_EVENT = "recall:upgrade";
 export interface UpgradeEventDetail {
   message: string;
   requiredTier: TierId | null;
+  /** "plan_required": the trial is over and the app is locked until a plan is picked. */
+  code: string | null;
 }
 
 interface ErrorBody {
   detail?: string | { msg: string; loc?: (string | number)[] }[];
   required_tier?: TierId | null;
+  error?: string;
 }
 
 function messageFrom(body: ErrorBody | null, status: number): string {
@@ -116,11 +120,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     // The dev proxy answers 500 with a non-JSON body when FastAPI is down.
     if (!body && res.status >= 500) throw new ApiError(UNREACHABLE, res.status);
     if (res.status === 401 && accessToken) onUnauthorized?.();
-    const error = new ApiError(messageFrom(body, res.status), res.status, body?.required_tier ?? null);
+    const error = new ApiError(messageFrom(body, res.status), res.status, body?.required_tier ?? null, body?.error ?? null);
     if (error.isUpgrade && typeof window !== "undefined") {
       window.dispatchEvent(
         new CustomEvent<UpgradeEventDetail>(UPGRADE_EVENT, {
-          detail: { message: error.message, requiredTier: error.requiredTier },
+          detail: { message: error.message, requiredTier: error.requiredTier, code: error.code },
         }),
       );
     }
@@ -232,11 +236,11 @@ export const api = {
   plans: () => request<Plan[]>("/api/billing/plans"),
   billing: () => request<BillingStatus>("/api/billing/me"),
   /** Returns the Whop checkout URL to open. */
-  checkout: (tier: Exclude<TierId, "free">, period: BillingPeriod) =>
+  checkout: (tier: PaidTier) =>
     request<{ url: string }>("/api/billing/checkout", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ tier, period }),
+      body: JSON.stringify({ tier }),
     }),
   syncMembership: (membershipId: string) =>
     request<BillingStatus>("/api/billing/sync", {
@@ -244,23 +248,19 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ membership_id: membershipId }),
     }),
-  /** Development only: switch plan without paying. */
-  setDevTier: (tier: TierId) =>
+  /** Not in production: restart the trial, end it now, or fake a paid plan (demo). */
+  setDevTier: (tier: "trial" | "locked" | PaidTier) =>
     request<BillingStatus>("/api/billing/dev-tier", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ tier }),
     }),
-  watchlist: () => request<Watchlist>("/api/watchlist"),
-  addToWatchlist: (name: string) =>
-    request<Watchlist>(`/api/watchlist/${encodeURIComponent(name)}`, { method: "PUT" }),
-  removeFromWatchlist: (name: string) =>
-    request<Watchlist>(`/api/watchlist/${encodeURIComponent(name)}`, { method: "DELETE" }),
   room3d: () => request<PlaceholderFeature>("/api/features/room-3d"),
   theftCheck: () => request<PlaceholderFeature>("/api/features/theft-check"),
+  guideMe: () => request<PlaceholderFeature>("/api/features/guide-me"),
   exportUrl: () => withToken(`${API_URL}/api/export`),
 
-  /** kind: "browser" (Camera page) or "station" (phone-as-camera); plans limit both. */
+  /** kind: "browser" (Camera page) or "station" (phone-as-camera); informational. */
   watchFrame: (image: Blob, deviceId: string, locationName?: string, cameraName?: string,
     metadata?: CaptureMetadata, run?: AbortSignal, kind: "browser" | "station" = "browser") => {
     const form = new FormData();

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { Check, Download, ExternalLink, Plus, X } from "lucide-react";
+import { Check, Download, ExternalLink } from "lucide-react";
 import { api } from "@/services/api";
 import { usePlan } from "@/hooks/use-plan";
 import { cn } from "@/lib/cn";
@@ -11,54 +11,40 @@ import { PlanBadge } from "@/components/billing/plan-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Segmented } from "@/components/ui/segmented";
 import { ErrorState, LoadingState } from "@/components/ui/state";
-import type { BillingPeriod, BillingStatus, Plan, Watchlist } from "@/types";
-
-function Meter({ label, used, limit }: { label: string; used: number; limit: number | null }) {
-  const pct = limit ? Math.min(100, (used / limit) * 100) : 0;
-  return (
-    <div className="space-y-1.5">
-      <div className="flex justify-between text-xs">
-        <span className="text-muted">{label}</span>
-        <span className="text-fg">{limit === null ? `${used} · unlimited` : `${used} / ${limit}`}</span>
-      </div>
-      <div className="h-1.5 overflow-hidden rounded-full bg-fill">
-        <div
-          className={cn("h-full rounded-full", pct >= 100 ? "bg-danger" : "bg-accent")}
-          style={{ width: limit === null ? "100%" : `${pct}%`, opacity: limit === null ? 0.25 : 1 }}
-        />
-      </div>
-    </div>
-  );
-}
+import type { BillingStatus, PaidTier, Plan } from "@/types";
 
 function CurrentPlan({ status }: { status: BillingStatus }) {
-  const { plan, membership, questions } = status;
+  const { plan, membership, state } = status;
+  const description =
+    state === "trial"
+      ? `Free Pro trial until ${formatFull(status.trial_ends_at)}. No card needed until you pick a plan.`
+      : state === "locked"
+        ? "Your free trial has ended. Pick Home or Pro below to keep using Recall."
+        : membership?.source === "whop"
+          ? membership.cancel_at_period_end && membership.current_period_end
+            ? `Ends ${formatFull(membership.current_period_end)}`
+            : membership.current_period_end
+              ? `Renews ${formatFull(membership.current_period_end)}`
+              : `Whop membership ${membership.status}`
+          : membership?.source === "dev"
+            ? "Switched in demo mode (no payment)"
+            : "Active";
   return (
     <Card>
       <CardHeader
         title="Your plan"
-        description={
-          membership?.source === "whop"
-            ? membership.cancel_at_period_end && membership.current_period_end
-              ? `Ends ${formatFull(membership.current_period_end)}`
-              : membership.current_period_end
-                ? `Renews ${formatFull(membership.current_period_end)}`
-                : `Whop membership ${membership.status}`
-            : membership?.source === "dev"
-              ? "Switched in development mode (no payment)"
-              : "Free forever"
+        description={description}
+        action={
+          plan ? (
+            <PlanBadge tier={plan.id} name={plan.name} className="text-xs" />
+          ) : (
+            <span className="text-xs font-medium text-danger">Trial ended</span>
+          )
         }
-        action={<PlanBadge tier={plan.id} name={plan.name} className="text-xs" />}
       />
-      <div className="grid gap-5 px-5 py-5 sm:grid-cols-3">
-        <Meter label="Questions today" used={questions.today} limit={questions.day_limit} />
-        <Meter label="Questions this week" used={questions.this_week} limit={questions.week_limit} />
-        <Meter label="Objects picked to watch" used={status.watchlist.length} limit={status.watchlist_limit} />
-      </div>
-      {(membership?.manage_url || plan.features.includes("export")) && (
-        <div className="flex flex-wrap gap-2 border-t border-border px-5 py-3">
+      {(membership?.manage_url || plan?.features.includes("export")) && (
+        <div className="flex flex-wrap gap-2 px-5 py-3">
           {membership?.manage_url && (
             <a href={membership.manage_url} target="_blank" rel="noreferrer">
               <Button size="sm" icon={<ExternalLink className="size-3.5" />}>
@@ -66,7 +52,7 @@ function CurrentPlan({ status }: { status: BillingStatus }) {
               </Button>
             </a>
           )}
-          {plan.features.includes("export") && (
+          {plan?.features.includes("export") && (
             <a href={api.exportUrl()} download>
               <Button size="sm" icon={<Download className="size-3.5" />}>
                 Export history
@@ -76,79 +62,42 @@ function CurrentPlan({ status }: { status: BillingStatus }) {
         </div>
       )}
       {!status.enforced && (
-        <p className="border-t border-border px-5 py-3 text-xs text-subtle">
-          Limits are off, so everything is unlocked.
-        </p>
+        <p className="border-t border-border px-5 py-3 text-xs text-subtle">Plans are off on this server, so everything is unlocked.</p>
       )}
     </Card>
   );
 }
 
-function PlanCard({
-  plan,
-  status,
-  period,
-  highlight,
-  onChanged,
-}: {
-  plan: Plan;
-  status: BillingStatus;
-  period: BillingPeriod;
-  highlight: boolean;
-  onChanged: (s: BillingStatus) => void;
-}) {
-  const [busy, setBusy] = useState<string | null>(null);
+function PlanCard({ plan, status, highlight }: { plan: Plan; status: BillingStatus; highlight: boolean }) {
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const current = status.plan.id === plan.id;
-  const higher = plan.level > status.plan.level;
-  const price = period === "yearly" && plan.price_yearly ? plan.price_yearly : plan.price_monthly;
-  const unit = plan.id === "free" ? "" : period === "yearly" && plan.price_yearly ? "/yr" : "/mo";
-  const buyable = plan.id !== "free" && status.whop_configured && plan.purchasable.includes(period);
+  const current = status.state === "active" && status.plan?.id === plan.id;
+  const paidLevel = status.state === "active" ? (status.plan?.level ?? 0) : 0;
+  const buyable = status.whop_configured && plan.purchasable;
 
   const buy = async () => {
-    if (plan.id === "free") return;
-    setBusy("buy");
+    setBusy(true);
     setError(null);
     try {
-      const { url } = await api.checkout(plan.id, period);
-      window.location.href = url; // Whop hosted checkout; comes back to /plan?checkout=done
+      const { url } = await api.checkout(plan.id as PaidTier);
+      window.location.href = url; // Whop hosted checkout (card entered there); comes back to /plan?checkout=done
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not start checkout");
-      setBusy(null);
-    }
-  };
-
-  const devSwitch = async () => {
-    setBusy("dev");
-    setError(null);
-    try {
-      onChanged(await api.setDevTier(plan.id));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not switch plan");
-    } finally {
-      setBusy(null);
+      setBusy(false);
     }
   };
 
   return (
-    <Card
-      className={cn(
-        "flex flex-col",
-        current && "border-accent/50",
-        highlight && !current && "ring-2 ring-accent/60",
-      )}
-    >
+    <Card className={cn("flex flex-col", current && "border-accent/50", highlight && !current && "ring-2 ring-accent/60")}>
       <div className="space-y-1 border-b border-border px-5 py-4">
         <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-fg">
-            Level {plan.level} · {plan.name}
-          </h2>
+          <h2 className="text-sm font-semibold text-fg">{plan.name}</h2>
           {current && <PlanBadge tier={plan.id} name="Current" />}
         </div>
         <p className="text-xs text-subtle">{plan.tagline}</p>
         <p className="pt-2 text-2xl font-semibold tracking-tight text-fg">
-          {price ?? "—"}
-          <span className="text-sm font-normal text-subtle">{unit}</span>
+          {plan.price_monthly ?? "—"}
+          <span className="text-sm font-normal text-subtle">/mo</span>
         </p>
       </div>
       <ul className="flex-1 space-y-2 px-5 py-4 text-sm">
@@ -165,24 +114,17 @@ function PlanCard({
           <Button className="w-full" disabled>
             Current plan
           </Button>
-        ) : higher ? (
-          buyable ? (
-            <Button variant="primary" className="w-full" loading={busy === "buy"} onClick={buy}>
-              Upgrade with Whop
-            </Button>
-          ) : (
-            <Button className="w-full" disabled>
-              {status.whop_configured ? `No ${period} plan set up` : "Whop not set up yet"}
-            </Button>
-          )
-        ) : status.membership?.manage_url ? (
+        ) : plan.level < paidLevel && status.membership?.manage_url ? (
           <a href={status.membership.manage_url} target="_blank" rel="noreferrer" className="block">
-            <Button className="w-full">Downgrade on Whop</Button>
+            <Button className="w-full">Switch on Whop</Button>
           </a>
-        ) : null}
-        {status.dev_override && !current && (
-          <Button variant="ghost" size="sm" className="w-full" loading={busy === "dev"} onClick={devSwitch}>
-            Demo: switch without paying
+        ) : buyable ? (
+          <Button variant="primary" className="w-full" loading={busy} onClick={buy}>
+            {status.state === "active" ? `Upgrade to ${plan.name}` : `Choose ${plan.name}`}
+          </Button>
+        ) : (
+          <Button className="w-full" disabled>
+            {status.whop_configured ? "Not set up on Whop yet" : "Whop not set up yet"}
           </Button>
         )}
       </div>
@@ -190,98 +132,38 @@ function PlanCard({
   );
 }
 
-function WatchlistCard({ status, onChanged }: { status: BillingStatus; onChanged: () => void }) {
-  const [list, setList] = useState<Watchlist | null>(null);
-  const [name, setName] = useState("");
+function DemoControls({ status, onChanged }: { status: BillingStatus; onChanged: (s: BillingStatus) => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const tier = status.plan.id;
-
-  useEffect(() => {
-    api.watchlist().then(setList).catch((e) => setError(e instanceof Error ? e.message : "Failed to load"));
-  }, [tier]);
-
-  const run = async (fn: () => Promise<Watchlist>) => {
-    setBusy(true);
+  const run = async (state: "trial" | "locked" | PaidTier) => {
+    setBusy(state);
     setError(null);
     try {
-      setList(await fn());
-      setName("");
-      onChanged();
+      onChanged(await api.setDevTier(state));
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed");
+      setError(e instanceof Error ? e.message : "Could not switch");
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
-
-  if (!list) return error ? <ErrorState message={error} /> : <LoadingState />;
-  const full = list.limit !== null && list.names.length >= list.limit;
+  const options: { state: "trial" | "locked" | PaidTier; label: string }[] = [
+    { state: "trial", label: "Restart trial" },
+    { state: "locked", label: "End trial now" },
+    { state: "home", label: "Home (no payment)" },
+    { state: "pro", label: "Pro (no payment)" },
+  ];
   return (
-    <Card>
-      <CardHeader
-        title="Objects to watch"
-        description={
-          list.manual
-            ? `Your plan watches only the objects you pick here (up to ${list.limit}).`
-            : list.limit
-              ? `Your plan detects objects automatically, up to ${list.limit}. Pick objects here to watch exactly those instead.`
-              : "Your plan watches every object it detects. Picking is optional."
-        }
-      />
-      <div className="space-y-4 px-5 py-4">
-        <div className="flex flex-wrap gap-2">
-          {list.names.length === 0 && <p className="text-xs text-subtle">Nothing picked yet.</p>}
-          {list.names.map((n, i) => (
-            <span
-              key={n}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs",
-                list.limit !== null && i >= list.limit
-                  ? "border-warning/30 text-warning line-through"
-                  : "border-border text-fg",
-              )}
-              title={list.limit !== null && i >= list.limit ? "Over your plan's limit: not watched" : undefined}
-            >
-              {n}
-              <button
-                aria-label={`Stop watching ${n}`}
-                disabled={busy}
-                onClick={() => run(() => api.removeFromWatchlist(n))}
-                className="text-subtle hover:text-fg"
-              >
-                <X className="size-3" />
-              </button>
-            </span>
-          ))}
-        </div>
-        <form
-          className="flex gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (name.trim()) void run(() => api.addToWatchlist(name.trim()));
-          }}
-        >
-          <Input
-            list="watch-suggestions"
-            placeholder={full ? "Limit reached: remove one or upgrade" : "Add an object, e.g. keys"}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            maxLength={60}
-          />
-          <datalist id="watch-suggestions">
-            {list.suggestions
-              .filter((s) => !list.names.includes(s))
-              .map((s) => (
-                <option key={s} value={s} />
-              ))}
-          </datalist>
-          <Button type="submit" icon={<Plus className="size-3.5" />} loading={busy} disabled={!name.trim()}>
-            Watch
+    <Card className="space-y-3 px-5 py-4">
+      <p className="text-xs text-subtle">Demo controls (hidden in production). They change the plan without Whop.</p>
+      <div className="flex flex-wrap gap-2">
+        {options.map((o) => (
+          <Button key={o.state} size="sm" variant="ghost" loading={busy === o.state} onClick={() => run(o.state)}
+            disabled={o.state !== "trial" && o.state !== "locked" && status.state === "active" && status.plan?.id === o.state}>
+            {o.label}
           </Button>
-        </form>
-        {error && <p className="text-xs text-danger">{error}</p>}
+        ))}
       </div>
+      {error && <p className="text-xs text-danger">{error}</p>}
     </Card>
   );
 }
@@ -326,9 +208,8 @@ export function PlanView() {
   const { status, refresh, setStatus } = usePlan();
   const [plans, setPlans] = useState<Plan[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [period, setPeriod] = useState<BillingPeriod>("monthly");
   const [waiting, setWaiting] = useState(params.get("checkout") === "done");
-  const startTier = useRef<string | null>(null);
+  const startState = useRef<string | null>(null);
   const highlight = params.get("highlight");
 
   const load = useCallback(async () => {
@@ -366,8 +247,9 @@ export function PlanView() {
 
   useEffect(() => {
     if (!status) return;
-    if (startTier.current === null) startTier.current = status.plan.id;
-    else if (waiting && status.plan.id !== startTier.current) {
+    const key = `${status.state}:${status.plan?.id ?? ""}`;
+    if (startState.current === null) startState.current = key;
+    else if (waiting && key !== startState.current) {
       const t = setTimeout(() => setWaiting(false), 0);
       return () => clearTimeout(t);
     }
@@ -375,12 +257,11 @@ export function PlanView() {
 
   if (error) return <ErrorState message={error} onRetry={load} />;
   if (!plans || !status) return <LoadingState label="Loading plans" />;
-  const hasYearly = plans.some((p) => p.price_yearly);
 
   return (
     <div className="space-y-8">
       {waiting && (
-        <div className="rounded-lg border border-accent/30 bg-accent/[0.06] px-4 py-3 text-sm text-fg">
+        <div className="rounded-2xl bg-accent/10 px-4 py-3 text-sm text-fg">
           Thanks! Waiting for Whop to confirm your payment. Your plan updates here automatically.
         </div>
       )}
@@ -388,36 +269,18 @@ export function PlanView() {
       <CurrentPlan status={status} />
 
       <section className="space-y-4">
-        {hasYearly && (
-          <Segmented
-            label="Billing period"
-            className="w-fit"
-            options={[
-              { value: "monthly", label: "Monthly" },
-              { value: "yearly", label: "Yearly" },
-            ]}
-            value={period}
-            onChange={setPeriod}
-          />
-        )}
-        <div className="grid gap-4 lg:grid-cols-3">
+        <div className="grid gap-4 md:grid-cols-2">
           {plans.map((p) => (
-            <PlanCard
-              key={p.id}
-              plan={p}
-              status={status}
-              period={period}
-              highlight={highlight === p.id}
-              onChanged={setStatus}
-            />
+            <PlanCard key={p.id} plan={p} status={status} highlight={highlight === p.id} />
           ))}
         </div>
         <p className="text-xs text-subtle">
-          &quot;Coming soon&quot; features are included in the plan and unlock as they ship.
+          Billed monthly by Whop; cancel anytime there. Your card is only needed when you pick a plan. &quot;Coming
+          soon&quot; features are included and unlock as they ship.
         </p>
       </section>
 
-      <WatchlistCard status={status} onChanged={refresh} />
+      {status.dev_override && <DemoControls status={status} onChanged={setStatus} />}
 
       {status.whop_configured && (
         <Card className="px-5 py-4">

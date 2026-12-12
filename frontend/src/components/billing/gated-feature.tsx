@@ -20,7 +20,7 @@ export function GatedFeature({
   children?: (data: PlaceholderFeature) => ReactNode;
 }) {
   const { status } = usePlan();
-  const tier = status?.plan.id;
+  const tier = status?.plan?.id;
   const [data, setData] = useState<PlaceholderFeature | null>(null);
   const [locked, setLocked] = useState<ApiError | null>(null);
   const [error, setError] = useState<string | null>(null);

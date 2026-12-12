@@ -1,12 +1,13 @@
 """Membership plans sold through Whop.
 
-  GET  /api/billing/plans      the three plans and what they include
-  GET  /api/billing/me         current plan, usage and limits
-  POST /api/billing/checkout   Whop checkout link for a plan
+  GET  /api/billing/plans      Home and Pro (monthly) and what they include
+  GET  /api/billing/me         trial / active plan / locked, and the membership
+  POST /api/billing/checkout   Whop checkout link for a plan (card entered on Whop)
   POST /api/billing/sync       pull a membership from Whop right after paying
-  POST /api/billing/webhook    Whop webhooks (membership.activated / .updated)
-  POST /api/billing/dev-tier   development only: switch plan without paying
-  GET/PUT/DELETE /api/watchlist[/{name}]   objects the camera watches
+  POST /api/billing/webhook    Whop webhooks (membership.*, payment.succeeded)
+  POST /api/billing/dev-tier   not in production: restart/end the trial or fake a plan
+
+These stay reachable after the trial ends (see deps.UNLOCKED_PREFIXES).
 """
 
 from __future__ import annotations
@@ -15,47 +16,29 @@ import asyncio
 import json
 import logging
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Literal
 
-from fastapi import APIRouter, Path, Request, Response, status
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
 from app.api.deps import AppContainer, Billing, UserId
-from app.core.errors import ConfigurationError, InvalidImageError, NotFoundError
-from app.core.tiers import FEATURES, TIER_ORDER, Tier
+from app.core.errors import ConfigurationError, InvalidImageError
+from app.core.tiers import FEATURES, PAID_TIERS, Tier
 from app.services.whop_client import verify_webhook
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["billing"])
 
-TierName = Literal["free", "home", "pro"]
-PaidTier = Literal["home", "pro"]
-
 
 class PlanOut(BaseModel):
-    id: TierName
+    id: Literal["trial", "home", "pro"]
     level: int
     name: str
     tagline: str
     price_monthly: str | None
-    price_yearly: str | None
-    purchasable: list[Literal["monthly", "yearly"]]
-    max_cameras: int | None
-    max_objects: int | None
-    questions_per_day: int | None
-    questions_per_week: int | None
-    history_days: int | None
-    manual_watchlist: bool
+    purchasable: bool  # a Whop plan id is configured for it
     features: list[str]
     highlights: list[str]
-
-
-class QuestionUsageOut(BaseModel):
-    today: int
-    this_week: int
-    day_limit: int | None
-    week_limit: int | None
-    next_reset: datetime | None
 
 
 class MembershipOut(BaseModel):
@@ -68,11 +51,11 @@ class MembershipOut(BaseModel):
 
 
 class BillingStatus(BaseModel):
-    plan: PlanOut
+    state: Literal["trial", "active", "locked"]
+    plan: PlanOut | None  # None when locked
+    trial_days: float
+    trial_ends_at: datetime
     membership: MembershipOut | None
-    questions: QuestionUsageOut
-    watchlist: list[str]
-    watchlist_limit: int | None
     enforced: bool
     whop_configured: bool
     dev_override: bool
@@ -81,21 +64,13 @@ class BillingStatus(BaseModel):
 
 
 def plan_out(t: Tier, billing) -> PlanOut:
-    configured = billing.plans_configured()
     return PlanOut(
         id=t.id,
         level=t.level,
         name=t.name,
         tagline=t.tagline,
         price_monthly=t.price_monthly,
-        price_yearly=t.price_yearly,
-        purchasable=[p for p in ("monthly", "yearly") if (t.id, p) in configured],
-        max_cameras=t.max_cameras,
-        max_objects=t.max_objects,
-        questions_per_day=t.questions_per_day,
-        questions_per_week=t.questions_per_week,
-        history_days=t.history_days,
-        manual_watchlist=t.manual_watchlist,
+        purchasable=t.id in billing.plans_configured(),
         features=sorted(t.features),
         highlights=list(t.highlights),
     )
@@ -103,15 +78,17 @@ def plan_out(t: Tier, billing) -> PlanOut:
 
 @router.get("/billing/plans", response_model=list[PlanOut])
 async def plans(billing: Billing) -> list[PlanOut]:
-    return [plan_out(billing.tiers[t], billing) for t in TIER_ORDER]
+    return [plan_out(billing.tiers[t], billing) for t in PAID_TIERS]
 
 
 def _status(billing, user_id: str) -> BillingStatus:
-    tier = billing.tier(user_id)
-    m = billing.active_membership(user_id)
-    usage = billing.question_usage(user_id)
+    a = billing.access(user_id)
+    m = a.membership
     return BillingStatus(
-        plan=plan_out(tier, billing),
+        state=a.state if billing.enforced else "active",
+        plan=plan_out(a.tier, billing) if a.tier else None,
+        trial_days=billing.settings.trial_days,
+        trial_ends_at=a.trial_ends_at,
         membership=(
             MembershipOut(
                 id=m["membership_id"],
@@ -124,15 +101,6 @@ def _status(billing, user_id: str) -> BillingStatus:
             if m
             else None
         ),
-        questions=QuestionUsageOut(
-            today=usage.today,
-            this_week=usage.this_week,
-            day_limit=usage.day_limit,
-            week_limit=usage.week_limit,
-            next_reset=usage.next_reset,
-        ),
-        watchlist=billing.watchlist(user_id),
-        watchlist_limit=tier.max_objects,
         enforced=billing.enforced,
         whop_configured=billing.whop is not None,
         dev_override=billing.dev_override_allowed(),
@@ -147,8 +115,7 @@ async def me(user_id: UserId, billing: Billing) -> BillingStatus:
 
 
 class CheckoutRequest(BaseModel):
-    tier: PaidTier
-    period: Literal["monthly", "yearly"] = "monthly"
+    tier: Literal["home", "pro"]
 
 
 class CheckoutResponse(BaseModel):
@@ -158,7 +125,7 @@ class CheckoutResponse(BaseModel):
 @router.post("/billing/checkout", response_model=CheckoutResponse)
 async def checkout(body: CheckoutRequest, user_id: UserId, billing: Billing) -> CheckoutResponse:
     """Creates a Whop checkout configuration tagged with this user; open `url` to pay."""
-    return CheckoutResponse(url=await billing.create_checkout(user_id, body.tier, body.period))
+    return CheckoutResponse(url=await billing.create_checkout(user_id, body.tier))
 
 
 class SyncRequest(BaseModel):
@@ -188,62 +155,14 @@ async def webhook(request: Request, container: AppContainer) -> dict[str, str]:
 
 
 class DevTierRequest(BaseModel):
-    tier: TierName
+    # trial = restart the free trial now, locked = end it now, home/pro = fake a paid plan
+    tier: Literal["trial", "locked", "home", "pro"]
 
 
 @router.post("/billing/dev-tier", response_model=BillingStatus)
 async def dev_tier(body: DevTierRequest, user_id: UserId, billing: Billing) -> BillingStatus:
-    """Development only: switch plan without paying (demo fallback)."""
+    """Not in production: demo controls for the trial and plans, no payment."""
     if not billing.dev_override_allowed():
-        raise ConfigurationError("Switching plans without paying is only available in development.")
-    await asyncio.to_thread(billing.set_dev_tier, user_id, body.tier)
+        raise ConfigurationError("Switching plans without paying is turned off on this server.")
+    await asyncio.to_thread(billing.set_dev_state, user_id, body.tier)
     return await asyncio.to_thread(_status, billing, user_id)
-
-
-# --- watchlist ---------------------------------------------------------------
-WatchName = Annotated[str, Path(min_length=1, max_length=60)]
-
-
-class WatchlistOut(BaseModel):
-    names: list[str]
-    limit: int | None
-    manual: bool  # True: only these objects are tracked
-    suggestions: list[str]  # names the detector knows
-
-
-def _norm(name: str) -> str:
-    return " ".join(name.split()).lower()
-
-
-def _watchlist(billing, container, user_id: str) -> WatchlistOut:
-    tier = billing.tier(user_id)
-    known = list(container.settings.vision_prompts.keys())
-    try:
-        known += [o["name"].lower() for o in container.repos.objects.list(user_id)]
-    except Exception:
-        pass
-    return WatchlistOut(
-        names=billing.watchlist(user_id),
-        limit=tier.max_objects,
-        manual=tier.manual_watchlist,
-        suggestions=sorted(set(known)),
-    )
-
-
-@router.get("/watchlist", response_model=WatchlistOut)
-async def get_watchlist(user_id: UserId, billing: Billing, container: AppContainer) -> WatchlistOut:
-    return await asyncio.to_thread(_watchlist, billing, container, user_id)
-
-
-@router.put("/watchlist/{name}", response_model=WatchlistOut)
-async def add_watch(name: WatchName, user_id: UserId, billing: Billing, container: AppContainer) -> WatchlistOut:
-    clean = _norm(name)
-    await asyncio.to_thread(billing.add_to_watchlist, user_id, clean)
-    await asyncio.to_thread(container.vision.add_classes, [clean])  # let the detector look for it
-    return await asyncio.to_thread(_watchlist, billing, container, user_id)
-
-
-@router.delete("/watchlist/{name}", response_model=WatchlistOut)
-async def remove_watch(name: WatchName, user_id: UserId, billing: Billing, container: AppContainer) -> WatchlistOut:
-    await asyncio.to_thread(billing.remove_from_watchlist, user_id, _norm(name))
-    return await asyncio.to_thread(_watchlist, billing, container, user_id)

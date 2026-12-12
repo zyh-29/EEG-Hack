@@ -1,33 +1,33 @@
-"""Membership tiers: who is on which plan, and what they may do.
+"""Membership plans: who may use Recall, and with which features.
 
-- The user's tier is the highest tier among their valid Whop memberships
-  (status active/trialing), Free otherwise.
-- Memberships arrive through Whop webhooks (membership.activated / .updated),
-  or on demand via `sync_membership` right after checkout.
+- New accounts get a free trial with Pro features (TRIAL_DAYS, 3 by default),
+  no card needed. The trial starts the first time the account is seen.
+- After the trial the app is locked (402 plan_required on every data endpoint)
+  until the user has a valid Whop membership for Home or Pro.
+- Memberships arrive through Whop webhooks (membership.activated / .updated,
+  payment.succeeded), or on demand via `sync_membership` after checkout.
 - Checkout sessions carry `recall_user_id` in metadata; Whop copies it onto the
-  membership, which is how a payment is tied to a Recall account.
+  membership and payment, which is how a purchase is tied to a Recall account.
 """
 
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from app.core.config import Settings
-from app.core.errors import ConfigurationError, NotFoundError, UpgradeRequiredError, WhopError
-from app.core.tiers import (
-    FEATURES,
-    TIER_ORDER,
-    Period,
-    Tier,
-    TierId,
-    build_tiers,
-    cheapest_tier_with,
-    plan_ids,
-    tier_for_plan,
+from app.core.errors import (
+    ConfigurationError,
+    NotFoundError,
+    PlanRequiredError,
+    UpgradeRequiredError,
+    WhopError,
 )
+from app.core.tiers import FEATURES, PAID_TIERS, TIER_ORDER, PaidTier, Tier, build_tiers, plan_ids, tier_for_plan
 from app.repositories import Repositories
 from app.repositories.base import Row, to_iso, utc_now_iso
 from app.services.whop_client import WhopClient
@@ -36,21 +36,18 @@ logger = logging.getLogger(__name__)
 
 VALID_STATUSES = {"active", "trialing"}
 DEV_PREFIX = "dev:"
+ACCESS_CACHE_SECONDS = 5.0  # every request checks access; keep it cheap
+
+AccessState = Literal["trial", "active", "locked"]
 
 
-@dataclass
-class QuestionUsage:
-    today: int
-    this_week: int
-    day_limit: int | None
-    week_limit: int | None
-    next_reset: datetime | None  # when the next question frees up, if blocked
-
-    @property
-    def blocked(self) -> bool:
-        return (self.day_limit is not None and self.today >= self.day_limit) or (
-            self.week_limit is not None and self.this_week >= self.week_limit
-        )
+@dataclass(frozen=True)
+class Access:
+    state: AccessState
+    tier: Tier | None  # None when locked
+    trial_started_at: datetime
+    trial_ends_at: datetime
+    membership: Row | None
 
 
 def _parse_time(value: Any) -> datetime | None:
@@ -90,176 +87,81 @@ class BillingService:
         self.repos = repos
         self.whop = whop
         self.tiers = build_tiers(settings)
-
-    # --- tier ----------------------------------------------------------------
-    def _valid_rows(self, user_id: str) -> list[Row]:
-        return [r for r in self.repos.billing.memberships_for_user(user_id) if r["status"] in VALID_STATUSES]
-
-    def tier(self, user_id: str) -> Tier:
-        best: TierId = "free"
-        for row in self._valid_rows(user_id):
-            if row["tier"] in self.tiers and TIER_ORDER.index(row["tier"]) > TIER_ORDER.index(best):
-                best = row["tier"]
-        return self.tiers[best]
-
-    def active_membership(self, user_id: str) -> Row | None:
-        tier = self.tier(user_id)
-        for row in self._valid_rows(user_id):
-            if row["tier"] == tier.id:
-                return row
-        return None
+        self._cache: dict[str, tuple[float, Access]] = {}
+        self._lock = threading.Lock()
 
     @property
     def enforced(self) -> bool:
         return self.settings.billing_enforced
 
+    # --- access ------------------------------------------------------------------
+    def _forget(self, user_id: str) -> None:
+        with self._lock:
+            self._cache.pop(user_id, None)
+
+    def access(self, user_id: str) -> Access:
+        now = time.monotonic()
+        with self._lock:
+            hit = self._cache.get(user_id)
+        if hit and now - hit[0] < ACCESS_CACHE_SECONDS:
+            return hit[1]
+        result = self._compute_access(user_id)
+        with self._lock:
+            self._cache[user_id] = (now, result)
+        return result
+
+    def _compute_access(self, user_id: str) -> Access:
+        started = _parse_time(self.repos.billing.trial_start(user_id, utc_now_iso())) or datetime.now(UTC)
+        ends = started + timedelta(days=self.settings.trial_days)
+        best: Row | None = None
+        for row in self.repos.billing.memberships_for_user(user_id):
+            if row["status"] not in VALID_STATUSES or row["tier"] not in PAID_TIERS:
+                continue
+            if best is None or TIER_ORDER.index(row["tier"]) > TIER_ORDER.index(best["tier"]):
+                best = row
+        if best is not None:
+            return Access("active", self.tiers[best["tier"]], started, ends, best)
+        if datetime.now(UTC) < ends:
+            return Access("trial", self.tiers["trial"], started, ends, None)
+        return Access("locked", None, started, ends, None)
+
+    def require_access(self, user_id: str) -> None:
+        """Raise 402 plan_required once the trial is over and no plan is active."""
+        if not self.enforced:
+            return
+        if self.access(user_id).state == "locked":
+            raise PlanRequiredError(
+                f"Your {self.settings.trial_days:g}-day free trial has ended. Pick Home or Pro to keep using Recall."
+            )
+
     def has(self, user_id: str, feature: str) -> bool:
-        return not self.enforced or self.tier(user_id).has(feature)
+        if not self.enforced:
+            return True
+        tier = self.access(user_id).tier
+        return bool(tier and tier.has(feature))
 
     def require(self, user_id: str, feature: str) -> None:
         if self.has(user_id, feature):
             return
-        needed = cheapest_tier_with(self.tiers, feature)
+        self.require_access(user_id)  # locked: say so, rather than "upgrade"
         label = FEATURES.get(feature, (feature, True))[0]
+        needed = next((t for t in PAID_TIERS if self.tiers[t].has(feature)), None)
         name = self.tiers[needed].name if needed else "a higher plan"
-        raise UpgradeRequiredError(f"{label} is part of the {name} plan. Upgrade to use it.", needed)
-
-    def _next_tier_up(self, user_id: str) -> TierId | None:
-        level = TIER_ORDER.index(self.tier(user_id).id)
-        return TIER_ORDER[level + 1] if level + 1 < len(TIER_ORDER) else None
-
-    # --- questions -------------------------------------------------------------
-    def question_usage(self, user_id: str) -> QuestionUsage:
-        tier = self.tier(user_id)
-        now = datetime.now(UTC)
-        day_ago, week_ago = now - timedelta(days=1), now - timedelta(days=7)
-        times = [_parse_time(t) for t in self.repos.billing.question_times_since(user_id, to_iso(week_ago))]
-        times = [t for t in times if t]
-        today = [t for t in times if t >= day_ago]
-        usage = QuestionUsage(len(today), len(times), tier.questions_per_day, tier.questions_per_week, None)
-        resets: list[datetime] = []
-        if usage.day_limit is not None and usage.today >= usage.day_limit and today:
-            resets.append(today[len(today) - usage.day_limit] + timedelta(days=1))
-        if usage.week_limit is not None and usage.this_week >= usage.week_limit and times:
-            resets.append(times[len(times) - usage.week_limit] + timedelta(days=7))
-        usage.next_reset = max(resets) if resets else None
-        return usage
-
-    def check_question(self, user_id: str) -> None:
-        if not self.enforced:
-            return
-        usage = self.question_usage(user_id)
-        if usage.blocked:
-            which = (
-                f"{usage.day_limit} a day"
-                if usage.day_limit is not None and usage.today >= usage.day_limit
-                else f"{usage.week_limit} a week"
-            )
-            raise UpgradeRequiredError(
-                f"You've used all your questions ({which}) on the {self.tier(user_id).name} plan. "
-                "Upgrade for more, or wait for them to reset.",
-                self._next_tier_up(user_id),
-            )
-
-    def record_question(self, user_id: str) -> None:
-        self.repos.billing.record_question(user_id)
-
-    # --- objects (what the camera tracks) --------------------------------------
-    def watchlist(self, user_id: str) -> list[str]:
-        return self.repos.billing.watchlist(user_id)
-
-    def add_to_watchlist(self, user_id: str, name: str) -> list[str]:
-        current = self.watchlist(user_id)
-        if name.lower() in {n.lower() for n in current}:
-            return current
-        limit = self.tier(user_id).max_objects
-        if self.enforced and limit is not None and len(current) >= limit:
-            raise UpgradeRequiredError(
-                f"The {self.tier(user_id).name} plan watches up to {limit} objects. "
-                "Remove one or upgrade to watch more.",
-                self._next_tier_up(user_id),
-            )
-        self.repos.billing.watchlist_add(user_id, name)
-        return self.watchlist(user_id)
-
-    def remove_from_watchlist(self, user_id: str, name: str) -> list[str]:
-        self.repos.billing.watchlist_remove(user_id, name)
-        return self.watchlist(user_id)
-
-    def tracked_names(self, user_id: str) -> set[str] | None:
-        """Names the camera may track for this user, or None for no restriction.
-
-        Free: only the hand-picked watchlist (first N if over the limit after a
-        downgrade). Home: auto-detected, capped at N distinct objects: the
-        objects Recall already knows first, then new ones while there's room.
-        A Home user who picked objects by hand gets exactly those."""
-        if not self.enforced:
-            return None
-        tier = self.tier(user_id)
-        picked = [n.lower() for n in self.watchlist(user_id)]
-        if tier.manual_watchlist:
-            return set(picked[: tier.max_objects] if tier.max_objects else picked)
-        if tier.max_objects is None:
-            return None
-        if picked:
-            return set(picked[: tier.max_objects])
-        return None  # auto: capped in filter_objects
-
-    def filter_objects(self, user_id: str, names: list[str]) -> set[str]:
-        """Which detected names to keep (called by Watch mode per analysis)."""
-        allowed = self.tracked_names(user_id)
-        if allowed is not None:
-            return {n for n in names if n.lower() in allowed}
-        tier = self.tier(user_id)
-        if not self.enforced or tier.max_objects is None:
-            return set(names)
-        known = [o["name"].lower() for o in sorted(self.repos.objects.list(user_id), key=lambda o: o["created_at"])]
-        known = list(dict.fromkeys(known))
-        keep = set(known[: tier.max_objects])
-        room = tier.max_objects - len(keep)
-        out: set[str] = set()
-        for n in names:
-            if n.lower() in keep:
-                out.add(n)
-            elif room > 0:
-                keep.add(n.lower())
-                out.add(n)
-                room -= 1
-        return out
-
-    # --- cameras ------------------------------------------------------------------
-    def check_camera(self, user_id: str, device_id: str, kind: str, known_devices: set[str]) -> None:
-        if not self.enforced:
-            return
-        if kind == "station":
-            self.require(user_id, "station")
-        elif kind == "stream":
-            self.require(user_id, "ip_cameras")
-        limit = self.tier(user_id).max_cameras
-        if limit is not None and device_id not in known_devices and len(known_devices) >= limit:
-            raise UpgradeRequiredError(
-                f"The {self.tier(user_id).name} plan allows {limit} camera{'s' if limit != 1 else ''}. "
-                "Forget one on the Cameras page or upgrade.",
-                self._next_tier_up(user_id),
-            )
-
-    # --- history --------------------------------------------------------------------
-    def history_days(self, user_id: str) -> int | None:
-        return self.tier(user_id).history_days if self.enforced else None
+        raise UpgradeRequiredError(f"{label} is part of the {name} plan.", needed)
 
     def billing_users(self) -> set[str]:
         return self.repos.billing.all_user_ids()
 
     # --- Whop -------------------------------------------------------------------------
-    def plans_configured(self) -> dict[tuple[TierId, Period], str]:
+    def plans_configured(self) -> dict[PaidTier, str]:
         return plan_ids(self.settings)
 
-    async def create_checkout(self, user_id: str, tier: TierId, period: Period) -> str:
+    async def create_checkout(self, user_id: str, tier: PaidTier) -> str:
         if self.whop is None:
             raise ConfigurationError("Whop is not configured (set WHOP_API_KEY in backend/.env).")
-        plan_id = self.plans_configured().get((tier, period))
+        plan_id = self.plans_configured().get(tier)
         if not plan_id:
-            raise NotFoundError(f"No Whop plan is configured for {tier} ({period}).")
+            raise NotFoundError(f"No Whop plan is configured for {tier} (set WHOP_PLAN_{tier.upper()}_MONTHLY).")
         redirect = f"{self.settings.frontend_url}/plan?checkout=done"
         data = await self.whop.create_checkout(
             plan_id, {"recall_user_id": user_id, "recall_tier": tier}, redirect
@@ -281,7 +183,7 @@ class BillingService:
             or user_hint
         )
         tier = tier_for_plan(self.settings, m["plan_id"]) or m["metadata"].get("recall_tier")
-        if not user_id or tier not in self.tiers:
+        if not user_id or tier not in PAID_TIERS:
             logger.warning("Ignoring Whop membership %s (user=%s, plan=%s)", m["id"], user_id, m["plan_id"])
             return None
         row = {
@@ -297,6 +199,7 @@ class BillingService:
             "updated_at": utc_now_iso(),
         }
         self.repos.billing.upsert_membership(row)
+        self._forget(str(user_id))
         logger.info("Whop membership %s -> user %s: %s (%s)", m["id"], user_id, tier, row["status"])
         return row
 
@@ -309,10 +212,28 @@ class BillingService:
         if etype.startswith("membership.") or str(data.get("id", "")).startswith("mem_"):
             row = self.apply_membership(data)
             return f"membership {row['status']}" if row else "ignored"
-        if etype.startswith("payment.") and isinstance(data.get("membership"), dict):
-            row = self.apply_membership(data["membership"])
-            return f"membership {row['status']}" if row else "ignored"
+        if etype == "payment.succeeded":
+            return self._apply_payment(data)
         return "ignored"
+
+    def _apply_payment(self, data: dict[str, Any]) -> str:
+        """payment.succeeded: the plan is paid, so the membership it belongs to is
+        active. Uses the payment's metadata (copied from checkout) for the user."""
+        membership = data.get("membership") if isinstance(data.get("membership"), dict) else {}
+        membership_id = data.get("membership_id") or membership.get("id")
+        if not membership_id:
+            return "ignored"
+        plan = data.get("plan") if isinstance(data.get("plan"), dict) else {}
+        merged = {
+            **membership,
+            "id": membership_id,
+            "status": membership.get("status") or "active",
+            "variant_id": membership.get("variant_id") or data.get("variant_id") or data.get("plan_id") or plan.get("id"),
+            "metadata": membership.get("metadata") or data.get("metadata") or {},
+            "user_id": membership.get("user_id") or data.get("user_id"),
+        }
+        row = self.apply_membership(merged)
+        return f"membership {row['status']}" if row else "ignored"
 
     async def sync_membership(self, user_id: str, membership_id: str) -> Row:
         """Fetch a membership from Whop and apply it now (no waiting for the webhook)."""
@@ -325,6 +246,7 @@ class BillingService:
         if (owner and owner != user_id) or (existing and existing["user_id"] != user_id):
             raise UpgradeRequiredError("That membership belongs to another account.", None)
         row = self.apply_membership(data, user_hint=user_id)
+        self._forget(user_id)
         if row is None:
             raise NotFoundError("That membership isn't for a Recall plan.")
         return row
@@ -333,11 +255,16 @@ class BillingService:
     def dev_override_allowed(self) -> bool:
         return not self.settings.is_production and self.settings.billing_dev_override
 
-    def set_dev_tier(self, user_id: str, tier: TierId) -> None:
+    def set_dev_state(self, user_id: str, state: Literal["trial", "locked", "home", "pro"]) -> None:
+        """Demo controls: restart the trial, end it now, or fake a paid plan."""
         mid = f"{DEV_PREFIX}{user_id}"
-        if tier == "free":
+        if state in PAID_TIERS:
+            self.repos.billing.upsert_membership(
+                {"membership_id": mid, "user_id": user_id, "tier": state, "status": "active", "updated_at": utc_now_iso()}
+            )
+        else:
             self.repos.billing.delete_membership(mid)
-            return
-        self.repos.billing.upsert_membership(
-            {"membership_id": mid, "user_id": user_id, "tier": tier, "status": "active", "updated_at": utc_now_iso()}
-        )
+            now = datetime.now(UTC)
+            start = now if state == "trial" else now - timedelta(days=self.settings.trial_days, seconds=1)
+            self.repos.billing.set_trial_start(user_id, to_iso(start))
+        self._forget(user_id)

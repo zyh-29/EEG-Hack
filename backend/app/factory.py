@@ -61,7 +61,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         warmup = asyncio.create_task(asyncio.to_thread(warm))
         retention = (
             asyncio.create_task(_retention_loop(container, settings))
-            if settings.watch_retention_days > 0 or (settings.billing_enforced and container.billing)
+            if settings.watch_retention_days > 0
             else None
         )
         if container.inventory:
@@ -136,28 +136,18 @@ RETENTION_INTERVAL_SECONDS = 3600
 
 
 def prune_once(container, settings) -> int:
-    """One retention pass over every user with a camera or a plan (plus the dev user).
-
-    History length comes from the user's plan (3 days / 3 days / 1 week by
-    default) when plans are enforced, else from WATCH_RETENTION_DAYS."""
+    """One retention pass (WATCH_RETENTION_DAYS) over every user with a camera or a plan."""
     from datetime import UTC, datetime, timedelta
 
+    if not settings.watch_retention_days:
+        return 0
     users = {k[0] for k in container.watch._devices}
     if settings.dev_auth_enabled:
         users.add(str(settings.dev_user_id))
-    billing = container.billing if settings.billing_enforced else None
-    if billing:
-        users |= billing.billing_users()
-    removed = 0
-    for user_id in users:
-        days = billing.history_days(user_id) if billing else settings.watch_retention_days
-        if settings.watch_retention_days and (days is None or days > settings.watch_retention_days):
-            days = settings.watch_retention_days  # a global cap still applies
-        if not days:
-            continue
-        cutoff = datetime.now(UTC) - timedelta(days=days)
-        removed += container.memory.prune_watch_frames(user_id, cutoff)
-    return removed
+    if container.billing:
+        users |= container.billing.billing_users()
+    cutoff = datetime.now(UTC) - timedelta(days=settings.watch_retention_days)
+    return sum(container.memory.prune_watch_frames(user_id, cutoff) for user_id in users)
 
 
 async def _retention_loop(container, settings) -> None:

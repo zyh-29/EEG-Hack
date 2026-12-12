@@ -216,7 +216,7 @@ function DeleteAccount({ onCancel }: { onCancel: () => void }) {
       </p>
       {membership && (
         <p className="rounded-2xl bg-warning/12 px-4 py-3 text-sm text-fg">
-          Your {status?.plan.name} membership is billed by Whop and keeps renewing until you cancel it there.{" "}
+          Your {status?.plan?.name} membership is billed by Whop and keeps renewing until you cancel it there.{" "}
           {membership.manage_url && (
             <a href={membership.manage_url} target="_blank" rel="noreferrer" className="text-accent">
               Cancel it first
