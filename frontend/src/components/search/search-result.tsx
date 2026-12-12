@@ -6,6 +6,7 @@ import { AnnotatedImage } from "@/components/memory/annotated-image";
 import { ObservationList } from "@/components/memory/observation-list";
 import { SourceBadge } from "@/components/memory/source-badge";
 import { Badge } from "@/components/ui/badge";
+import { CameraStatus } from "@/components/search/camera-status";
 import type { SearchResponse } from "@/types";
 
 function Fact({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
@@ -74,6 +75,7 @@ export function SearchResult({ result }: { result: SearchResponse }) {
               </div>
               <p className="text-sm leading-relaxed text-muted">{result.answer}</p>
             </div>
+            {result.camera && <CameraStatus camera={result.camera} />}
             <dl className="grid grid-cols-2 gap-4 border-t border-border pt-4">
               {result.last_seen && (
                 <Fact icon={<Clock className="size-3" />} label="Last seen" value={formatFull(result.last_seen)} />

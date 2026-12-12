@@ -37,6 +37,7 @@ from app.core.config import Settings
 from app.repositories.base import Row
 from app.schemas.observations import BoundingBox
 from app.schemas.vision import DetectedObject
+from app.schemas.search import SightingCamera
 from app.schemas.watch import (
     CameraList,
     CameraOut,
@@ -295,6 +296,32 @@ class WatchService:
             data = await asyncio.to_thread(preview_jpeg, image, people, LIVE_MAX_WIDTH, keep)
             state.live_jpeg = (seq, data)
             return data
+
+    def sighting(self, user_id: str, device_id: str, item: str, seen_at: datetime) -> SightingCamera | None:
+        """What `device_id` knows about `item` right now (for search answers).
+
+        Only reports what the tracker actually holds; never guesses."""
+        state = self._devices.get((user_id, device_id))
+        if state is None:
+            return None
+        now = datetime.now(UTC)
+        if seen_at.tzinfo is None:
+            seen_at = seen_at.replace(tzinfo=UTC)
+        online = bool(state.last_seen and (now - state.last_seen).total_seconds() <= ONLINE_SECONDS)
+        still: bool | None = None
+        if online and state.last_analysis is not None:
+            if any(t.name == item for t in state.scene):
+                still = True
+            elif state.last_analysis > seen_at and not state.person_present:
+                # Looked again after the sighting, with nobody blocking the view.
+                still = False
+        return SightingCamera(
+            device_id=device_id,
+            name=state.name,
+            location_name=state.location_name,
+            online=online,
+            still_in_view=still,
+        )
 
     def preview(self, user_id: str, device_id: str) -> bytes | None:
         state = self._devices.get((user_id, device_id))

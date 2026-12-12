@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from typing import TYPE_CHECKING
 
 from app.repositories.base import utc_now_iso
 from app.schemas.observations import ObservationOut
@@ -17,15 +18,19 @@ from app.schemas.search import SearchResponse
 from app.services.llm_service import LLMService
 from app.services.memory_service import MemoryService
 
+if TYPE_CHECKING:
+    from app.services.watch_service import WatchService
+
 logger = logging.getLogger(__name__)
 
 MAX_RELATED = 10
 
 
 class SearchService:
-    def __init__(self, memory: MemoryService, llm: LLMService) -> None:
+    def __init__(self, memory: MemoryService, llm: LLMService, watch: WatchService | None = None) -> None:
         self.memory = memory
         self.llm = llm
+        self.watch = watch
 
     async def search(self, user_id: str, query: str) -> SearchResponse:
         interpretation = await self.llm.interpret_query(query)
@@ -61,6 +66,15 @@ class SearchService:
             )
         related = list(reversed(best_history[:-1]))[:MAX_RELATED]
 
+        camera = await asyncio.to_thread(self._camera_for, user_id, latest, best_name) if latest else None
+        if camera and camera.still_in_view is True:
+            answer += f" {camera.name or 'The camera'} still sees it there right now."
+        elif camera and camera.still_in_view is False:
+            answer += (
+                f" {camera.name or 'The camera'} has looked since and no longer sees it there, "
+                "so it may have been moved."
+            )
+
         response = SearchResponse(
             query=query,
             found=latest is not None,
@@ -78,10 +92,21 @@ class SearchService:
             matched_by=("meaning" if best_semantic else "name") if latest else None,
             llm_mode=self.llm.name,
             related_observations=related,
+            camera=camera,
         )
         evidence = ([str(latest.id)] if latest else []) + [str(o.id) for o in related]
         await asyncio.to_thread(self._record, user_id, response, evidence)
         return response
+
+    def _camera_for(self, user_id: str, latest: ObservationOut, name: str | None):
+        """Which camera saw the latest sighting (Watch frames only), and its live view of it."""
+        if self.watch is None or name is None:
+            return None
+        frame = self.memory.repos.frames.get(user_id, str(latest.frame_id))
+        device_id = ((frame or {}).get("metadata") or {}).get("device_id")
+        if not device_id:
+            return None  # manual capture: no camera to ask
+        return self.watch.sighting(user_id, device_id, name, latest.observed_at)
 
     def _record(self, user_id: str, response: SearchResponse, observation_ids: list[str]) -> None:
         try:

@@ -93,6 +93,17 @@ export interface SearchResponse {
   matched_by: "name" | "meaning" | null;
   llm_mode: string;
   related_observations: Observation[];
+  camera: SightingCamera | null;
+}
+
+/** Camera whose frame holds the latest sighting, and what it sees right now. */
+export interface SightingCamera {
+  device_id: string;
+  name: string | null;
+  location_name: string | null;
+  online: boolean;
+  /** true: in view now · false: camera looked since and it's gone · null: unknown */
+  still_in_view: boolean | null;
 }
 
 export interface HealthResponse {

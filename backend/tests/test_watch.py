@@ -324,3 +324,43 @@ def test_live_view_fails_closed_when_detection_breaks(watch_env, make_image: Img
 
     vision.detect_objects = boom
     assert client.get("/api/watch/cameras/phone-1/live").status_code == 404  # never unblurred
+
+
+def _ask(client: TestClient, q: str) -> dict:
+    return client.post("/api/search", json={"query": q}).json()
+
+
+def test_search_says_item_is_still_in_view(watch_env, make_image: Img) -> None:
+    client, vision = watch_env
+    vision.detections = [det("wallet", 0.1, 0.6)]
+    send(client, make_image(box=(20, 140)))
+    body = _ask(client, "where is my wallet")
+    assert body["camera"]["device_id"] == "phone-1" and body["camera"]["online"] is True
+    assert body["camera"]["still_in_view"] is True
+    assert "still sees it there right now" in body["answer"]
+
+
+def test_search_says_item_is_gone_after_camera_looked_again(watch_env, make_image: Img) -> None:
+    client, vision = watch_env
+    vision.detections = [det("wallet", 0.1, 0.6), det("laptop", 0.5, 0.3)]
+    send(client, make_image(box=(20, 140)))
+    vision.detections = [det("laptop", 0.5, 0.3)]  # wallet taken away
+    send(client, make_image(box=(230, 30)))
+    send(client, make_image(box=(230, 30)))
+    body = _ask(client, "where is my wallet")
+    assert body["found"] is True  # last sighting is still reported...
+    assert body["camera"]["still_in_view"] is False  # ...with the honest caveat
+    assert "may have been moved" in body["answer"]
+
+
+def test_search_without_camera_info_for_manual_capture(watch_env, make_image: Img) -> None:
+    client, vision = watch_env
+    vision.detections = []
+    r = client.post(
+        "/api/camera/capture",
+        files={"image": ("m.jpg", make_image(box=(60, 60)), "image/jpeg")},
+        data={"object_label": "keys", "location_name": "Desk"},
+    )
+    assert r.status_code == 201
+    body = _ask(client, "where are my keys")
+    assert body["found"] is True and body["camera"] is None

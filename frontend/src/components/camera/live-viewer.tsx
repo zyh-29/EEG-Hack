@@ -15,7 +15,9 @@ const RETRY_MS = 1500;
  * (people blurred by the backend; nothing is stored). While open, the backend
  * tells the camera to send frames faster.
  */
-export function LiveViewer({ camera, onClose }: { camera: CameraInfo; onClose: () => void }) {
+type ViewerCamera = Pick<CameraInfo, "device_id" | "name" | "location_name" | "online">;
+
+export function LiveViewer({ camera, onClose }: { camera: ViewerCamera; onClose: () => void }) {
   const [src, setSrc] = useState<string | null>(null);
   const [status, setStatus] = useState<"connecting" | "live" | "waiting" | "error">("connecting");
   const [frameAt, setFrameAt] = useState(0);

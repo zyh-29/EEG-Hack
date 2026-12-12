@@ -74,8 +74,8 @@ def build_container(settings: Settings) -> Container:
         container.memory = MemoryService(
             container.repos, container.storage, settings.vision_prompts, container.matcher
         )
-        container.search = SearchService(container.memory, container.llm)
         container.watch = WatchService(settings, container.memory, container.vision)
+        container.search = SearchService(container.memory, container.llm, container.watch)
     else:
         logger.warning("Running without storage: %s", container.config_errors)
     return container
