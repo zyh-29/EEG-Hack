@@ -1,6 +1,6 @@
 "use client";
 
-import type { RefObject } from "react";
+import { useState, type ReactNode, type RefObject } from "react";
 import { CameraOff, Video } from "lucide-react";
 import type { CameraStatus } from "@/hooks/use-camera";
 import { Button } from "@/components/ui/button";
@@ -12,26 +12,45 @@ export function CameraView({
   status,
   error,
   onStart,
+  overlay,
+  badge,
 }: {
   videoRef: RefObject<HTMLVideoElement | null>;
   status: CameraStatus;
   error: string | null;
   onStart: () => void;
+  overlay?: ReactNode;
+  badge?: ReactNode;
 }) {
+  // Match the container to the camera's real aspect ratio so normalized
+  // bounding boxes line up exactly with the video.
+  const [aspect, setAspect] = useState(16 / 9);
   return (
-    <div className="relative aspect-video overflow-hidden rounded-lg border border-border bg-bg">
+    <div
+      className="relative overflow-hidden rounded-lg border border-border bg-bg"
+      style={{ aspectRatio: aspect }}
+    >
       {/* Always mounted so the stream can attach before it becomes visible. */}
       <video
         ref={videoRef}
         playsInline
         muted
+        onLoadedMetadata={(e) => {
+          const v = e.currentTarget;
+          if (v.videoWidth && v.videoHeight) setAspect(v.videoWidth / v.videoHeight);
+        }}
         className={`size-full object-cover ${status === "active" ? "opacity-100" : "opacity-0"}`}
       />
 
+      {status === "active" && overlay}
+
       {status === "active" && (
-        <div className="absolute top-3 left-3 flex items-center gap-1.5 rounded-md bg-black/60 px-2 py-1 text-[11px] text-fg backdrop-blur-sm">
-          <StatusDot tone="danger" pulse />
-          Live
+        <div className="absolute top-3 left-3 flex items-center gap-2">
+          <span className="flex items-center gap-1.5 rounded-md bg-black/60 px-2 py-1 text-[11px] text-fg backdrop-blur-sm">
+            <StatusDot tone="danger" pulse />
+            Live
+          </span>
+          {badge}
         </div>
       )}
 

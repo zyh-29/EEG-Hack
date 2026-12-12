@@ -37,11 +37,12 @@ export function useCamera() {
     setStatus("idle");
   }, []);
 
-  const start = useCallback(async () => {
+  /** Returns true once the stream is live. */
+  const start = useCallback(async (): Promise<boolean> => {
     if (!navigator.mediaDevices?.getUserMedia) {
       setError("This browser does not support camera access. Use an up-to-date Chrome, Safari or Firefox over localhost or HTTPS.");
       setStatus("error");
-      return;
+      return false;
     }
     setError(null);
     setStatus("starting");
@@ -56,21 +57,24 @@ export function useCamera() {
         await videoRef.current.play();
       }
       setStatus("active");
+      return true;
     } catch (err) {
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
       setError(describeError(err));
       setStatus("error");
+      return false;
     }
   }, []);
 
-  /** Grab the current frame as a JPEG blob via an offscreen canvas. */
-  const capture = useCallback(async (quality = 0.9): Promise<Blob> => {
+  /** Grab the current frame as a JPEG blob via an offscreen canvas (optionally downscaled). */
+  const capture = useCallback(async (quality = 0.9, maxWidth?: number): Promise<Blob> => {
     const video = videoRef.current;
     if (!video || !video.videoWidth) throw new Error("Camera is not ready yet.");
+    const scale = maxWidth && video.videoWidth > maxWidth ? maxWidth / video.videoWidth : 1;
     const canvas = document.createElement("canvas");
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("Canvas is not supported in this browser.");
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
