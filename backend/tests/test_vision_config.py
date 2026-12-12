@@ -70,11 +70,11 @@ def test_vision_prompts_and_thresholds_parse() -> None:
 def test_blur_keeps_detected_objects_sharp() -> None:
     image = validate_image(_noisy_jpeg(), 10_000_000)
     person = BoundingBox(x=0.0, y=0.0, width=0.6, height=1.0)
-    phone = BoundingBox(x=0.1, y=0.2, width=0.25, height=0.6)  # held in the person's hand
+    phone = BoundingBox(x=0.1, y=0.55, width=0.25, height=0.4)  # held in the person's hand
     out = blur_regions(image, [person], padding=0, keep=[phone])
     before = Image.open(io.BytesIO(image.data))
     after = Image.open(io.BytesIO(out.data))
-    assert _var(after, (25, 25, 65, 75)) > _var(before, (25, 25, 65, 75)) * 0.6  # phone sharp
+    assert _var(after, (25, 58, 65, 92)) > _var(before, (25, 58, 65, 92)) * 0.6  # phone sharp
     assert _var(after, (80, 5, 115, 95)) < _var(before, (80, 5, 115, 95)) * 0.2  # rest of person blurred
 
 
@@ -85,3 +85,14 @@ def test_enrolled_items_extend_detector_vocabulary() -> None:
     assert v.add_classes(["Keyboard", "phone", "airpods case", " keyboard "]) == ["keyboard"]
     assert "keyboard" in v.classes and v.prompt_to_name["keyboard"] == "keyboard"
     assert v.add_classes(["keyboard"]) == []  # idempotent
+
+
+def test_a_face_is_never_left_sharp_by_an_item_found_on_it() -> None:
+    image = validate_image(_noisy_jpeg(), 10_000_000)
+    person = BoundingBox(x=0.0, y=0.0, width=1.0, height=1.0)
+    on_face = BoundingBox(x=0.3, y=0.1, width=0.4, height=0.2)
+    out = blur_regions(image, [person], padding=0, keep=[on_face])
+    before, after = Image.open(io.BytesIO(image.data)), Image.open(io.BytesIO(out.data))
+    w, h = before.size
+    spot = (int(0.35 * w), int(0.12 * h), int(0.65 * w), int(0.28 * h))
+    assert _var(after, spot) < _var(before, spot) * 0.2

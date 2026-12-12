@@ -123,3 +123,29 @@ def _memory_kwargs():
     kwargs["aliases"] = {"airpods": ["white airpods case", "wireless earbuds"]}
     return kwargs
 
+
+
+def test_half_hidden_people_are_blurred_and_own_glasses_are_not_sharp() -> None:
+    vision = ScriptedVision()
+    box = BoundingBox(x=0.1, y=0.1, width=0.2, height=0.2)
+    behind = DetectedObject(name="person", confidence=0.22, bounding_box=box)
+    assert vision.people([behind]) == [] and vision.blur_boxes([behind]) == [box]
+    assert vision.sharp_boxes([DetectedObject(name="my glasses", confidence=0.9, bounding_box=box)]) == []
+
+
+def test_manual_picture_is_not_kept_when_people_cannot_be_checked(tmp_path, make_image) -> None:
+    from fastapi.testclient import TestClient
+
+    from app.factory import create_app
+    from tests.conftest import make_settings
+
+    app = create_app(make_settings(tmp_path, privacy_blur_people=True))
+    with TestClient(app) as client:
+
+        async def broken(*a, **k):
+            raise RuntimeError("detector crashed")
+
+        app.state.container.vision.analyze_frame = broken
+        r = client.post("/api/camera/capture", files={"image": ("f.jpg", make_image(), "image/jpeg")})
+        assert r.status_code >= 400 and "not saved" in r.json()["detail"]
+        assert client.get("/api/memories").json()["total"] == 0

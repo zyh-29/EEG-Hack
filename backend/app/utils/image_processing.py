@@ -94,6 +94,9 @@ def preview_jpeg(image: ValidatedImage, people: list, max_width: int = 480, keep
     return out.getvalue()
 
 
+HEAD_SHARE = 0.5  # of a person's box, from the top: never sharp (seated people are mostly head)
+
+
 def blur_regions(
     image: ValidatedImage, boxes: list, padding: float = 0.04, keep: list | None = None
 ) -> ValidatedImage:
@@ -101,7 +104,8 @@ def blur_regions(
 
     Used to keep people out of stored frames. Boxes are padded a little so
     edges (hair, hands) are covered too. `keep` boxes (detected objects, e.g. a
-    phone in someone's hand) stay sharp, since they are the evidence.
+    phone in someone's hand) stay sharp, since they are the evidence, except
+    over the top of a person: parts of a face get mistaken for small items.
     Returns the original when there is nothing to blur.
     """
     if not boxes:
@@ -115,6 +119,7 @@ def blur_regions(
     original = img.copy()
     w, h = img.size
     radius = max(12, int(max(w, h) * 0.03))
+    heads = []
     for box in boxes:
         x1 = max(0, int((box.x - padding) * w))
         y1 = max(0, int((box.y - padding) * h))
@@ -127,12 +132,17 @@ def blur_regions(
         small = region.resize((max(1, (x2 - x1) // 24), max(1, (y2 - y1) // 24)), Image.BILINEAR)
         region = small.resize(region.size, Image.NEAREST).filter(ImageFilter.GaussianBlur(radius))
         img.paste(region, (x1, y1))
+        head = (x1, y1, x2, y1 + max(1, int((y2 - y1) * HEAD_SHARE)))
+        heads.append((region.crop((0, 0, x2 - x1, head[3] - y1)), head))
 
     for box in keep or []:
         x1, y1 = max(0, int(box.x * w)), max(0, int(box.y * h))
         x2, y2 = min(w, int((box.x + box.width) * w)), min(h, int((box.y + box.height) * h))
         if x2 > x1 and y2 > y1:
             img.paste(original.crop((x1, y1, x2, y2)), (x1, y1))
+    if keep:
+        for blurred, head in heads:
+            img.paste(blurred, head[:2])
 
     out = io.BytesIO()
     img.save(out, format="JPEG", quality=88)

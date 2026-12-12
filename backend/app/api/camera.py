@@ -10,7 +10,7 @@ from typing import Annotated
 from fastapi import APIRouter, File, Form, UploadFile, status
 
 from app.api.deps import AppContainer, Memory, UserId, Vision
-from app.core.errors import InvalidImageError
+from app.core.errors import ConfigurationError, InvalidImageError
 from app.schemas.observations import CaptureResponse
 from app.schemas.vision import DetectedObject, VisionResult
 from app.utils.image_processing import blur_regions, validate_image
@@ -68,6 +68,9 @@ async def capture(
     except Exception:
         logger.exception("Vision analysis failed for uploaded frame")
         result = None
+        if settings.privacy_blur_people:
+            # Nobody checked the picture for people, so it must not be kept.
+            raise ConfigurationError("The picture could not be checked for people, so it was not saved. Try again.") from None
     people_blurred = 0
     if result and result.people and settings.privacy_blur_people:
         validated = await asyncio.to_thread(

@@ -7,7 +7,7 @@ Safe by default:
   * Without --apply it only reports what it would change.
   * With --apply, each original is first copied to data/originals-backup/
     (same relative path), then replaced with the blurred version.
-  * Frames blurred when saved (metadata.people_blurred) or by an earlier run
+  * Frames blurred when saved (metadata.people_blurred > 0) or by an earlier run
     (data/originals-backup/blurred-frames.txt) are skipped.
 
 Run from backend/ (stop nothing; it works alongside the running server):
@@ -70,7 +70,8 @@ def main() -> int:
 
     changed = skipped = 0
     for frame in frames:
-        if "people_blurred" in (frame.get("metadata") or {}) or frame["id"] in done:
+        # 0 doesn't mean "nobody there": it is also saved while blurring is turned off.
+        if (frame.get("metadata") or {}).get("people_blurred") or frame["id"] in done:
             skipped += 1
             continue
         path = (frames_dir / frame["storage_path"]).resolve()
@@ -79,7 +80,7 @@ def main() -> int:
             continue
         image = validate_image(path.read_bytes(), max(settings.max_upload_bytes, path.stat().st_size))
         detections = asyncio.run(vision.detect_objects(image.data))
-        people = [d.bounding_box for d in vision.people(detections) if d.bounding_box]
+        people = vision.blur_boxes(detections)
         if not people:
             continue
         keep = vision.sharp_boxes([d for d in detections if d.name != "person"])

@@ -469,7 +469,7 @@ class WatchService:
                 except Exception:
                     logger.warning("Live view: person detection failed for %s", device_id, exc_info=True)
                     return None
-                people = [p.bounding_box for p in self.vision.people(detections) if p.bounding_box]
+                people = self.vision.blur_boxes(detections)
                 keep = self.vision.sharp_boxes([d for d in detections if d.name != "person"])
             data = await asyncio.to_thread(preview_jpeg, image, people, LIVE_MAX_WIDTH, keep)
             state.live_jpeg = (seq, data)
@@ -660,11 +660,12 @@ class WatchService:
 
         people = self.vision.people(detections)
         person_present = bool(people)
+        blur_boxes = self.vision.blur_boxes(detections)
         try:
             preview = await asyncio.to_thread(
                 preview_jpeg,
                 image,
-                [p.bounding_box for p in people if p.bounding_box] if self.settings.privacy_blur_people else [],
+                blur_boxes if self.settings.privacy_blur_people else [],
             )
         except Exception:
             preview = None
@@ -725,14 +726,14 @@ class WatchService:
             )
 
         blurred = 0
-        if self.settings.privacy_blur_people and people:
+        if self.settings.privacy_blur_people and blur_boxes:
             image = await asyncio.to_thread(
                 blur_regions,
                 image,
-                [p.bounding_box for p in people if p.bounding_box],
+                blur_boxes,
                 keep=self.vision.sharp_boxes(objects),
             )
-            blurred = len(people)
+            blurred = len(blur_boxes)
         if state.generation != generation:
             return self._response(device_id, state, "baseline", motion, message="Reset before storage")
         frame = await self._store(

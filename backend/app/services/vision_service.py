@@ -23,6 +23,9 @@ from app.utils.spatial import describe_position, nearest
 IGNORED_CLASSES = {"person"}
 # Worn items: never left sharp inside a blurred person.
 WEARABLE_ITEMS = {"glasses", "sunglasses", "watch", "headphones", "airpods"}
+# Blurring needs less certainty than counting someone as present: blurring a coat
+# by mistake costs little, showing a half-hidden person does.
+BLUR_CONFIDENCE = 0.2
 
 
 # Async hook that may rename detections (see ItemRecognizer.refine).
@@ -48,7 +51,7 @@ class VisionService(ABC):
             o.bounding_box
             for o in objects
             if o.bounding_box
-            and o.name not in WEARABLE_ITEMS
+            and not any(w in o.name for w in WEARABLE_ITEMS)  # "my glasses" too
             and o.confidence >= self.min_confidence(o.name)
         ]
 
@@ -57,6 +60,15 @@ class VisionService(ABC):
         return [
             d for d in detections
             if d.name in IGNORED_CLASSES and d.bounding_box and d.confidence >= self.person_confidence
+        ]
+
+    def blur_boxes(self, detections: list[DetectedObject]) -> list:
+        """Where to blur: everyone, including people only partly visible."""
+        least = min(BLUR_CONFIDENCE, self.person_confidence)
+        return [
+            d.bounding_box
+            for d in detections
+            if d.name in IGNORED_CLASSES and d.bounding_box and d.confidence >= least
         ]
 
     def min_confidence(self, name: str) -> float:
@@ -103,7 +115,7 @@ class VisionService(ABC):
             ]
         )
         return VisionResult(
-            people=[d.bounding_box for d in self.people(detections) if d.bounding_box],
+            people=self.blur_boxes(detections),
             provider=self.name,
             analyzed=True,
             scene_description=await self.describe_scene(image),

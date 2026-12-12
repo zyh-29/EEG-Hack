@@ -186,7 +186,7 @@ camera ──1 frame/s──▶ motion check ──still 2 s──▶ YOLO-World
 - **Change detection:** detections are matched to the tracked scene by name and position. "Moved" needs a shift over 8% of the frame that also doesn't overlap the old box.
 - **People:**
   - While someone is in view, hidden objects are not marked as gone.
-  - People are blurred in saved images, but detected items stay sharp.
+  - People are blurred in saved images, but detected items stay sharp, except in front of the upper half of a person, so a face never shows through.
 - **Locations:** described from the box position ("Desk · lower left of the frame") plus the nearest other items. They are never invented.
 - **Search:**
   - First by name and by each item's detector aliases ("earbuds" finds AirPods).
