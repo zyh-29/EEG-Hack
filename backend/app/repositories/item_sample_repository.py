@@ -25,6 +25,9 @@ class SQLiteItemSampleRepository:
             "SELECT * FROM item_samples WHERE user_id = ? ORDER BY lower(name), created_at", (user_id,)
         )
 
+    def distinct_names(self) -> list[str]:
+        return [r["name"] for r in self.db.fetch_all("SELECT DISTINCT name FROM item_samples")]
+
     def get(self, user_id: str, sample_id: str) -> Row | None:
         return self.db.fetch_one(
             "SELECT * FROM item_samples WHERE user_id = ? AND id = ?", (user_id, sample_id)
@@ -51,6 +54,9 @@ class SupabaseItemSampleRepository(SupabaseTable):
 
     def list(self, user_id: str) -> list[Row]:
         return self.rows(self.table().select("*").eq("user_id", user_id).order("name").order("created_at"))
+
+    def distinct_names(self) -> list[str]:
+        return sorted({r["name"] for r in self.rows(self.table().select("name"))})
 
     def get(self, user_id: str, sample_id: str) -> Row | None:
         return self.first(self.table().select("*").eq("user_id", user_id).eq("id", sample_id))

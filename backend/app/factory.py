@@ -38,6 +38,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 container.matcher.load()
             if container.recognizer:
                 container.recognizer.load()
+                try:  # let the detector propose boxes for enrolled item names too
+                    container.vision.add_classes(container.repos.items.distinct_names())
+                except Exception:
+                    logger.exception("Could not add enrolled items to the detector vocabulary")
 
         warmup = asyncio.create_task(asyncio.to_thread(warm))
         retention = (

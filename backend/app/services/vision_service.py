@@ -36,6 +36,10 @@ class VisionService(ABC):
     class_thresholds: dict[str, float] = {}
     person_confidence: float = 0.3
 
+    def add_classes(self, names: list[str]) -> list[str]:
+        """Extend the detector vocabulary (open-vocabulary detectors only)."""
+        return []
+
     def sharp_boxes(self, objects: list[DetectedObject]) -> list:
         """Item boxes to keep un-blurred when blurring people: only items we are
         confident about, and never things worn on the face/body (a sharp

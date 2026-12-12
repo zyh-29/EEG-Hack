@@ -76,3 +76,12 @@ def test_blur_keeps_detected_objects_sharp() -> None:
     after = Image.open(io.BytesIO(out.data))
     assert _var(after, (25, 25, 65, 75)) > _var(before, (25, 25, 65, 75)) * 0.6  # phone sharp
     assert _var(after, (80, 5, 115, 95)) < _var(before, (80, 5, 115, 95)) * 0.2  # rest of person blurred
+
+
+def test_enrolled_items_extend_detector_vocabulary() -> None:
+    from app.services.yolo_world_service import YoloWorldVisionService
+
+    v = YoloWorldVisionService(Settings(_env_file=None, vision_classes="phone,airpods=airpods case"))
+    assert v.add_classes(["Keyboard", "phone", "airpods case", " keyboard "]) == ["keyboard"]
+    assert "keyboard" in v.classes and v.prompt_to_name["keyboard"] == "keyboard"
+    assert v.add_classes(["keyboard"]) == []  # idempotent

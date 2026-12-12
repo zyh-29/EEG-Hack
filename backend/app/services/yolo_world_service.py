@@ -129,6 +129,21 @@ class YoloWorldVisionService(VisionService):
             return "cuda"
         return "cpu"
 
+    def add_classes(self, names: list[str]) -> list[str]:
+        """Add item names (e.g. enrolled "My items") to the detector's vocabulary,
+        so it proposes boxes for them. Returns the names that were new."""
+        new = [n for n in dict.fromkeys(" ".join(x.split()).lower() for x in names) if n and n not in self.prompt_to_name]
+        if not new:
+            return []
+        with self._lock:
+            for n in new:
+                self.prompt_to_name[n] = n
+            self.classes = list(self.prompt_to_name)
+            if self._model is not None:
+                self._model.set_classes(self.classes)
+        logger.info("Detector vocabulary +%s (%d classes)", ", ".join(new), len(self.classes))
+        return new
+
     # --- inference ----------------------------------------------------------
     def _predict(self, image: bytes) -> list[DetectedObject]:
         self.load()

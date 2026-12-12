@@ -94,6 +94,7 @@ async def add_photo(
     row = await asyncio.to_thread(
         rec.add_sample, user_id, _clean_name(name), item, "photo", container.storage
     )
+    await asyncio.to_thread(container.vision.add_classes, [row["name"]])
     return _sample_out(row)
 
 
@@ -117,6 +118,7 @@ async def from_observation(
 
     item = crop(img, BoundingBox(**box) if box else None)
     row = await asyncio.to_thread(rec.add_sample, user_id, name, item, "correction", container.storage)
+    await asyncio.to_thread(container.vision.add_classes, [name])
     await asyncio.to_thread(memory.relabel_observation, user_id, str(body.observation_id), name)
     return _sample_out(row)
 
