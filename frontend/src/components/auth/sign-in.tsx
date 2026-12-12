@@ -3,10 +3,10 @@
 import { useState, type FormEvent } from "react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
-import { authMessage, emailProblem, messageForCode, newPasswordProblem } from "@/lib/auth";
+import { authMessage, confirmProblem, emailProblem, messageForCode, newPasswordProblem } from "@/lib/auth";
 import { linkErrorCode, supabase } from "@/lib/supabase";
 import { AppleButton } from "./apple-button";
-import { EmailField, EmailHint, FieldGroup, FormError, PasswordField } from "./fields";
+import { ConfirmPasswordField, EmailField, EmailHint, FieldGroup, FormError, PasswordField } from "./fields";
 import { ResetSheet } from "./reset-sheet";
 import { Screen } from "./screen";
 
@@ -75,12 +75,13 @@ export function SignIn({ notice }: { notice: string | null }) {
 /** Opened from the link in a password reset email, which already signed the person in. */
 export function ChooseNewPassword({ email, onDone }: { email: string; onDone: () => void }) {
   const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const bad = newPasswordProblem(password);
+    const bad = newPasswordProblem(password) ?? confirmProblem(password, confirm);
     setError(bad);
     if (bad) return;
     setBusy(true);
@@ -97,6 +98,7 @@ export function ChooseNewPassword({ email, onDone }: { email: string; onDone: ()
         <div className="space-y-2">
           <FieldGroup>
             <PasswordField kind="new" value={password} onChange={setPassword} placeholder="At least 8 characters" />
+            <ConfirmPasswordField value={confirm} onChange={setConfirm} />
           </FieldGroup>
           <FormError>{error}</FormError>
         </div>

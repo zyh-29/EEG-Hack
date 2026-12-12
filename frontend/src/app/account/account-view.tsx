@@ -1,14 +1,14 @@
 "use client";
 
 import { useState, type FormEvent, type ReactNode } from "react";
-import { EmailHint, FieldGroup, FormError, PasswordField } from "@/components/auth/fields";
+import { ConfirmPasswordField, EmailHint, FieldGroup, FormError, PasswordField } from "@/components/auth/fields";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { ListAction, ListGroup, ListRow } from "@/components/ui/list";
 import { useAuth } from "@/hooks/use-auth";
 import { usePlan } from "@/hooks/use-plan";
-import { authMessage, MIN_PASSWORD, newPasswordProblem } from "@/lib/auth";
+import { authMessage, confirmProblem, MIN_PASSWORD, newPasswordProblem } from "@/lib/auth";
 import { supabase } from "@/lib/supabase";
 
 type Sheet = "password" | "delete" | null;
@@ -92,11 +92,12 @@ function ChangePassword({ onDone }: { onDone: () => void }) {
   const { email } = useAuth();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
+  const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const submit = async () => {
-    const bad = current ? newPasswordProblem(next) : "Enter your current password.";
+    const bad = current ? (newPasswordProblem(next) ?? confirmProblem(next, confirm)) : "Enter your current password.";
     setError(bad);
     if (bad) return;
     setBusy(true);
@@ -116,6 +117,7 @@ function ChangePassword({ onDone }: { onDone: () => void }) {
         <FieldGroup inSheet>
           <PasswordField label="Current" kind="current" value={current} onChange={setCurrent} placeholder="Required" />
           <PasswordField label="New" kind="new" value={next} onChange={setNext} placeholder={`${MIN_PASSWORD} or more characters`} />
+          <ConfirmPasswordField value={confirm} onChange={setConfirm} />
         </FieldGroup>
         <FormError>{error}</FormError>
       </div>

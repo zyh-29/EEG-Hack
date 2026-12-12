@@ -36,3 +36,8 @@ export function emailProblem(email: string): string | null {
 export function newPasswordProblem(password: string): string | null {
   return password.length < MIN_PASSWORD ? `Use at least ${MIN_PASSWORD} characters for your password.` : null;
 }
+
+export function confirmProblem(password: string, confirm: string): string | null {
+  if (!confirm) return "Enter the password again to confirm it.";
+  return confirm === password ? null : "The passwords don’t match.";
+}

@@ -120,6 +120,11 @@ export function PasswordField({
   );
 }
 
+/** The new password a second time, to catch typing mistakes. */
+export function ConfirmPasswordField(props: { value: string; onChange: (v: string) => void; invalid?: boolean }) {
+  return <PasswordField label="Confirm" kind="new" name="confirm-password" placeholder="Re-enter password" {...props} />;
+}
+
 /** Tells password managers which account a password-only form is for. */
 export function EmailHint({ email }: { email: string }) {
   return <input type="text" name="email" autoComplete="username" value={email} readOnly hidden />;

@@ -4,11 +4,11 @@ import { useId, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
-import { authMessage, emailProblem, MIN_PASSWORD, newPasswordProblem } from "@/lib/auth";
+import { authMessage, confirmProblem, emailProblem, MIN_PASSWORD, newPasswordProblem } from "@/lib/auth";
 import { supabase } from "@/lib/supabase";
 import { AppleButton } from "./apple-button";
 import { EmailSent } from "./email-sent";
-import { EmailField, FieldGroup, FormError, NameField, PasswordField } from "./fields";
+import { ConfirmPasswordField, EmailField, FieldGroup, FormError, NameField, PasswordField } from "./fields";
 import { Screen } from "./screen";
 
 type FieldName = "name" | "email" | "new-password" | "confirm-password";
@@ -32,7 +32,8 @@ export function SignUp() {
     if (badEmail) return { field: "email", message: badEmail };
     const badPassword = newPasswordProblem(password);
     if (badPassword) return { field: "new-password", message: badPassword };
-    if (confirm !== password) return { field: "confirm-password", message: "The passwords don’t match." };
+    const badConfirm = confirmProblem(password, confirm);
+    if (badConfirm) return { field: "confirm-password", message: badConfirm };
     return null;
   };
 
@@ -94,15 +95,7 @@ export function SignUp() {
               invalid={problem?.field === "new-password"}
               describedBy={hint}
             />
-            <PasswordField
-              label="Confirm"
-              kind="new"
-              name="confirm-password"
-              value={confirm}
-              onChange={edit(setConfirm)}
-              placeholder="Password again"
-              invalid={problem?.field === "confirm-password"}
-            />
+            <ConfirmPasswordField value={confirm} onChange={edit(setConfirm)} invalid={problem?.field === "confirm-password"} />
           </FieldGroup>
           {problem?.field !== "new-password" && (
             <p id={hint} className="px-4 text-xs text-subtle">
