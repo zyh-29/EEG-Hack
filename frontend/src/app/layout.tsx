@@ -21,11 +21,15 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
+    // Phone browsers and their extensions (dark mode, translation, content
+    // blockers) add attributes to <html> and <body> before React loads; that
+    // isn't a bug in the page. Only these two elements' own attributes are exempt.
     <html
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      suppressHydrationWarning
     >
-      <body className="min-h-full">
+      <body className="min-h-full" suppressHydrationWarning>
         <AuthProvider>
           <HealthProvider>
             <AlertsProvider>
