@@ -62,6 +62,7 @@ MAP_SECONDS = 3.0  # rebuild the surface map at most this often
 ROUND_SECONDS = 0.15  # shortest round, so the GPU also serves Watch mode
 RESTART_SECONDS = 4.0  # no camera recognizes a barely started map for this long: start over
 KEEP_SECONDS = 600.0  # a scanned room is kept much longer (the Rebuild button drops it at once)
+ORPHAN_SECONDS = 12.0  # ...unless no camera that is still sending was ever placed on it
 KEEP_KEYFRAMES = 5
 MAX_SESSIONS = 4
 PEOPLE_MASK_CONFIDENCE = 0.12  # hide anything that might be a person from the map
@@ -95,6 +96,7 @@ class Session:
     task: asyncio.Task | None = None
     last_seq: dict[str, int] = field(default_factory=dict)
     last_placed_at: float = 0.0
+    mapped_by: set[str] = field(default_factory=set)  # cameras placed on this map at some point
     last_map_at: float = 0.0
     map_dirty: bool = False
     map_version: int = 0
@@ -189,6 +191,7 @@ class SpaceService:
         s.scale_references, s.last_map_at, s.map_dirty = 0, 0.0, False
         s.map_bytes, s.map_version, s.coverage = b"", s.map_version + 1, None
         s.tracks, s.cameras, s.last_seq = [], [], {}
+        s.mapped_by = set()
         s.last_placed_at = time.monotonic()
 
     # --- loop ------------------------------------------------------------------------
@@ -249,6 +252,7 @@ class SpaceService:
         if s.tracker is not tracker:
             return  # reset while this round was running
         s.cameras, s.tracks, placed = result
+        s.mapped_by.update(c.device_id for c in s.cameras if c.placed)
         if placed:
             s.last_placed_at = time.monotonic()
             s.status, s.message = "live", ""
@@ -256,7 +260,11 @@ class SpaceService:
             s.status, s.message = "searching", "Hold the camera steady to start the model."
         else:
             s.status, s.message = "searching", "No camera sees the mapped area right now."
-            patience = restart_after(len(s.map.keyframes))
+            # The cameras that built the map have stopped sending: the map may show
+            # another place (or came from bad first images) and nothing would ever
+            # be placed. A phone that was on the map and is only lost keeps it.
+            orphaned = not s.mapped_by & {c.device_id for c in live}
+            patience = restart_after(len(s.map.keyframes), orphaned)
             if time.monotonic() - s.last_placed_at > patience:
                 logger.info("3D map: no camera recognized it for %.0f s; starting over", patience)
                 self._restart(s)
@@ -411,8 +419,11 @@ def _camera_out(c: LiveImage, view: View | None, placement) -> SpaceCamera:
     return out
 
 
-def restart_after(keyframes: int) -> float:
-    return KEEP_SECONDS if keyframes >= KEEP_KEYFRAMES else RESTART_SECONDS * keyframes
+def restart_after(keyframes: int, orphaned: bool = False) -> float:
+    """How long a map may go unrecognized before it is started over. A map no
+    camera still sending was ever placed on is given up quickly, however big."""
+    patience = KEEP_SECONDS if keyframes >= KEEP_KEYFRAMES else RESTART_SECONDS * keyframes
+    return min(patience, ORPHAN_SECONDS) if orphaned else patience
 
 
 def worth_showing(t) -> bool:

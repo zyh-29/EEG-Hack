@@ -214,3 +214,11 @@ def test_furniture_through_a_wall_is_pushed_back_in():
         objects, _ = arrange([cabinet], layout)
         back = layout.to_room(objects[0].position[[0, 2]])[a]
         assert abs(out * (back - wall.offset) + 0.25) < 1e-6  # flush, on the inside
+
+
+def test_a_map_nobody_still_sending_was_on_is_given_up_quickly():
+    from app.services.space.space_service import restart_after
+
+    assert restart_after(20, orphaned=True) <= 15  # the cameras that scanned it are gone
+    assert restart_after(1, orphaned=True) == restart_after(1)
+    assert restart_after(20) == 600
