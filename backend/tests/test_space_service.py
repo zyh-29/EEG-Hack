@@ -54,12 +54,13 @@ def rig(placed: set[str]) -> tuple[SpaceService, Session, FakeWatch]:
     async def detect(user_id, camera):
         return []
 
-    def solve(s, live, detections):
+    def solve(s, live, mapped, detected):
         cameras = [SpaceCamera(device_id=c.device_id, placed=c.device_id in placed) for c in live]
         return cameras, [], any(c.placed for c in cameras)
 
     service._detect = detect  # type: ignore[method-assign]
     service._solve = solve  # type: ignore[method-assign]
+    service._map = lambda s, live: None  # type: ignore[method-assign]
     return service, Session(Scanned()), watch  # type: ignore[arg-type]
 
 
@@ -101,3 +102,38 @@ def test_a_new_camera_does_not_drop_the_map_while_a_mapped_one_still_sends(clock
     watch.live = ["fixed", "phone"]
     run(service, s, clock, 60)
     assert isinstance(s.map, Scanned)
+
+
+def test_the_map_follows_every_frame_while_the_detector_is_slow(clock: Clock):
+    """A skipped frame can lose a walking phone, so mapping never waits for the
+    detector: it runs beside it, and its finds arrive a round or two later."""
+    service, s, watch = rig({"phone"})
+    mapped, looked = [], []
+    service._map = lambda s, live: mapped.append(live[0].seq)  # type: ignore[method-assign]
+
+    async def go():
+        release = asyncio.Event()
+
+        async def detect(user_id, camera):
+            looked.append(camera.seq)
+            await release.wait()
+            return []
+
+        service._detect = detect  # type: ignore[method-assign]
+        watch.live = ["phone"]
+        for _ in range(6):
+            clock.now += 0.5
+            await service._round("u", s)
+        assert len(mapped) == 6 and looked == [1]  # one detection, still busy
+        release.set()
+        await asyncio.sleep(0)
+        clock.now += 0.5
+        await service._round("u", s)  # its result is taken; the next one starts later
+        assert s.detecting is None
+        clock.now += 0.5
+        await service._round("u", s)
+        assert looked == [1, 8]
+        release.set()
+        await asyncio.sleep(0)
+
+    asyncio.run(go())
