@@ -9,7 +9,7 @@ export function Diagnostics({ state: s, layers, onChange }: {
 }) {
   return (
     <details className="absolute right-4 bottom-4 z-10 max-h-[60%] max-w-[calc(100%-2rem)] overflow-auto rounded-lg border border-border bg-surface/95 p-3 text-xs shadow-xl">
-      <summary className="cursor-pointer font-medium">Diagnostics</summary>
+      <summary className="sticky top-0 cursor-pointer bg-surface py-1 font-medium">Diagnostics</summary>
       <div className="mt-3 w-80 max-w-full space-y-2 leading-relaxed wrap-anywhere text-muted">
         <div className="grid grid-cols-3 gap-2">
           {(Object.keys(layers) as (keyof Layers)[]).map(k => (

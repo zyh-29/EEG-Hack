@@ -22,6 +22,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 import numpy as np
 from PIL import Image
@@ -57,6 +58,9 @@ from app.services.space.objects import (
 from app.services.vision_service import VisionService
 from app.services.watch_service import LIVE_VIEWER_SECONDS, LiveImage, WatchService
 from app.services.space.recording import Recorder
+
+if TYPE_CHECKING:
+    from app.services.space.rig import RigDraft
 
 logger = logging.getLogger(__name__)
 
@@ -117,7 +121,7 @@ class Session:
     triangles: dict[str, int] = field(default_factory=dict)
     recorder: Recorder | None = None
     environment: str | None = None
-    draft: object | None = None
+    draft: RigDraft | None = None
     calibration_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -195,6 +199,11 @@ class SpaceService:
                 if source:
                     c.camera_role, c.environment_id = source.camera_role, source.environment_id
                     c.calibration = source.calibration_status
+                    c.resolution = (source.frame_width, source.frame_height)
+                    c.frame_sequence = source.frame_sequence
+                    c.captured_at, c.received_at = source.captured_at, source.received_at
+                    if s.environment and c.device_id in s.map.profiles:
+                        c.calibration = "saved · awaiting verification"
             else:
                 c = c.model_copy()
             c.online = info.online
@@ -251,15 +260,15 @@ class SpaceService:
             mapping = FixedMap(self.model, profiles)
         else:
             mapping = SpaceMap(self.model)
-        self._sessions[user_id] = Session(mapping, environment=environment, draft=old.draft, layout=Layout(fixed=bool(environment)),
-                                          calibration_lock=old.calibration_lock,
-                                          map_version=old.map_version+1, recorder=old.recorder)
+        self._sessions[user_id] = Session(
+            mapping, environment=environment, draft=old.draft, layout=Layout(fixed=bool(environment)),
+            calibration_lock=old.calibration_lock, map_version=old.map_version+1, recorder=old.recorder,
+        )
 
     def _restart(self, s: Session) -> None:
         # Replaced, not cleared: a round still running in a thread keeps the old objects.
         s.map, s.tracker, s.layout = SpaceMap(self.model), Tracker(), Layout()
         s.map_ms, s.scale_objects, s.triangles = None, [], {}
-        s.recorder = None
         s.frame = s.origin = s.forward = None
         s.votes.clear()
         s.table_tops.clear()
@@ -393,7 +402,13 @@ class SpaceService:
             ]
             images.append(CameraImage(c.device_id, rgb, people))
         space_map, tracker, layout = s.map, s.tracker, s.layout
-        result = space_map.update(images)
+        try:
+            result = space_map.update(images)
+        except ValueError as exc:
+            if s.environment and s.recorder:
+                failed = [_camera_out(c, None, None) for c in live]
+                self._record_round(s, live, detections, failed, {}, [], str(exc))
+            raise
         s.map_dirty |= result.map_changed
 
         kept = [clean_detections([d for d in found if self._reportable(d)]) for found in detections]
@@ -442,14 +457,18 @@ class SpaceService:
             camera.alignment_error = space_map.alignment.get(camera.device_id)
             camera.tracking = any(t.visible and camera.device_id in t.cameras for t in tracker.tracks)
             camera.triangles = s.triangles.get(camera.device_id, 0)
-        if s.recorder:
+        self._record_round(s, live, detections, cameras, result.placed, tracks)
+        return cameras, list(tracks), bool(views)
+
+    def _record_round(self, s, live, detections, cameras, placed, tracks, rejected=None):
+        mode = "fixed" if s.environment else "handheld"
+        if s.recorder and self.settings.space_record_mode == mode:
             try:
-                s.recorder.write(live, detections, cameras, result.placed, s.frame, tracks, layout,
-                                 space_map.profiles if s.environment else None)
+                s.recorder.write(live, detections, cameras, placed, s.frame, tracks, s.layout,
+                                 s.map.profiles if s.environment else None, rejected)
             except Exception:
                 logger.exception("Stopping local 3D recording")
                 s.recorder = None
-        return cameras, list(tracks), bool(views)
 
     def _reportable(self, d: DetectedObject) -> bool:
         if d.name == "person":

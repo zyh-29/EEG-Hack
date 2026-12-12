@@ -49,6 +49,7 @@ class RigDraft:
     samples: dict = field(default_factory=dict)
     poses: list = field(default_factory=list)
     height: float | None = None
+    pending: bool = False
 
     def lens(self, c, reset=False):
         d = c.device_id
@@ -78,6 +79,7 @@ class RigDraft:
 
     def shared(self, live, height):
         validate_group(live, self.environment)
+        self.pending = True
         if self.height != height or len(self.poses) == POSE_VIEWS:
             self.height = height
             self.poses.clear()
@@ -101,7 +103,9 @@ class RigDraft:
         return {d: dict(config=self.profiles[d]["config"], lens=self.profiles[d]["lens"], version=version,
                         pose=stable_pose([p[d][1] for p in self.poses], height)) for d in current}
 
-    def validated(self, live):
+    def validated(self, live, height=None):
+        if self.pending:
+            raise ValueError("Finish all three shared board rounds before starting.")
         validate_group(live, self.environment)
         active = {}
         for c in live:
@@ -109,6 +113,8 @@ class RigDraft:
             if not p.get("version") or p.get("pose", {}).get("board") != BOARD:
                 raise ValueError("Validate all three cameras against the same shared GridBoard.")
             checked_lens(c, p)
+            if height is not None and p["pose"]["height"] != height:
+                raise ValueError("Board height changed. Repeat all three shared board rounds.")
             active[c.device_id] = p
         if len({p["version"] for p in active.values()}) != 1:
             raise ValueError("Different calibration versions. Repeat the shared board step.")
@@ -120,7 +126,7 @@ class RigDraft:
             d = c.device_id
             p = self.profiles.get(d, {})
             match = p.get("config") == config(c)
-            pose = p.get("pose") if match else None
+            pose = p.get("pose") if match and not self.pending else None
             cameras.append(dict(device=d, role=c.source.camera_role, size=config(c)["size"],
                                 samples=len(self.samples[d][1]) if d in self.samples else 0,
                                 mismatch=bool(p and not match), lens=p.get("lens") if match else None, pose=pose))

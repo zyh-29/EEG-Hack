@@ -4,7 +4,7 @@
 
 - Stores can use the same cameras for **inventory**: mark shelves on a camera's view and Recall tells you what is running low.
 - Detection runs on your own machine with YOLO-World, an open-vocabulary object detector. No cloud AI is used and nothing is sent anywhere.
-- People are detected so they aren't counted as objects, and they are **blurred in every saved image**.
+- People are detected so they aren't counted as objects, and they are **blurred in saved memories**. Opt-in local reconstruction debugging records unblurred inputs.
 - Storage is local SQLite plus image files by default, or Supabase.
 
 ```
@@ -130,7 +130,9 @@ newest image per camera ──▶ YOLO-World (items + furniture + people)
                                                   ──▶ place objects in 3D ──▶ merge across cameras ──▶ track
 ```
 
-The first visit downloads the geometry model (Depth Anything 3 Small, Apache 2.0, 137 MB, checksum-verified). It all runs on your machine, only while the page is open, and nothing is stored. People are cut out of the scanned surfaces. Turn the feature off with `SPACE_3D=false`.
+For three mounted phones, see [Fixed rig setup, printable A3 boards, diagnostics, replay and acceptance tests](docs/calibration/README.md). This experimental mode needs the shared board visible throughout. Handheld remains the default.
+
+The first visit downloads the geometry model (Depth Anything 3 Small, Apache 2.0, 137 MB, checksum-verified). It all runs on your machine, only while the page is open. The mesh stays in memory. Validated rig calibration is stored, and local debug recording is off by default. People are cut out of the scanned surfaces. Turn the feature off with `SPACE_3D=false`.
 
 **How accurate is it?** Measured against ground truth on two TUM RGB-D office sequences with one walking camera: camera position typically 5-10 cm off (median) over 2-5 m, sizes and distances within about 20%, 91-99% of images placed. Unrelated rooms were never matched in 147 tries. It is weaker when a phone walks far from a fixed camera: on a fast out-and-back walk only 62% of its images were placed, and the rest of the time it shows as Not matched. Sizes come from recognized things of known size (laptops, mugs, keyboards), so with none in view the scale is only a guess, and the page says so. Keep views overlapping, well lit and steady.
 

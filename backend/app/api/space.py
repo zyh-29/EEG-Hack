@@ -15,7 +15,7 @@ router = APIRouter(prefix="/space", tags=["space"])
 @router.get("", response_model=SpaceState)
 async def space_state(user_id: UserId, space: Space) -> SpaceState:
     """Cameras, people and objects in 3D. Poll it: the model updates only while
-    this is being requested. Nothing is stored."""
+    this is being requested. Debug recording requires explicit local opt-in."""
     return space.state(user_id)
 
 
@@ -60,7 +60,7 @@ async def calibration(command: RigCommand, user_id: UserId, space: Space, contai
             if command.action == "start":
                 if not space.enabled:
                     raise ValueError("Enable SPACE_3D and VISION_MODE=yolo_world to start reconstruction.")
-                space.switch_mode(user_id, env, draft.validated(live))
+                space.switch_mode(user_id, env, draft.validated(live, command.height_m))
             elif command.action in ("lens", "reset_lens"):
                 camera = next((c for c in live if c.device_id == command.device_id), None)
                 if not camera:
@@ -71,6 +71,7 @@ async def calibration(command: RigCommand, user_id: UserId, space: Space, contai
                 if profiles:
                     await asyncio.to_thread(repo.save, user_id, env, profiles)
                     draft.profiles = profiles
+                    draft.pending = False
             return draft.status(live)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc

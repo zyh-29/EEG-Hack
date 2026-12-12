@@ -61,7 +61,13 @@ def test_draft_real_detectors_storage_isolation_and_stale_frames(tmp_path):
     repo = CalibrationRepository(LocalDatabase(path))
     assert not repo.load("other", "demo") and not repo.load("user", "different")
     saved = RigDraft("demo", repo.load("user", "demo"))
-    assert saved.validated(live) == profiles
+    assert saved.validated(live, .74) == profiles
+    with pytest.raises(ValueError, match="height changed"):
+        saved.validated(live, 0)
+    saved.shared(live, 0)
+    with pytest.raises(ValueError, match="Finish"):
+        saved.validated(live)
+    saved = RigDraft("demo", repo.load("user", "demo"))
     for change in (dict(screen_angle_deg=90), dict(rig_config="b"*64), dict(environment_id="other")):
         with pytest.raises(ValueError):
             saved.validated([replace(live[0], source=live[0].source.model_copy(update=change)), *live[1:]])

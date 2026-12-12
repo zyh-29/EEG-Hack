@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import threading
 import time
 from pathlib import Path
 from uuid import uuid4
@@ -22,13 +23,18 @@ class Recorder:
         self.limit = min(60, rounds)
         self.remaining = 512 * 1024**2
         self.count = 0
+        self.lock = threading.Lock()
 
-    def write(self, live, detections, cameras, placed, frame, tracks, layout, profiles=None):
+    def write(self, *args, **kwargs):
+        with self.lock:
+            self._write(*args, **kwargs)
+
+    def _write(self, live, detections, cameras, placed, frame, tracks, layout, profiles=None, rejected=None):
         if self.count >= self.limit or not self.remaining:
             return
         data = {}
         meta = {
-            "profiles": profiles, "at": time.time(), "frames": [],
+            "rejected": rejected, "profiles": profiles, "at": time.time(), "frames": [],
             "objects": [(t.name, t.position.tolist(), t.size.tolist()) for t in tracks],
             "supports": [(t.lo.tolist(), t.hi.tolist(), t.height) for t in layout.slabs],
             "heading": layout.heading,

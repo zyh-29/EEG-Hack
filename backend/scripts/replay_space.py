@@ -26,6 +26,7 @@ def main():
         model.load()
         vision = MockVisionService()
         vision.report_confidence = settings.vision_confidence
+        vision.class_thresholds = settings.vision_thresholds
         service = SpaceService(settings, None, vision, model)
         session = service._session("offline")
     for path in paths:
@@ -39,7 +40,11 @@ def main():
         if version != current:
             service.switch_mode("offline", live[0].source.environment_id if profiles else None, profiles)
             session = service._session("offline")
-        cameras, tracks, _ = service._solve(session, live, detections)
+        try:
+            cameras, tracks, _ = service._solve(session, live, detections)
+        except ValueError as e:
+            print(json.dumps(dict(round=path.stem, rejected=str(e))))
+            continue
         print(json.dumps(dict(round=path.stem, scale=session.frame.scale if session.frame else None,
                               cameras=[c.model_dump(mode="json") for c in cameras],
                               objects=[(t.name, t.position.tolist()) for t in tracks],

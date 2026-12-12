@@ -5,7 +5,8 @@ import { Button } from "@/components/ui/button";
 import type { RigAction, RigStatus, SpaceState } from "@/types";
 
 export function RigSetup({ state }: { state: SpaceState | null }) {
-  const [environment, setEnvironment] = useState(state?.environment_id ?? "demo");
+  const [selected, setEnvironment] = useState<string | null>(null);
+  const environment = selected ?? state?.environment_id ?? "demo";
   const [data, setData] = useState<RigStatus | null>(null);
   const [table, setTable] = useState(false);
   const [height, setHeight] = useState("");
@@ -18,7 +19,13 @@ export function RigSetup({ state }: { state: SpaceState | null }) {
     setBusy(true);
     setError("");
     try {
-      setData(await api.rig(action, environment, meters, device));
+      const next = await api.rig(action, environment, action === "pose" || action === "start" ? meters : 0, device);
+      setData(next);
+      const savedHeight = next.cameras.find(c => c.pose)?.pose?.height;
+      if (action === "status" && savedHeight != null) {
+        setTable(savedHeight > 0);
+        setHeight(String(savedHeight));
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Calibration failed");
       setData(await api.rig("status", environment, 0).catch(() => null));
@@ -29,13 +36,14 @@ export function RigSetup({ state }: { state: SpaceState | null }) {
 
   return (
     <details className="absolute right-4 bottom-20 z-10 max-h-[70%] max-w-[calc(100%-2rem)] overflow-auto rounded-lg border border-border bg-surface p-3 text-xs shadow-xl open:z-20">
-      <summary className="cursor-pointer font-medium">{state?.mode === "fixed" ? "Fixed rig · " + state.environment_id : "Automatic / Handheld"} ▾</summary>
+      <summary className="sticky top-0 cursor-pointer bg-surface py-1 font-medium">{state?.mode === "fixed" ? "Fixed rig · " + state.environment_id : "Automatic / Handheld · Fixed rig setup"}</summary>
       <fieldset disabled={busy} className="mt-3 w-80 max-w-full min-w-0 space-y-3 leading-relaxed text-muted">
         <div className="flex flex-wrap gap-2">
           <Button size="sm" onClick={() => run("handheld")} disabled={state?.mode !== "fixed"}>Automatic / Handheld</Button>
           <span className="self-center font-semibold text-fg">Fixed rig setup</span>
         </div>
         <p>Switching modes resets the live model for this account.</p>
+        {error && <p role="alert" className="text-warning">{error}</p>}
         <h2 className="font-semibold text-fg">1 · Connect three cameras</h2>
         <p>Open <Link className="underline" href="/station">Station</Link> on each phone. Enable Fixed rig, assign A, B and C, then start watching.</p>
         <label className="block">Environment
@@ -68,9 +76,10 @@ export function RigSetup({ state }: { state: SpaceState | null }) {
           <div><Button size="sm" disabled={!ready || (table && !(meters > 0 && meters <= 2.5))}
             onClick={() => run("pose")}>Capture all · {data.rounds}/3</Button></div>
           <p>Keep the board visible. Depth is experimental away from it. If a camera moves, repeat step 3.</p>
-          <Button size="sm" variant="primary" disabled={!ready || !data.cameras.every(c => c.pose)}
+          <Button size="sm" variant="primary" disabled={!ready || !data.cameras.every(c => c.pose?.height === meters) || (table && meters <= 0)}
             onClick={() => run("start")}>Start fixed reconstruction</Button>
         </>}
+        {data?.cameras.some(c => c.pose && c.pose.height !== meters) && <p className="text-warning">Height changed. Repeat step 3.</p>}
         <p role="status" className="text-warning">{busy ? "Checking frames…" : error}</p>
       </fieldset>
     </details>

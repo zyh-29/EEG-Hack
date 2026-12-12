@@ -58,11 +58,16 @@ class PlaneDepth:
         return views
 
 
-def test_fixed_service_no_slam_no_stale_scale(monkeypatch):
+def test_fixed_service_no_slam_no_stale_scale(monkeypatch, tmp_path):
     live, profiles = scene()
     model = PlaneDepth(profiles)
     watch = SimpleNamespace(rig_images=lambda uid, env: live)
-    service = SpaceService(Settings(), watch, MockVisionService(), model)
+    service = SpaceService(Settings(space_record_mode="fixed"), watch, MockVisionService(), model)
+    from app.services.space.recording import Recorder, read_round
+    rec = Recorder(3, tmp_path)
+    service._session("user").recorder = rec
+    service._record_round(service._session("user"), [], [], [], {}, [])
+    assert rec.count == 0
     service.switch_mode("user", "demo", profiles)
     s = service._session("user")
     monkeypatch.setattr(SpaceMap, "update", lambda *args: pytest.fail("SLAM ran"))
@@ -82,11 +87,14 @@ def test_fixed_service_no_slam_no_stale_scale(monkeypatch):
     live[:] = [replace(c, seq=2) for c in live]
     asyncio.run(service._round("user", s))
     assert all(np.isclose(c.depth_scale, 3.) and np.isclose(c.scale_change, .5) for c in s.cameras)
+    before = s.map_version
     live[:] = [replace(c, seq=3) for c in live]
     live[0] = camera("a", np.full((1080, 1920), 255, np.uint8), 3)
     asyncio.run(service._round("user", s))
     assert not s.cameras and "not detected" in s.message
-    assert s.map_version == 2
+    assert s.map_version == before
+    assert rec.count == 3
+    assert read_round(rec.directory / "0002.npz")[0]["rejected"] == s.message
     service.switch_mode("user")
     assert type(service._session("user").map) is SpaceMap
     assert not service.surface("user")[1]
@@ -103,3 +111,27 @@ def test_moved_camera_and_invalid_config():
         mapping.update([CameraImage(c.device_id, Image.open(BytesIO(c.image.data))) for c in live])
     with pytest.raises(ValueError):
         rectify(live, profiles, "other")
+
+
+def test_api_mode_switch_and_isolated_surface(client, settings):
+    uid = str(settings.dev_user_id)
+    container = client.app.state.container
+    service = container.space
+    live, profiles = scene()
+    service.model, service.vision = PlaneDepth(profiles), MockVisionService()
+    container.repos.calibrations.save(uid, "demo", profiles)
+    from app.services.watch_service import DeviceState
+    for c in live:
+        container.watch._devices[uid, c.device_id] = DeviceState(
+            latest_received=c.source, last_seen=c.source.received_at, rig_image=c.image, frames_received=1)
+    other = live[0].source.model_copy(update={"environment_id": "other", "device_id": "fourth"})
+    container.watch._devices[uid, "fourth"] = DeviceState(
+        latest_received=other, last_seen=other.received_at, rig_image=live[0].image, frames_received=1)
+    command = dict(action="start", environment_id="demo", height_m=.74)
+    assert client.post("/api/space/rig", json=command).is_success
+    snapshot = client.get("/api/space").json()
+    assert snapshot["mode"] == "fixed" and snapshot["environment_id"] == "demo"
+    assert {c["device_id"] for c in snapshot["cameras"]} == set("abc")
+    assert client.post("/api/space/rig", json={**command, "action": "handheld"}).is_success
+    assert client.get("/api/space").json()["mode"] == "handheld"
+    assert not client.get("/api/space/surface").content
