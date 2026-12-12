@@ -20,6 +20,7 @@ from itertools import count
 
 import numpy as np
 
+from app.services.space.apart import keep_apart
 from app.services.space.mapper import Surface
 from app.services.space.objects import MEASURED, STANDS_ON_FLOOR, Sighting, Track, _rotate, face_tables
 
@@ -74,6 +75,7 @@ class Layout:
     slabs: list[Slab] = field(default_factory=list)
     floor: tuple[np.ndarray, np.ndarray] | None = None  # lo, hi (room axes)
     fixed: bool = False
+    nudges: dict[int, np.ndarray] = field(default_factory=dict)  # track id -> move that made room for it
     patches: np.ndarray = field(default_factory=lambda: np.empty((0, 3)))
     _ids: Iterable[int] = field(default_factory=lambda: count(1))
 
@@ -329,10 +331,14 @@ def ease_slab(old: Slab, new: Slab, t: float = 0.4) -> Slab:
 UNDER_TABLES = {"backpack", "handbag", "box", "potted plant"}  # may well stand on the floor below one
 SHELVES = {"cabinet", "bookshelf"}
 SOFT = {"bed": 1.0, "couch": 1.0}  # stand on the floor; highest believable top, m
+# Who keeps its place when two pieces of furniture meet: lower first.
+FLOOR_KINDS = {"bed": 0, "couch": 1, "bookshelf": 2, "cabinet": 2, "potted plant": 3, "chair": 3, "trash can": 4}
 HUNG = 1.2  # m: a cabinet starting above this hangs on the wall
 SAME_PLACE = 0.4  # share of a footprint inside another: both can't be there
 DESK_THINGS = {"monitor", "lamp"}  # furniture that stands on furniture
-EDGE_REACH = 0.35  # m: an item this far beside a tabletop, at its height, is on it
+ITEM_REACH = 0.5  # m: ...and an item, whose place is less certain
+SEAT = 0.85  # m: a "tabletop" smaller than this where a chair stands is its seat
+EDGE_REACH = 0.35  # m: a cabinet this much taller than a tabletop belongs to it; something this far beside a tabletop, at its height, is on it
 SEAT_GAP = 0.22  # m from a table edge to where a seated person's middle is
 STUB_GAP = 0.3  # m
 SUPPORTS = {"table", "cabinet", "bookshelf"}
@@ -404,6 +410,8 @@ def arrange(tracks: list[Track], layout: Layout) -> tuple[list[Track], list[Slab
                 if t.kind == "item" or t.name in DESK_THINGS:
                     onto_the_table(t, tops)
                 t.position[1] = resting_height(t, tops, [x for x in out if x.name in SHELVES])
+    if not layout.fixed:
+        out = keep_apart(out, [x for x in [*out, *plain] if x.name == "table"], tops, layout.nudges, FLOOR_KINDS)
     return out, loose
 
 
@@ -412,6 +420,12 @@ def share_inside(size: np.ndarray, position: np.ndarray, yaw: float, other: Trac
     steps = (np.arange(7) + 0.5) / 7 - 0.5
     spots = [position + _rotate(np.array([a * size[0], 0.0, b * size[2]]), yaw) for a in steps for b in steps]
     return float(np.mean([_over(p, other.position, other.size, other.yaw, 0.0) for p in spots]))
+
+
+def _is_seat(size: np.ndarray, at: np.ndarray, yaw: float, chair: Track) -> bool:
+    return max(share_inside(size, at, yaw, chair), share_inside(chair.size, chair.position, chair.yaw, Sighting(
+        "table", 1.0, at, size, yaw, 1.0, set()
+    ))) > 0.3  # fmt: skip
 
 
 def settle_big_furniture(tracks: list[Track], slabs: list[Slab], layout: Layout) -> tuple[list[Track], list[Slab]]:
@@ -424,11 +438,17 @@ def settle_big_furniture(tracks: list[Track], slabs: list[Slab], layout: Layout)
             if max(share_inside(soft.size, soft.position, soft.yaw, table),
                    share_inside(table.size, table.position, table.yaw, soft)) > SAME_PLACE:  # fmt: skip
                 gone.add(id(min(soft, table, key=lambda t: t.hits * t.confidence)))
+    chairs = [t for t in tracks if t.name == "chair"]
+    for table in (t for t in tracks if t.name == "table" and max(t.size[0], t.size[2]) < SEAT):
+        if any(_is_seat(table.size, table.position, table.yaw, c) and c.hits * c.confidence > table.hits * table.confidence for c in chairs):
+            gone.add(id(table))
     kept = [t for t in tracks if id(t) not in gone]
     free = []
     for s in slabs:
         x, z = layout.to_space((s.lo + s.hi) / 2)
         size, at = np.array([s.hi[0] - s.lo[0], s.height, s.hi[1] - s.lo[1]]), np.array([x, 0.0, z])
+        if max(size[0], size[2]) < SEAT and any(_is_seat(size, at, -(layout.heading or 0.0), c) for c in chairs):
+            continue
         soft = next(
             (t for t in kept if t.name in SOFT and share_inside(size, at, -(layout.heading or 0.0), t) > SAME_PLACE), None
         )
@@ -482,7 +502,7 @@ def onto_the_table(t: Track, tops: list) -> None:
         room = np.maximum(size[[0, 2]] / 2 - reach, 0.0)
         target = np.clip(local[[0, 2]], -room, room)
         beside = np.linalg.norm(np.maximum(np.abs(local[[0, 2]]) - size[[0, 2]] / 2, 0.0))
-        if beside < EDGE_REACH and (best is None or beside < best[0]):
+        if beside < (ITEM_REACH if t.kind == "item" else EDGE_REACH) and (best is None or beside < best[0]):
             best = (beside, p + _rotate(np.array([target[0], 0.0, target[1]]), yaw))
     if best is not None:
         t.position[[0, 2]] = best[1][[0, 2]]

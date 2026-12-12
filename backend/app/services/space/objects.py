@@ -51,6 +51,7 @@ FLAT = {
 GRAZING = 0.3  # sine of the view angle below which a footprint is too foreshortened
 SIZE_RANGE = (0.5, 1.9)  # believable sizes, relative to the typical one
 
+LAPTOP_PARTS = {"keyboard", "monitor", "tablet"}  # also found on their own by the detector
 MIN_POINTS = 12
 PERSON_GONE_SECONDS = 1.2
 ITEM_GONE_SECONDS = 4.0
@@ -67,6 +68,16 @@ SIZE_NOISE = 0.1  # share of the thing's size: boxes of big or cut-off things wo
 DRIFT = 0.012  # m per square root of a second: the map itself shifts a little
 MAX_SPREAD = 0.25  # m: never less sure than this about a thing seen long ago
 GATE = 11.34  # squared Mahalanobis distance holding 99% of true matches (3 axes)
+# One thing is one thing. Rooms have several of these, though, and one across the
+# room is another one: found within this distance (m) it is the known one again.
+# Anything else (phone, keys, laptop, the user's own items) there is one of, wherever.
+SEVERAL = {
+    "book": 1.0, "notebook": 1.0, "pen": 1.0, "mug": 1.0, "water bottle": 1.0, "soda can": 1.0, "box": 1.0,
+    "keyboard": 1.2, "computer mouse": 1.2, "remote control": 1.2, "charging cable": 1.2, "laptop charger": 1.2,
+    "couch": 2.5, "bed": 2.5,
+}  # fmt: skip
+SAME_FURNITURE = 1.0  # all other furniture
+UNSURE = 0.6  # a find this much less certain than the known thing doesn't replace it
 MAP_NOISE = 0.05  # m: extra room when a lost track is found again; more merges real neighbors
 SURPRISING = 5.0  # sightings keep landing this far off: it was moved, so let go
 
@@ -136,7 +147,7 @@ def fully_in_frame(det: DetectedObject, margin: float = 0.01) -> bool:
 
 def clean_detections(detections: list[DetectedObject]) -> list[DetectedObject]:
     """One label per thing: drop weaker boxes on the same spot, and a "keyboard"
-    that is part of a laptop."""
+    or "monitor" that is part of a laptop."""
     kept: list[DetectedObject] = []
     for d in sorted(detections, key=lambda d: -d.confidence):
         if not d.bounding_box:
@@ -147,7 +158,7 @@ def clean_detections(detections: list[DetectedObject]) -> list[DetectedObject]:
     laptops = [d for d in kept if d.name == "laptop"]
     return [
         d for d in kept
-        if not (d.name == "keyboard" and any(containment(d.bounding_box, l.bounding_box) > 0.7 for l in laptops))
+        if not (d.name in LAPTOP_PARTS and any(containment(d.bounding_box, l.bounding_box) > 0.7 for l in laptops))
     ]  # fmt: skip
 
 
@@ -155,8 +166,8 @@ def _same_box(strong: DetectedObject, weak: DetectedObject) -> bool:
     if (strong.name == "person") != (weak.name == "person"):
         return False
     a, b = strong.bounding_box, weak.bounding_box
-    if strong.name == weak.name and strong.name != "person":
-        return iou(a, b) > 0.3 or containment(b, a) > 0.75
+    if strong.name == weak.name:  # a person's legs or arm found again as a person, too
+        return iou(a, b) > (0.5 if strong.name == "person" else 0.3) or containment(b, a) > 0.75
     return iou(a, b) > 0.6
 
 
@@ -452,6 +463,11 @@ class Track:
     def confirmed(self) -> bool:
         return self.hits >= 2
 
+    @property
+    def established(self) -> bool:
+        """Seen often enough to be believed; one-off detections flicker."""
+        return self.hits >= (4 if self.confidence >= 0.4 else 10)
+
 
 def _remember_look(t: Track, s: Sighting) -> None:
     if s.color is not None:
@@ -489,6 +505,7 @@ class Tracker:
     def __init__(self) -> None:
         self.tracks: list[Track] = []
         self._ids = count(1)
+        self._at_once: dict[str, dict[int, int]] = {}  # name -> how many seen together -> how often
 
     def transform(self, change: Similarity) -> None:
         """Follow a correction of the space frame (scale or gravity refined)."""
@@ -534,6 +551,7 @@ class Tracker:
         seen = [t for t in self.tracks if t.last_seen == now and t.kind != "person"]
         for t in seen:
             t.rivals |= {o.id for o in seen if o is not t and o.name == t.name}
+        self._one_of_each(seen)
         return [t for t in self.tracks if t.confirmed]
 
     def _join_landmarks(self) -> None:
@@ -553,15 +571,67 @@ class Tracker:
             )  # fmt: skip
             if old is None or not new.confirmed:
                 continue
-            hits, names = old.hits + new.hits, {n: old.names.get(n, 0) + new.names.get(n, 0) for n in {*old.names, *new.names}}
-            keep = (old.id, old.first_seen, old.shown or new.shown, old.rivals | new.rivals)
-            looks = [t for t in (new, old) if t.paint is not None]
-            paint = max((t.paint for t in looks), key=lambda p: p.score, default=None)
-            version = old.paint_version + new.paint_version
-            old.__dict__.update(new.__dict__)
-            old.id, old.first_seen, old.shown, old.rivals = keep
-            old.hits, old.names, old.paint, old.paint_version = hits, names, paint, version
+            self._carry_on(old, new)
+
+    def _carry_on(self, old: Track, new: Track) -> None:
+        """`new` is `old`, seen again: the old track goes on from there."""
+        hits, names = old.hits + new.hits, {n: old.names.get(n, 0) + new.names.get(n, 0) for n in {*old.names, *new.names}}
+        keep = (old.id, old.first_seen, old.shown or new.shown, old.rivals | new.rivals)
+        looks = [t for t in (new, old) if t.paint is not None]
+        paint = max((t.paint for t in looks), key=lambda p: p.score, default=None)
+        version = old.paint_version + new.paint_version
+        old.__dict__.update(new.__dict__)
+        old.id, old.first_seen, old.shown, old.rivals = keep
+        old.hits, old.names, old.paint, old.paint_version = hits, names, paint, version
+        self.tracks = [t for t in self.tracks if t is not new]
+
+    def _one_of_each(self, seen: list[Track]) -> None:
+        """Once something is known, finding it elsewhere means it was moved (or the
+        map drifted), not that there are two. There are as many of a thing as were
+        ever in view at the same time, and for common things, one per place."""
+        now: dict[str, int] = {}
+        for t in seen:
+            if t.established:
+                now[t.name] = now.get(t.name, 0) + 1
+        for name, n in now.items():
+            times = self._at_once.setdefault(name, {})
+            times[n] = times.get(n, 0) + 1
+        groups: dict[str, list[Track]] = {}
+        for t in self.tracks:
+            if t.kind != "person" and t.established:
+                groups.setdefault(t.name, []).append(t)
+        for name, group in groups.items():
+            if len(group) < 2:
+                continue
+            reach = SEVERAL.get(name, SAME_FURNITURE if group[0].kind == "furniture" else None)
+            if reach is None:
+                often = self._at_once.get(name, {})
+                real = max((n for n in often if sum(c for m, c in often.items() if m >= n) >= 2), default=1)
+                group.sort(key=lambda t: (-t.last_seen, -t.hits))
+                for extra in group[real:]:
+                    self._settle_copy(extra, [t for t in group[:real] if any(t is x for x in self.tracks)])
+            else:
+                for old in sorted(group, key=lambda t: t.last_seen):
+                    twins = [
+                        t for t in group
+                        if t is not old and t.last_seen > old.last_seen and t.id not in old.rivals and old.id not in t.rivals
+                        and any(t is x for x in self.tracks)
+                        and np.linalg.norm((t.position - old.position)[[0, 2]]) < reach
+                    ]  # fmt: skip
+                    if twins:
+                        self._settle_copy(old, twins)
+
+    def _settle_copy(self, old: Track, newer: list[Track]) -> None:
+        """`old` is one of the `newer` ones, left at its former place."""
+        if not newer:
+            return
+        new = min(newer, key=lambda t: float(np.linalg.norm(t.center - old.center)))
+        if new.confidence < UNSURE * old.confidence:
             self.tracks = [t for t in self.tracks if t is not new]
+        elif new.first_seen > old.first_seen:
+            self._carry_on(old, new)
+        else:
+            self.tracks = [t for t in self.tracks if t is not old]
 
     def _join_duplicates(self) -> None:
         """Two labels on one thing can start two tracks; keep the better-seen one."""

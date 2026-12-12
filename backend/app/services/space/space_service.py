@@ -741,7 +741,7 @@ def _shelves_out(s: Session) -> list[SpaceShelf]:
 def worth_showing(t) -> bool:
     """Wait until a thing has been seen a few times; one-off detections flicker.
     Once shown it stays, even if its confidence dips."""
-    t.shown = t.shown or t.kind == "person" or t.hits >= (4 if t.confidence >= 0.4 else 10)
+    t.shown = t.shown or t.kind == "person" or t.established
     return t.shown
 
 
