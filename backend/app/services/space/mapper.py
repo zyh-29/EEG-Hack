@@ -12,6 +12,7 @@ that moves adds keyframes, so walking around a room extends the map.
 
 from __future__ import annotations
 
+import itertools
 import logging
 import time
 from dataclasses import dataclass, field
@@ -19,6 +20,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from PIL import Image
 
+from app.services.space.adjust import Link, adjust, solved_link, tie
 from app.services.space.geometry import (
     MatchEvidence,
     Similarity,
@@ -52,6 +54,10 @@ SAME_PICTURE = 0.9  # share of unchanged pixels that proves a camera stood still
 SURE_FEATURES = 60  # this many agreeing features settle a position at once
 MIN_SHARPNESS = 25.0  # variance of the Laplacian; below this an image is motion-blurred
 SURFACE_STEP = 5  # pixels between surface vertices
+LINK_SECONDS = 0.08  # time per network pass spent checking which keyframes it saw together
+LINK_TRIES = 2  # passes in which a keyframe pair must fail to share a view before it's given up
+ADJUST_SECONDS = 5.0  # at most this often re-balance the whole map (it takes ~0.1-0.2 s)
+PREVIOUS_TIE = 0.3  # weight of a fallback tie to the previous keyframe vs a measured link
 
 
 @dataclass
@@ -66,6 +72,7 @@ class Keyframe:
     device_id: str
     view: View
     at: float
+    serial: int = -1  # stable name for links; -1 for stand-ins that aren't stored
 
 
 @dataclass
@@ -75,6 +82,7 @@ class Placement:
     matched_with: set[str] = field(default_factory=set)  # other cameras sharing its view
     misses: int = 0
     moving: bool = False
+    placed_by: Keyframe | None = None  # the keyframe whose match confirmed this position
 
 
 @dataclass
@@ -101,6 +109,14 @@ class SpaceMap:
         self._placed_at: dict[str, float] = {}
         self._last_view: dict[str, View] = {}  # newest sharp image with a confirmed position
         self._candidates: dict[str, np.ndarray] = {}  # matched once; needs a second, consistent match
+        self._serials = itertools.count()
+        # Loop closing: what keyframe pairs have in common, by serial pair.
+        self._links: dict[tuple[int, int], Link] = {}  # seen together by a network pass
+        self._ties: dict[tuple[int, int], Link] = {}  # measured when a keyframe was added
+        self._failed: dict[tuple[int, int], int] = {}
+        self._linked_at_adjust = 0
+        self._adjusted_at = -1e9
+        self.adjust_ms: float | None = None
 
     # --- update -------------------------------------------------------------------
     def update(self, images: list[CameraImage]) -> UpdateResult:
@@ -128,6 +144,7 @@ class SpaceMap:
         ]
         result = _merge([self._solve_batch(b) for b in [*self._by_shared_view(known), *([i] for i in unknown)]])
         self._placed_at.update(dict.fromkeys(result.placed, now))
+        result.map_changed |= self._close_loops()  # moves placements (the same objects) along
         self._find_shared_views(result.placed)
         return result
 
@@ -168,7 +185,12 @@ class SpaceMap:
         self.placements = {**{d: p for d, p in self.placements.items() if d not in {i.device_id for i in images}}, **placed}
         confirmed = {d: p for d, p in placed.items() if p.misses == 0}
         changed = self._maybe_refresh(confirmed)
+        before = {k.serial for k in self.keyframes}
         changed |= self._maybe_extend(confirmed, anchors, solved, fit if aligned else None)
+        pass_views = {id(k): v for k, v in zip(anchors, solved, strict=True)}
+        by_device = {i.device_id: v for i, v in zip(images, current, strict=True)}
+        pass_views.update({id(k): by_device[k.device_id] for k in self.keyframes if k.serial not in before})
+        self._link_pass(pass_views)
         for device, p in confirmed.items():
             if p.view.sharpness() >= MIN_SHARPNESS:
                 self._last_view[device] = p.view
@@ -208,10 +230,9 @@ class SpaceMap:
                 blocked = views[only].blocked
                 views[only] = self.model.infer([images[only].image])[0]
                 views[only].blocked = blocked
-        now = self.clock()
         for i in sorted(group):
             device = images[i].device_id
-            self.keyframes.append(Keyframe(device, views[i], now))
+            self._add_keyframe(device, views[i], None)
             self.placements[device] = Placement(
                 views[i], evidence.get(i), {images[j].device_id for j in linked[i] if images[j].device_id != device}
             )
@@ -276,14 +297,15 @@ class SpaceMap:
         pts = view.points()[::12, ::12].reshape(-1, 3)
         order = sorted(anchors, key=lambda k: -float(overlap_mask(pts, k.view)[0].mean()))
         best: MatchEvidence | None = None
+        by: Keyframe | None = None
         for key in order[:2] if aligned else []:
-            best = match_evidence(view, key.view)
+            best, by = match_evidence(view, key.view), key
             if best.matched:
                 break
         if best is None or not best.matched:
             rescued = self._rescue(device, view)
             if rescued is not None:
-                view, best = rescued
+                view, best, by = rescued
         before = self.placements.get(device)
         if best is None or not best.matched:
             self._candidates.pop(device, None)
@@ -315,9 +337,10 @@ class SpaceMap:
                 # Standing still: hold the pose (tiny estimate jitter would shake everything).
                 moving = False
                 view = view.moved(_blend_pose(before.view.c2w, view.c2w, 0.1))
-        return Placement(view, best, before.matched_with if before else set(), 0, moving)
+        stored = by if by is not None and by.serial >= 0 else None
+        return Placement(view, best, before.matched_with if before else set(), 0, moving, stored)
 
-    def _rescue(self, device: str, view: View) -> tuple[View, MatchEvidence] | None:
+    def _rescue(self, device: str, view: View) -> tuple[View, MatchEvidence, Keyframe | None] | None:
         """The network placed this image wrongly (fast turns do that). Compute the
         position from features shared with known images instead."""
         known = [k.view for k in self.keyframes]
@@ -325,13 +348,15 @@ class SpaceMap:
         if last is not None:
             known.append(last)
         shared = [len(feature_matches(view, v)[0]) for v in known]
-        best = [known[i] for i in np.argsort(shared)[::-1][:4] if shared[i] >= 8]
+        order = np.argsort(shared)[::-1]
+        best = [known[i] for i in order[:4] if shared[i] >= 8]
         found = locate_by_features(view, best) if best else None
         if found is None:
             return None
         c2w, scale, features = found
         view = view.moved(c2w, scale)
-        return view, MatchEvidence(features, features, 0.0, 0.0)
+        key = self.keyframes[order[0]] if order[0] < len(self.keyframes) else None
+        return view, MatchEvidence(features, features, 0.0, 0.0), key
 
     @staticmethod
     def _find_shared_views(placed: dict[str, Placement]) -> None:
@@ -392,9 +417,13 @@ class SpaceMap:
                     key.view = View(
                         image.image, view.depth * fit.scale, view.conf, view.k, fit.pose(view.c2w), blocked, image._cache
                     )
+                    self._rescale_links(key.serial, float(np.median(key.view.depth / np.maximum(image.depth, 1e-9))))
+                # The ties described the old geometry; this pass replaced it.
+                views = {k.serial: k.view for k in self.keyframes}
+                self._ties = {(a, b): tie(views[a], views[b], t.weight) for (a, b), t in self._ties.items()}
             if len(self.keyframes) >= MAX_KEYFRAMES:
                 self._drop_most_redundant()
-            self.keyframes.append(Keyframe(device, p.view, self.clock()))
+            self._add_keyframe(device, p.view, p.placed_by)
             changed = True
             logger.info("3D map: %s added keyframe %d", device, len(self.keyframes))
         return changed
@@ -410,7 +439,95 @@ class SpaceMap:
                 if b is not a:
                     seen |= overlap_mask(pts, b.view, 0.12)[0]
             covered.append(float(seen.mean()) if len(pts) else 1.0)
-        self.keyframes.pop(int(np.argmax(covered)))
+        gone = self.keyframes.pop(int(np.argmax(covered))).serial
+        for table in (self._links, self._ties, self._failed):
+            for pair in [pair for pair in table if gone in pair]:
+                del table[pair]
+
+    def _add_keyframe(self, device: str, view: View, placed_by: Keyframe | None) -> None:
+        """Store a keyframe, tied to the keyframe whose match placed it: that is
+        the measurement loop closing must keep while it bends the rest of the map
+        into agreement. Without one (placed from the camera's own last image),
+        a looser tie to the previous keyframe keeps it from being left behind.
+        Tying every keyframe to the previous one as well made a lap worse in an
+        offline test (freiburg1_room, median 25 instead of 21 cm): it adds the
+        drift back as if it were a measurement."""
+        key = Keyframe(device, view, self.clock(), next(self._serials))
+        previous = self.keyframes[-1] if self.keyframes else None
+        self.keyframes.append(key)
+        if placed_by is not None and any(k is placed_by for k in self.keyframes):
+            self._ties[(placed_by.serial, key.serial)] = tie(placed_by.view, view, 1.0)
+        elif previous is not None:
+            self._ties[(previous.serial, key.serial)] = tie(previous.view, view, PREVIOUS_TIE)
+
+    def _link_pass(self, pass_views: dict[int, View]) -> None:
+        """Keyframes that a network pass solved together and that really share a
+        view get a link: the network's poses within one pass agree well (median
+        2 deg on TUM freiburg1_room), even after the map itself has drifted.
+        Each pair is checked once (time-limited), so this costs little."""
+        members = [k for k in self.keyframes if id(k) in pass_views]
+        started = time.perf_counter()
+        for a, b in itertools.combinations(members, 2):
+            pair = (a.serial, b.serial)
+            if pair in self._links or self._failed.get(pair, 0) >= LINK_TRIES:
+                continue
+            if time.perf_counter() - started > LINK_SECONDS:
+                break
+            sa, sb = pass_views[id(a)], pass_views[id(b)]
+            if match_evidence(sa, sb).matched:
+                self._links[pair] = solved_link(a.view, sa, b.view, sb)
+            else:
+                self._failed[pair] = self._failed.get(pair, 0) + 1
+
+    def _rescale_links(self, serial: int, factor: float) -> None:
+        """A keyframe's depth units changed: its side of every link changes with it."""
+        for table in (self._links, self._ties):
+            for (a, b), link in table.items():
+                if a == serial:
+                    link.a = link.a * factor
+                if b == serial:
+                    link.b = link.b * factor
+
+    def _close_loops(self) -> bool:
+        """Re-balance all keyframes when new links arrived (at most every
+        ADJUST_SECONDS). Cameras placed on the map move along with the keyframe
+        nearest to them, so nothing jumps on screen."""
+        now = self.clock()
+        if len(self._links) <= self._linked_at_adjust or now - self._adjusted_at < ADJUST_SECONDS:
+            return False
+        self._linked_at_adjust, self._adjusted_at = len(self._links), now
+        started = time.perf_counter()
+        index = {k.serial: i for i, k in enumerate(self.keyframes)}
+        links = [
+            (index[a], index[b], link)
+            for table in (self._ties, self._links)
+            for (a, b), link in table.items()
+            if a in index and b in index
+        ]
+        fits = adjust([k.view for k in self.keyframes], links)
+        moves, before = [], np.array([k.view.c2w[:3, 3] for k in self.keyframes])
+        for key, fit in zip(self.keyframes, fits, strict=True):
+            old = key.view.c2w
+            moves.append(Similarity(1.0, old[:3, :3], old[:3, 3]).inverse().then(fit))
+            c2w = np.eye(4)
+            c2w[:3, :3], c2w[:3, 3] = fit.rotation, fit.translation
+            key.view = key.view.moved(c2w, fit.scale)
+            self._rescale_links(key.serial, fit.scale)
+
+        def follow(c2w: np.ndarray) -> Similarity:
+            return moves[int(np.argmin(np.linalg.norm(before - c2w[:3, 3], axis=1)))]
+
+        for p in self.placements.values():
+            move = follow(p.view.c2w)
+            p.view = p.view.moved(move.pose(p.view.c2w), move.scale)
+        for device, view in self._last_view.items():
+            move = follow(view.c2w)
+            self._last_view[device] = view.moved(move.pose(view.c2w), move.scale)
+        for device, c2w in self._candidates.items():
+            self._candidates[device] = follow(c2w).pose(c2w)
+        self.adjust_ms = (time.perf_counter() - started) * 1000
+        logger.info("3D map: loop closing over %d links took %.0f ms", len(links), self.adjust_ms)
+        return True
 
     # --- output -----------------------------------------------------------------------
     def surface(self) -> Surface:
