@@ -33,6 +33,12 @@ def main():
         if args.inspect:
             print(json.dumps(meta))
             continue
+        profiles = meta.get("profiles")
+        version = next(iter(profiles.values()))["version"] if profiles else None
+        current = next(iter(session.map.profiles.values()))["version"] if session.environment else None
+        if version != current:
+            service.switch_mode("offline", live[0].source.environment_id if profiles else None, profiles)
+            session = service._session("offline")
         cameras, tracks, _ = service._solve(session, live, detections)
         print(json.dumps(dict(round=path.stem, scale=session.frame.scale if session.frame else None,
                               cameras=[c.model_dump(mode="json") for c in cameras],

@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 SpaceStatus = Literal["off", "loading", "no_cameras", "searching", "live", "error"]
-ScaleSource = Literal["objects", "assumed"]
+ScaleSource = Literal["objects", "assumed", "board"]
 Vec3 = tuple[float, float, float]
 
 
@@ -37,6 +37,11 @@ class SpaceCamera(BaseModel):
     age_s: float | None = None
     alignment_error: float | None = None
     calibration: str | None = None
+    depth_scale: float | None = None
+    scale_mad: float | None = None
+    scale_change: float | None = None
+    cross_error: float | None = None
+    pose_error_px: float | None = None
     triangles: int = 0
     tracking: bool = False
 
@@ -99,6 +104,7 @@ class SpaceState(BaseModel):
     message: str = ""
     map_version: int = 0
     mode: str = "handheld"
+    environment_id: str | None = None
     scale_factor: float | None = None
     scale_objects: list[str] = Field(default_factory=list)
     floor_level: float | None = None
@@ -117,7 +123,7 @@ class SpaceState(BaseModel):
 
 
 class RigCommand(BaseModel):
-    action: Literal["status", "lens", "reset_lens", "pose"]
+    action: Literal["status", "lens", "reset_lens", "pose", "start", "handheld"]
     environment_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
     device_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
     height_m: float = Field(default=0, ge=0, le=2.5, allow_inf_nan=False)

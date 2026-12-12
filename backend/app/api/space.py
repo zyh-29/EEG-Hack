@@ -48,13 +48,20 @@ async def calibration(command: RigCommand, user_id: UserId, space: Space, contai
     env = command.environment_id
     session = space._session(user_id)
     async with session.calibration_lock:
+        if command.action == "handheld":
+            space.switch_mode(user_id)
+            return dict(environment=env, cameras=[], rounds=0)
         repo = container.repos.calibrations
         draft = session.draft
         if draft is None or draft.environment != env:
             draft = session.draft = RigDraft(env, await asyncio.to_thread(repo.load, user_id, env))
         live = space.watch.rig_images(user_id, env)
         try:
-            if command.action in ("lens", "reset_lens"):
+            if command.action == "start":
+                if not space.enabled:
+                    raise ValueError("Enable SPACE_3D and VISION_MODE=yolo_world to start reconstruction.")
+                space.switch_mode(user_id, env, draft.validated(live))
+            elif command.action in ("lens", "reset_lens"):
                 camera = next((c for c in live if c.device_id == command.device_id), None)
                 if not camera:
                     raise ValueError("No recent fixed frame. Check Station, role and environment.")

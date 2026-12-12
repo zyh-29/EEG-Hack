@@ -23,12 +23,12 @@ class Recorder:
         self.remaining = 512 * 1024**2
         self.count = 0
 
-    def write(self, live, detections, cameras, placed, frame, tracks, layout):
+    def write(self, live, detections, cameras, placed, frame, tracks, layout, profiles=None):
         if self.count >= self.limit or not self.remaining:
             return
         data = {}
         meta = {
-            "at": time.time(), "frames": [],
+            "profiles": profiles, "at": time.time(), "frames": [],
             "objects": [(t.name, t.position.tolist(), t.size.tolist()) for t in tracks],
             "supports": [(t.lo.tolist(), t.hi.tolist(), t.height) for t in layout.slabs],
             "heading": layout.heading,

@@ -73,7 +73,7 @@ def grid_points(gray):
     params = aruco.DetectorParameters()
     params.cornerRefinementMethod = aruco.CORNER_REFINE_SUBPIX
     corners, ids, _ = aruco.ArucoDetector(GRID_DICT, params).detectMarkers(gray)
-    if ids is None:
+    if ids is None or not len(ids):
         raise ValueError("GridBoard not detected. Show the shared A3 board.")
     known = GRID.getObjPoints()
     pairs = [(known[i], c.reshape(4, 2)) for c, i in zip(corners, ids.ravel()) if 0 <= i < len(known)]

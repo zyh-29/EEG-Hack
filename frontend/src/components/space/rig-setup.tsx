@@ -2,10 +2,10 @@ import { useState } from "react";
 import Link from "next/link";
 import { api } from "@/services/api";
 import { Button } from "@/components/ui/button";
-import type { RigAction, RigStatus } from "@/types";
+import type { RigAction, RigStatus, SpaceState } from "@/types";
 
-export function RigSetup() {
-  const [environment, setEnvironment] = useState("demo");
+export function RigSetup({ state }: { state: SpaceState | null }) {
+  const [environment, setEnvironment] = useState(state?.environment_id ?? "demo");
   const [data, setData] = useState<RigStatus | null>(null);
   const [table, setTable] = useState(false);
   const [height, setHeight] = useState("");
@@ -29,8 +29,13 @@ export function RigSetup() {
 
   return (
     <details className="absolute right-4 bottom-20 z-10 max-h-[70%] max-w-[calc(100%-2rem)] overflow-auto rounded-lg border border-border bg-surface p-3 text-xs shadow-xl open:z-20">
-      <summary className="cursor-pointer font-medium">Fixed rig · experimental</summary>
+      <summary className="cursor-pointer font-medium">{state?.mode === "fixed" ? "Fixed rig · " + state.environment_id : "Automatic / Handheld"} ▾</summary>
       <fieldset disabled={busy} className="mt-3 w-80 max-w-full min-w-0 space-y-3 leading-relaxed text-muted">
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" onClick={() => run("handheld")} disabled={state?.mode !== "fixed"}>Automatic / Handheld</Button>
+          <span className="self-center font-semibold text-fg">Fixed rig setup</span>
+        </div>
+        <p>Switching modes resets the live model for this account.</p>
         <h2 className="font-semibold text-fg">1 · Connect three cameras</h2>
         <p>Open <Link className="underline" href="/station">Station</Link> on each phone. Enable Fixed rig, assign A, B and C, then start watching.</p>
         <label className="block">Environment
@@ -62,6 +67,9 @@ export function RigSetup() {
             value={height} onChange={e => setHeight(e.target.value)} /></label>}
           <div><Button size="sm" disabled={!ready || (table && !(meters > 0 && meters <= 2.5))}
             onClick={() => run("pose")}>Capture all · {data.rounds}/3</Button></div>
+          <p>Keep the board visible. Depth is experimental away from it. If a camera moves, repeat step 3.</p>
+          <Button size="sm" variant="primary" disabled={!ready || !data.cameras.every(c => c.pose)}
+            onClick={() => run("start")}>Start fixed reconstruction</Button>
         </>}
         <p role="status" className="text-warning">{busy ? "Checking frames…" : error}</p>
       </fieldset>

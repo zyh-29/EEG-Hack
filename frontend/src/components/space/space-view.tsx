@@ -75,7 +75,7 @@ export function SpaceView() {
         <div>
           <h1 className="text-lg font-semibold tracking-tight">3D space</h1>
           <StatusLine state={state} />
-          {style === "model" && <ScanHint state={state} />}
+          {style === "model" && state?.mode !== "fixed" && <ScanHint state={state} />}
         </div>
         <div className="pointer-events-auto flex flex-wrap items-center gap-2">
           <Segmented label="Show" options={STYLES} value={style} onChange={setStyle} />
@@ -116,7 +116,7 @@ export function SpaceView() {
         </aside>
       )}
 
-      <RigSetup />
+      <RigSetup state={state} />
       {state && <Diagnostics state={state} layers={layers} onChange={setLayers} />}
       {picked && <Details object={picked} names={names} onClose={() => setSelected(null)} />}
     </div>
@@ -135,12 +135,12 @@ function StatusLine({ state }: { state: SpaceState | null }) {
         <span
           className="text-subtle"
           title={
-            state.scale_source === "objects"
+            state.mode === "fixed" ? "Measured camera poses. Depth anchored at the board only." : state.scale_source === "objects"
               ? `Sizes are estimated from ${state.scale_references} sightings of things with a known size, like laptops and mugs.`
               : "Nothing with a known size is in view yet, so distances are a guess."
           }
         >
-          {state.scale_source === "objects" ? "Estimated scale" : "Scale unknown"} · 1 square = 0.5 m
+          {state.mode === "fixed" ? "Fixed rig · experimental depth" : state.scale_source === "objects" ? "Estimated scale" : "Scale unknown"} · 1 square = 0.5 m
         </span>
       )}
     </p>

@@ -399,6 +399,11 @@ export interface SpaceCamera {
   age_s?: number | null;
   alignment_error?: number | null;
   calibration?: string | null;
+  depth_scale?: number | null;
+  scale_mad?: number | null;
+  scale_change?: number | null;
+  cross_error?: number | null;
+  pose_error_px?: number | null;
   triangles?: number;
   tracking?: boolean;
   device_id: string;
@@ -461,7 +466,7 @@ export interface SpaceCoverage {
   gap_slices: number;
 }
 
-export type RigAction = "status" | "lens" | "reset_lens" | "pose";
+export type RigAction = "status" | "lens" | "reset_lens" | "pose" | "start" | "handheld";
 
 export interface RigStatus {
   environment: string;
@@ -475,6 +480,7 @@ export interface RigStatus {
 
 export interface SpaceState {
   mode?: string;
+  environment_id?: string | null;
   scale_factor?: number | null;
   scale_objects?: string[];
   world_up?: Vec3 | null;
@@ -486,7 +492,7 @@ export interface SpaceState {
   status: "off" | "loading" | "no_cameras" | "searching" | "live" | "error";
   message: string;
   map_version: number;
-  scale_source: "objects" | "assumed";
+  scale_source: "objects" | "assumed" | "board";
   scale_references: number;
   update_ms: number | null;
   cameras: SpaceCamera[];

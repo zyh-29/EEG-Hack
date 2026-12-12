@@ -34,6 +34,8 @@ export function Diagnostics({ state: s, layers, onChange }: {
             {c.resolution?.join(" × ") ?? "—"} · Server #{c.sequence ?? "—"} · Capture #{c.frame_sequence ?? "—"}<br/>
             Captured {c.captured_at ?? "—"} · Received {c.age_s ?? "—"} s ago<br/>
             Matches {c.matched_with.join(", ") || "—"} · Alignment {c.alignment_error == null ? "—" : (100*c.alignment_error).toFixed(2)+"%"}<br/>
+            {s.mode === "fixed" && <p>Pose {c.pose_error_px?.toFixed(2) ?? "—"} px · Depth scale {c.depth_scale?.toPrecision(4) ?? "—"}<br/>
+              Relative MAD {c.scale_mad?.toFixed(3) ?? "—"} · Δ scale {c.scale_change?.toFixed(3) ?? "—"} · Cross-view error {c.cross_error?.toFixed(3) ?? "—"}</p>}
             Position (m) [{vec(c.position)}]<br/>
             Right [{vec(c.right)}] · Up [{vec(c.up)}] · Forward [{vec(c.forward)}]
           </div>
