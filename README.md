@@ -138,6 +138,7 @@ camera ──1 frame/s──▶ motion check ──still 2 s──▶ YOLO-World
 | `WATCH_MOTION_THRESHOLD` | `6` | Average pixel change (0–255) that counts as motion |
 | `WATCH_CHANGE_PIXELS` | `15` | Strongly changed pixels (on a 160×120 thumbnail) that count as "the scene changed". This is what catches small items |
 | `WATCH_HELD_MIN_CONFIDENCE` | `0` (off) | If raised, weak detections inside a person's box are ignored. This filters hands mistaken for objects, but also drops items you hold up |
+| `WATCH_RETENTION_DAYS` | `0` (keep forever) | For 24/7 cameras: hourly, delete Watch frames older than this. Manual captures and each item's latest sighting are never deleted |
 | `WATCH_SETTLE_SECONDS` | `2` | Stillness required before analysis |
 | `WATCH_MOVE_THRESHOLD` | `0.08` | Shift (fraction of frame) that counts as "moved" |
 

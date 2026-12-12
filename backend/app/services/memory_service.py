@@ -10,7 +10,7 @@ import logging
 import re
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from app.core.errors import NotFoundError
@@ -188,6 +188,36 @@ class MemoryService:
         self.repos.frames.delete(user_id, frame_id)
         self.repos.objects.delete_orphans(user_id)
         self._safe_delete_file(frame["storage_path"])
+
+    def prune_watch_frames(self, user_id: str, older_than: datetime) -> int:
+        """Delete automatic (Watch-mode) frames captured before `older_than`.
+
+        Never deletes manual captures, or any frame holding the most recent
+        sighting of an item (so "where is my X" keeps its answer)."""
+        protected = {row["frame_id"] for row, _ in self.repos.observations.summaries(user_id).values()}
+        cutoff = older_than if older_than.tzinfo else older_than.replace(tzinfo=UTC)
+        doomed: list[str] = []
+        offset = 0
+        while batch := self.repos.frames.list(user_id, 200, offset):
+            offset += len(batch)
+            for f in batch:
+                captured = f["captured_at"]
+                if isinstance(captured, str):  # SQLite "...Z" or Postgres "+00:00"
+                    captured = datetime.fromisoformat(captured)
+                if captured.tzinfo is None:
+                    captured = captured.replace(tzinfo=UTC)
+                if (
+                    captured < cutoff
+                    and "trigger" in (f.get("metadata") or {})
+                    and f["id"] not in protected
+                ):
+                    doomed.append(f["id"])
+        for frame_id in doomed:
+            try:
+                self.delete_memory(user_id, frame_id)
+            except NotFoundError:
+                pass
+        return len(doomed)
 
     # --- objects --------------------------------------------------------
     def list_objects(self, user_id: str) -> ObjectList:

@@ -88,6 +88,9 @@ class Settings(BaseSettings):
     # watch mode. Off (0) by default: it also discarded items held up to the
     # camera (wallet, ID, phone score ~0.3-0.4 when held).
     watch_held_min_confidence: float = Field(default=0.0, ge=0, le=1)
+    # Delete Watch-mode frames older than this many days (0 = keep forever).
+    # Manual captures and the latest sighting of every item are always kept.
+    watch_retention_days: int = Field(default=0, ge=0, le=3650)
     watch_settle_seconds: float = Field(default=2.0, ge=0)
     watch_heartbeat_seconds: float = Field(default=300.0, ge=10)
     watch_move_threshold: float = Field(default=0.08, gt=0, le=1)  # center shift, frame fraction

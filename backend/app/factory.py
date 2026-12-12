@@ -38,8 +38,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 container.matcher.load()
 
         warmup = asyncio.create_task(asyncio.to_thread(warm))
+        retention = (
+            asyncio.create_task(_retention_loop(container, settings))
+            if settings.watch_retention_days > 0
+            else None
+        )
         yield
         warmup.cancel()
+        if retention:
+            retention.cancel()
 
     app = FastAPI(
         lifespan=lifespan,
@@ -93,3 +100,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     return app
 
+
+RETENTION_INTERVAL_SECONDS = 3600
+
+
+def prune_once(container, settings) -> int:
+    """One retention pass over every user with a camera (plus the dev user)."""
+    from datetime import UTC, datetime, timedelta
+
+    cutoff = datetime.now(UTC) - timedelta(days=settings.watch_retention_days)
+    users = {k[0] for k in container.watch._devices}
+    if settings.dev_auth_enabled:
+        users.add(str(settings.dev_user_id))
+    removed = 0
+    for user_id in users:
+        removed += container.memory.prune_watch_frames(user_id, cutoff)
+    return removed
+
+
+async def _retention_loop(container, settings) -> None:
+    log = logging.getLogger("recall.retention")
+    while True:
+        try:
+            removed = await asyncio.to_thread(prune_once, container, settings)
+            if removed:
+                log.info("Retention: deleted %d Watch frame(s) older than %d day(s)", removed, settings.watch_retention_days)
+        except Exception:
+            log.exception("Retention pass failed")
+        await asyncio.sleep(RETENTION_INTERVAL_SECONDS)
