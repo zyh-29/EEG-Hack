@@ -44,7 +44,7 @@ class SearchService:
         best_history: list[ObservationOut] = []
         best_key: tuple[float, str] | None = None
         best_semantic = False
-        for match in matches[:5]:
+        for match in top_matches(matches):
             history = await asyncio.to_thread(
                 self.memory.get_object_history, user_id, match.object["id"]
             )
@@ -123,3 +123,12 @@ class SearchService:
         except Exception:
             # Search history is a log; never fail the search because of it.
             logger.exception("Could not record search history")
+
+
+def top_matches(matches: list, count: int = 5) -> list:
+    """The best `count` matches plus any that tie with the last of them, so a tie
+    is settled by who was seen last, not by the order objects were saved in."""
+    if len(matches) <= count:
+        return matches
+    cutoff = matches[count - 1].score
+    return [m for m in matches if m.score >= cutoff]
