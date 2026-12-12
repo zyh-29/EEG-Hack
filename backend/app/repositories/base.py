@@ -77,7 +77,3 @@ class SearchHistoryRepository(Protocol):
     def create(self, row: Row) -> Row: ...
 
 
-class HealthCheckable(Protocol):
-    def ping(self) -> None:
-        """Raise if the database is unreachable."""
-        ...

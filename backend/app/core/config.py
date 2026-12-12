@@ -30,8 +30,6 @@ class Settings(BaseSettings):
     app_env: AppEnv = "production"
     app_name: str = "Recall"
     app_version: str = "0.1.0"
-    backend_host: str = "127.0.0.1"
-    backend_port: int = 8000
     frontend_url: str = "http://localhost:3000"
 
     storage_mode: StorageMode = "local"
@@ -134,10 +132,6 @@ class Settings(BaseSettings):
             variants = [_norm(p) for p in prompts.split("|")] if prompts else []
             out[name] = list(dict.fromkeys([name, *[v for v in variants if v]]))
         return out
-
-    @property
-    def vision_class_list(self) -> list[str]:
-        return list(self.vision_prompts)
 
     @property
     def vision_thresholds(self) -> dict[str, float]:

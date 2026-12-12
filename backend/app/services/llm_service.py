@@ -54,9 +54,6 @@ class LLMService(ABC):
         history: list[ObservationOut],
     ) -> str: ...
 
-    @abstractmethod
-    async def summarize_observations(self, observations: list[ObservationOut]) -> str: ...
-
 
 class MockLLMService(LLMService):
     """Rule-based stand-in for an LLM. Deterministic and evidence-only."""
@@ -100,18 +97,6 @@ class MockLLMService(LLMService):
         if latest.source == "mock_demo":
             sentence += " Note: this is demo data from mock vision mode, not a real detection."
         return sentence
-
-    async def summarize_observations(self, observations: list[ObservationOut]) -> str:
-        if not observations:
-            return "No observations recorded."
-        names = sorted({o.object_name or "unknown object" for o in observations})
-        first = min(o.observed_at for o in observations)
-        last = max(o.observed_at for o in observations)
-        return (
-            f"{len(observations)} observations of {', '.join(names)} "
-            f"between {_fmt_time(first)} and {_fmt_time(last)}."
-        )
-
 
 def _ago(value: datetime, now: datetime | None = None) -> str:
     """Timezone-free phrasing ("5 minutes ago"); the UI shows the exact local time."""

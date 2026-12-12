@@ -93,9 +93,6 @@ class MemoryService:
             self._safe_delete_file(path)
             raise
 
-    def save_observation(self, user_id: str, frame: Row, detection: DetectedObject) -> Row:
-        return self.save_observations(user_id, frame, [detection])[0]
-
     def save_observations(
         self, user_id: str, frame: Row, detections: list[DetectedObject]
     ) -> list[Row]:
@@ -280,10 +277,6 @@ class MemoryService:
         return ObjectHistory(
             object=self._object_out(obj, count=len(history), latest=latest), observations=history
         )
-
-    def get_latest_observation(self, user_id: str, object_id: str) -> ObservationOut | None:
-        history = self.get_object_history(user_id, object_id).observations
-        return history[-1] if history else None
 
     def find_matching_objects(self, user_id: str, keywords: list[str]) -> list[ObjectMatch]:
         """Score objects against the query words.
