@@ -199,13 +199,21 @@ export function buildShell(dark: boolean): { group: THREE.Group; roof: THREE.Gro
   // Steel columns along the walls and roof trusses with high-bay lights
   const colMat = std(dark ? 0x6b7684 : 0x7d8a99, { roughness: 0.5, metalness: 0.5 });
   const ck = new Kit();
+  // Lower part (to the wall cut) stays; the part above belongs to the roof so it hides with it.
+  const upper = new Kit();
   const column = (x: number, y: number, alongX: boolean) => {
     const X = wx(x);
     const Z = wz(y);
-    const h = TRUSS_Y + 0.9;
-    ck.box(alongX ? 0.3 : 0.02, h, alongX ? 0.02 : 0.3, colMat, X + (alongX ? 0 : 0.14), h / 2, Z + (alongX ? 0.14 : 0));
-    ck.box(alongX ? 0.3 : 0.02, h, alongX ? 0.02 : 0.3, colMat, X - (alongX ? 0 : 0.14), h / 2, Z - (alongX ? 0.14 : 0));
-    ck.box(alongX ? 0.02 : 0.28, h, alongX ? 0.28 : 0.02, colMat, X, h / 2, Z);
+    for (const [kit, h0, h1] of [
+      [ck, 0, WALL_H + 0.1],
+      [upper, WALL_H + 0.1, TRUSS_Y + 0.9],
+    ] as const) {
+      const h = h1 - h0;
+      const yc = (h0 + h1) / 2;
+      kit.box(alongX ? 0.3 : 0.02, h, alongX ? 0.02 : 0.3, colMat, X + (alongX ? 0 : 0.14), yc, Z + (alongX ? 0.14 : 0));
+      kit.box(alongX ? 0.3 : 0.02, h, alongX ? 0.02 : 0.3, colMat, X - (alongX ? 0 : 0.14), yc, Z - (alongX ? 0.14 : 0));
+      kit.box(alongX ? 0.02 : 0.28, h, alongX ? 0.28 : 0.02, colMat, X, yc, Z);
+    }
     ck.box(0.4, 0.03, 0.4, colMat, X, 0.015, Z);
   };
   for (const x of COLS_X) {
@@ -217,6 +225,7 @@ export function buildShell(dark: boolean): { group: THREE.Group; roof: THREE.Gro
     column(FLOOR_W - 0.2, y, false);
   }
   group.add(ck.build(true, false));
+  roof.add(upper.build(true, false));
 
   const rk = new Kit();
   const fixture = std(0x9aa0a8, { roughness: 0.4, metalness: 0.6 });
