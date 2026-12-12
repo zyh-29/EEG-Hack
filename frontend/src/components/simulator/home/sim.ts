@@ -10,6 +10,7 @@ import {
   SURFACES,
   accessPoint,
   cameraSeeing,
+  inRect,
   roomAt,
   type FloorId,
   type Furniture,
@@ -248,12 +249,29 @@ const GRAPH: Record<string, Link[]> = (() => {
   const add = (from: string, link: Link) => (g[from] ??= []).push(link);
   for (const d of DOORS) {
     if (d.exterior) continue;
-    add(d.a, { to: d.b, points: [{ floor: d.floor, x: d.x, y: d.y, room: d.b }] });
-    add(d.b, { to: d.a, points: [{ floor: d.floor, x: d.x, y: d.y, room: d.a }] });
+    const { x, y } = d.via ?? d;
+    add(d.a, { to: d.b, points: [{ floor: d.floor, x, y, room: d.b }] });
+    add(d.b, { to: d.a, points: [{ floor: d.floor, x, y, room: d.a }] });
   }
-  const { x, y } = STAIR_LINK;
-  add(STAIR_LINK.a, { to: STAIR_LINK.b, points: [{ floor: 1, x, y, room: STAIR_LINK.a }, { floor: 2, x, y, room: STAIR_LINK.b }] });
-  add(STAIR_LINK.b, { to: STAIR_LINK.a, points: [{ floor: 2, x, y, room: STAIR_LINK.b }, { floor: 1, x, y, room: STAIR_LINK.a }] });
+  // Up the flight from its foot to the top, then step onto the upstairs floor
+  // (and the reverse). The 3D view lifts people by stairHeight(y) on the way.
+  const { a, b, x, foot, top } = STAIR_LINK;
+  add(a, {
+    to: b,
+    points: [
+      { floor: 1, x, y: foot, room: a },
+      { floor: 1, x, y: top, room: a },
+      { floor: 2, x, y: top, room: b },
+    ],
+  });
+  add(b, {
+    to: a,
+    points: [
+      { floor: 2, x, y: top, room: b },
+      { floor: 1, x, y: top, room: a },
+      { floor: 1, x, y: foot, room: a },
+    ],
+  });
   return g;
 })();
 
@@ -284,9 +302,22 @@ function roomRoute(from: string, to: string): Link[] {
 }
 
 function planPath(p: Person, room: string, target: { x: number; y: number }): Waypoint[] {
+  const pts: Waypoint[] = [];
+  for (const link of roomRoute(p.room, room)) pts.push(...link.points);
+  pts.push({ floor: ROOM_BY_ID[room].floor, x: target.x, y: target.y, room });
+  // Crossing an L-shaped room goes round its corner.
   const out: Waypoint[] = [];
-  for (const link of roomRoute(p.room, room)) out.push(...link.points);
-  out.push({ floor: ROOM_BY_ID[room].floor, x: target.x, y: target.y, room });
+  let prev: Waypoint = { floor: p.floor, x: p.x, y: p.y, room: p.room };
+  for (const wp of pts) {
+    const r = ROOM_BY_ID[prev.room];
+    if (r?.joint && wp.floor === prev.floor) {
+      const a = r.rects.findIndex((rect) => inRect(rect, prev.x, prev.y));
+      const b = r.rects.findIndex((rect) => inRect(rect, wp.x, wp.y));
+      if (a >= 0 && b >= 0 && a !== b) out.push({ floor: wp.floor, ...r.joint, room: prev.room });
+    }
+    out.push(wp);
+    prev = wp;
+  }
   return out;
 }
 
@@ -343,7 +374,9 @@ function chooseDest(state: SimState, p: Person, exclude: string | null, anywhere
 function startTask(state: SimState, p: Person, task: Task) {
   p.task = task;
   if (task.type === "wander") {
-    const rooms = Object.values(ROOM_BY_ID).filter((r) => !r.outside && (p.def.kind !== "dog" || !r.privacy || r.id === "leo"));
+    const rooms = Object.values(ROOM_BY_ID).filter(
+      (r) => !r.outside && !r.id.startsWith("stairs") && (p.def.kind !== "dog" || !r.privacy || r.id === "leo"),
+    );
     const room = p.def.kind === "dog" ? pick(state.rng, rooms) : weighted(state.rng, rooms, (r) => (p.def.likes.includes(r.id) ? 4 : 1));
     const rect = pick(state.rng, room.rects);
     const target = { x: rect.x + 1 + next(state.rng) * (rect.w - 2), y: rect.y + 1 + next(state.rng) * (rect.h - 2) };
