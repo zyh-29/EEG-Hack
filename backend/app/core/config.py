@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from pydantic import Field, field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
@@ -39,7 +39,11 @@ class Settings(BaseSettings):
     llm_mode: LLMMode = "mock"
 
     supabase_url: str = ""
-    supabase_service_role_key: str = ""
+    # Accepts the new "secret" key (sb_secret_...) or the legacy service_role JWT.
+    supabase_service_role_key: str = Field(
+        default="",
+        validation_alias=AliasChoices("SUPABASE_SECRET_KEY", "SUPABASE_SERVICE_ROLE_KEY"),
+    )
     supabase_storage_bucket: str = "recall-frames"
 
     dev_user_id: UUID = UUID("00000000-0000-4000-8000-000000000001")
