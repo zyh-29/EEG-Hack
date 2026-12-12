@@ -1,0 +1,521 @@
+"use client";
+
+import { useState, type ReactNode } from "react";
+import { BellOff, Camera as CameraIcon, Check, PackageX, ShieldAlert, Trash2, X } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardHeader } from "@/components/ui/card";
+import { Segmented } from "@/components/ui/segmented";
+import { cn } from "@/lib/cn";
+import { clockLabel, type AisleStat, type ConcealmentEvent } from "./engine";
+import { aisleCode, aisleName, aislePlace, deptName, type Camera, type Shelf, type StoreLayout } from "./layout";
+
+export interface Alert {
+  ev: ConcealmentEvent;
+  /** e.g. "E1" */
+  aisleCode: string;
+  /** e.g. "Electronics · Aisle E1" */
+  place: string;
+  status: "active" | "acknowledged" | "dismissed";
+  snapshot?: string;
+}
+
+export interface Stats {
+  time: number;
+  inStore: number;
+  seen: number;
+  served: number;
+  aisles: AisleStat[];
+  low: { id: string; name: string; aisle: number; stock: number; max: number }[];
+  stock: Record<string, number>;
+}
+
+/* ------------------------------------------------------------------ */
+
+export function AlarmBanner({
+  alerts,
+  soundBlocked,
+  muted,
+  onAck,
+  onDismiss,
+  onToggleMute,
+}: {
+  alerts: Alert[];
+  soundBlocked: boolean;
+  muted: boolean;
+  onAck: (id: number) => void;
+  onDismiss: (id: number) => void;
+  onToggleMute: () => void;
+}) {
+  const active = alerts.filter((a) => a.status === "active");
+  const a = active[active.length - 1];
+  if (!a) return null;
+  return (
+    <div
+      role="alert"
+      aria-live="assertive"
+      className="sim-flash fixed inset-x-0 top-0 z-[70] border-b-4 border-white/70 px-4 pt-[max(env(safe-area-inset-top),0.75rem)] pb-3 text-white shadow-2xl sm:px-8"
+    >
+      <style>{`
+        @keyframes sim-flash { 0%, 49% { background: #d70015; } 50%, 100% { background: #7a000c; } }
+        .sim-flash { background: #d70015; animation: sim-flash 0.9s steps(1, end) infinite; }
+        @media (prefers-reduced-motion: reduce) { .sim-flash { animation: none; } }
+      `}</style>
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-5 gap-y-3">
+        <ShieldAlert className="size-9 shrink-0" />
+        <div className="min-w-0 flex-1">
+          <p className="text-xl leading-tight font-extrabold tracking-tight sm:text-2xl">
+            Possible concealment — Aisle {a.aisleCode}, person #{a.ev.shopperId}
+          </p>
+          <p className="mt-0.5 text-sm text-white/90">
+            {a.ev.productName} · {a.place} · seen by {a.ev.cameraName} camera at {clockLabel(a.ev.time)}
+            {active.length > 1 && ` · ${active.length - 1} more open`}
+            {soundBlocked && !muted && " · tap anywhere to turn the siren on"}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onAck(a.ev.id)}
+            className="pressable inline-flex min-h-12 items-center gap-2 rounded-full bg-white px-5 text-base font-bold text-[#b00012]"
+          >
+            <Check className="size-5" /> Acknowledge
+          </button>
+          <button
+            type="button"
+            onClick={() => onDismiss(a.ev.id)}
+            className="pressable inline-flex min-h-12 items-center gap-2 rounded-full border-2 border-white/80 px-5 text-base font-semibold text-white"
+          >
+            <X className="size-5" /> Dismiss as false alarm
+          </button>
+          <button
+            type="button"
+            onClick={onToggleMute}
+            aria-label={muted ? "Unmute siren" : "Mute siren"}
+            className="pressable inline-flex size-12 items-center justify-center rounded-full bg-black/25 text-white"
+          >
+            <BellOff className={cn("size-5", !muted && "opacity-60")} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+
+function Stat({ label, value, tone }: { label: string; value: ReactNode; tone?: string }) {
+  return (
+    <div className="min-w-0">
+      <p className="text-[12px] text-subtle">{label}</p>
+      <p className={cn("truncate text-lg leading-tight font-semibold tabular-nums", tone ?? "text-fg")}>{value}</p>
+    </div>
+  );
+}
+
+export function NowCard({ stats, layout }: { stats: Stats | null; layout: StoreLayout }) {
+  const busiest = stats?.aisles.reduce<AisleStat | null>((b, a) => (a.now > 0 && (!b || a.now > b.now) ? a : b), null);
+  return (
+    <Card className="p-4">
+      <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+        <Stat label="Store time" value={stats ? clockLabel(stats.time) : "9:00:00"} />
+        <Stat label="Shoppers inside" value={stats?.inStore ?? 0} />
+        <Stat
+          label="On camera now"
+          value={stats ? `${stats.seen} of ${stats.inStore}` : "0"}
+          tone={stats && stats.inStore > 0 && stats.seen < stats.inStore ? "text-fg" : undefined}
+        />
+        <Stat label="Checked out" value={stats?.served ?? 0} />
+      </div>
+      <div className="mt-4 rounded-xl bg-fill px-3 py-2.5">
+        <p className="text-[12px] text-subtle">Busiest aisle now</p>
+        <p className="text-base font-semibold text-fg">
+          {busiest ? (
+            <>
+              {aislePlace(layout, busiest.aisle)}{" "}
+              <span className="font-normal text-subtle">
+                ({busiest.now} {busiest.now === 1 ? "person" : "people"})
+              </span>
+            </>
+          ) : (
+            <span className="text-subtle">Nobody in the aisles</span>
+          )}
+        </p>
+      </div>
+    </Card>
+  );
+}
+
+function fmtDuration(s: number): string {
+  if (s < 60) return `${Math.round(s)}s`;
+  const m = Math.floor(s / 60);
+  return m < 60 ? `${m}m ${Math.round(s % 60)}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+export function AislesCard({ stats, layout, onClear }: { stats: Stats | null; layout: StoreLayout; onClear: () => void }) {
+  const [by, setBy] = useState<"visits" | "dwell">("visits");
+  const rows = [...(stats?.aisles ?? [])].sort((a, b) => b[by] - a[by] || a.aisle - b.aisle);
+  const max = Math.max(1, ...rows.map((r) => r[by]));
+  return (
+    <Card>
+      <CardHeader
+        title="Aisle traffic"
+        description="Since the simulation started"
+        action={
+          <Button size="sm" variant="ghost" onClick={onClear}>
+            Clear
+          </Button>
+        }
+      />
+      <div className="px-5 pb-2">
+        <Segmented
+          label="Rank aisles by"
+          value={by}
+          onChange={setBy}
+          options={[
+            { value: "visits", label: "Visits" },
+            { value: "dwell", label: "Time spent" },
+          ]}
+        />
+      </div>
+      <ol className="px-3 pb-3">
+        {rows.map((r, i) => (
+          <li key={r.aisle} className="flex items-center gap-3 rounded-xl px-2 py-2">
+            <span className="w-4 text-right text-xs text-subtle tabular-nums">{i + 1}</span>
+            <span className="flex h-7 min-w-9 shrink-0 items-center justify-center rounded-full bg-accent px-1.5 text-xs font-bold text-white">
+              {aisleCode(layout, r.aisle)}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-baseline justify-between gap-2">
+                <p className="truncate text-sm text-fg">
+                  {deptName(layout, r.aisle)} <span className="text-subtle">· {aisleName(layout, r.aisle)}</span>
+                </p>
+                <p className="shrink-0 text-xs text-subtle tabular-nums">
+                  {by === "visits" ? `${r.visits} visits` : fmtDuration(r.dwell)}
+                </p>
+              </div>
+              <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-fill">
+                <div className="h-full rounded-full bg-accent transition-[width] duration-300" style={{ width: `${(r[by] / max) * 100}%` }} />
+              </div>
+              <p className="mt-0.5 text-[12px] text-subtle">
+                {r.now > 0 ? `${r.now} here now · ` : ""}avg stay {r.visits > 0 ? fmtDuration(r.dwell / r.visits) : "—"}
+              </p>
+            </div>
+          </li>
+        ))}
+        {rows.length === 0 && <p className="px-2 py-3 text-sm text-subtle">No aisles yet. Add shelves in Draw mode.</p>}
+      </ol>
+    </Card>
+  );
+}
+
+export function AlertLog({
+  alerts,
+  onAck,
+  onDismiss,
+  onFocus,
+}: {
+  alerts: Alert[];
+  onAck: (id: number) => void;
+  onDismiss: (id: number) => void;
+  onFocus: (a: Alert) => void;
+}) {
+  return (
+    <Card>
+      <CardHeader title="Alert log" description="Concealments seen by a camera. Review before acting." />
+      {alerts.length === 0 ? (
+        <p className="px-5 pb-4 text-sm text-subtle">No alerts yet. Try “Stage a concealment”.</p>
+      ) : (
+        <ul className="divide-y divide-border px-5 pb-2">
+          {[...alerts].reverse().map((a) => (
+            <li key={a.ev.id} className="flex gap-3 py-3">
+              <button
+                type="button"
+                onClick={() => onFocus(a)}
+                className="size-16 shrink-0 overflow-hidden rounded-lg bg-fill"
+                aria-label="Show on the map"
+              >
+                {a.snapshot ? (
+                  // eslint-disable-next-line @next/next/no-img-element -- a data URL captured from the canvas
+                  <img src={a.snapshot} alt={`Snapshot of person #${a.ev.shopperId}`} className="size-full object-cover" />
+                ) : (
+                  <CameraIcon className="m-auto size-5 text-subtle" />
+                )}
+              </button>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="truncate text-sm font-semibold text-fg">
+                    Aisle {a.aisleCode} · person #{a.ev.shopperId}
+                  </p>
+                  {a.status === "active" ? (
+                    <Badge tone="danger">Open</Badge>
+                  ) : a.status === "acknowledged" ? (
+                    <Badge tone="warning">Acknowledged</Badge>
+                  ) : (
+                    <Badge>False alarm</Badge>
+                  )}
+                </div>
+                <p className="mt-0.5 text-xs text-subtle">
+                  {clockLabel(a.ev.time)} · {a.ev.productName} · {a.place} · {a.ev.cameraName} camera
+                </p>
+                {a.status === "active" && (
+                  <div className="mt-2 flex gap-2">
+                    <Button size="sm" variant="danger" onClick={() => onAck(a.ev.id)}>
+                      Acknowledge
+                    </Button>
+                    <Button size="sm" onClick={() => onDismiss(a.ev.id)}>
+                      False alarm
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+export function LowStockCard({ stats, layout, onRestock }: { stats: Stats | null; layout: StoreLayout; onRestock: () => void }) {
+  const low = stats?.low ?? [];
+  return (
+    <Card>
+      <CardHeader
+        title="Running low"
+        description="Staff restock an empty shelf after a while"
+        action={
+          <Button size="sm" variant="ghost" onClick={onRestock}>
+            Restock all
+          </Button>
+        }
+      />
+      {low.length === 0 ? (
+        <p className="px-5 pb-4 text-sm text-subtle">Every shelf is well stocked.</p>
+      ) : (
+        <ul className="px-5 pb-3">
+          {low.slice(0, 6).map((p) => (
+            <li key={p.id} className="flex items-center justify-between gap-3 py-1.5 text-sm">
+              <span className="flex min-w-0 items-center gap-2">
+                {p.stock === 0 && <PackageX className="size-4 shrink-0 text-danger" />}
+                <span className="truncate text-fg">{p.name}</span>
+              </span>
+              <span className={cn("shrink-0 text-xs tabular-nums", p.stock === 0 ? "text-danger" : "text-warning")}>
+                Aisle {aisleCode(layout, p.aisle)} · {p.stock === 0 ? "out" : `${p.stock} left`}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+export function StockBar({ stock, max }: { stock: number; max: number }) {
+  const ratio = max > 0 ? stock / max : 0;
+  return (
+    <div className="h-1.5 w-full overflow-hidden rounded-full bg-fill">
+      <div
+        className={cn("h-full rounded-full", stock === 0 ? "bg-danger" : ratio <= 0.25 ? "bg-warning" : "bg-success")}
+        style={{ width: `${Math.max(4, ratio * 100)}%` }}
+      />
+    </div>
+  );
+}
+
+export function ShelfCard({
+  shelf,
+  layout,
+  stock,
+  highlight,
+  onClose,
+}: {
+  shelf: Shelf;
+  layout: StoreLayout;
+  stock: Record<string, number> | undefined;
+  highlight?: string | null;
+  onClose: () => void;
+}) {
+  return (
+    <Card className="animate-fade-in">
+      <CardHeader
+        title={`Shelf ${shelf.label}`}
+        description={`${aislePlace(layout, shelf.aisle)} · ${aisleName(layout, shelf.aisle)}`}
+        action={
+          <button type="button" onClick={onClose} aria-label="Close" className="rounded-full p-1.5 text-subtle hover:bg-fill">
+            <X className="size-4" />
+          </button>
+        }
+      />
+      <ul className="px-5 pb-4">
+        {shelf.products.map((p, i) => {
+          const n = stock?.[p.id] ?? p.stock;
+          return (
+            <li key={p.id} className={cn("rounded-lg py-2", highlight === p.id && "-mx-2 bg-accent/10 px-2")}>
+              <div className="flex items-baseline justify-between gap-2 text-sm">
+                <span className="truncate text-fg">
+                  <span className="text-subtle">{i + 1}.</span> {p.name}
+                </span>
+                <span className={cn("shrink-0 text-xs tabular-nums", n === 0 ? "text-danger" : "text-subtle")}>
+                  {n === 0 ? "Out of stock" : `${n} / ${p.max}`}
+                </span>
+              </div>
+              <div className="mt-1">
+                <StockBar stock={n} max={p.max} />
+              </div>
+            </li>
+          );
+        })}
+        {shelf.products.length === 0 && <p className="text-sm text-subtle">Nothing on this shelf yet.</p>}
+      </ul>
+    </Card>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Draw mode                                                           */
+/* ------------------------------------------------------------------ */
+
+const field =
+  "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-sm text-fg outline-none focus:border-accent";
+
+function Slider({ label, value, min, max, step = 1, unit, onChange }: { label: string; value: number; min: number; max: number; step?: number; unit: string; onChange: (v: number) => void }) {
+  return (
+    <label className="block">
+      <span className="flex justify-between text-xs text-subtle">
+        {label}
+        <span className="tabular-nums">
+          {Math.round(value)}
+          {unit}
+        </span>
+      </span>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="mt-1 w-full accent-[var(--accent)]"
+      />
+    </label>
+  );
+}
+
+export function ShelfEditor({
+  shelf,
+  layout,
+  onChange,
+  onAisleRename,
+  onAddProduct,
+  onRemoveProduct,
+  onDelete,
+}: {
+  shelf: Shelf;
+  layout: StoreLayout;
+  onChange: (patch: Partial<Shelf>) => void;
+  onAisleRename: (aisle: number, name: string) => void;
+  onAddProduct: (name: string) => void;
+  onRemoveProduct: (id: string) => void;
+  onDelete: () => void;
+}) {
+  const [draft, setDraft] = useState("");
+  const aisles = [...layout.aisles].sort((a, b) => a.id - b.id);
+  const nextAisle = Math.max(0, ...layout.aisles.map((a) => a.id)) + 1;
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-2 gap-2">
+        <label className="block">
+          <span className="text-xs text-subtle">Shelf label</span>
+          <input className={field} value={shelf.label} maxLength={8} onChange={(e) => onChange({ label: e.target.value })} />
+        </label>
+        <label className="block">
+          <span className="text-xs text-subtle">Aisle</span>
+          <select
+            className={field}
+            value={shelf.aisle}
+            onChange={(e) => onChange({ aisle: Number(e.target.value) })}
+          >
+            {aisles.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.code} · {a.name}
+              </option>
+            ))}
+            <option value={nextAisle}>New aisle {nextAisle}</option>
+          </select>
+        </label>
+      </div>
+      <label className="block">
+        <span className="text-xs text-subtle">Aisle {aisleCode(layout, shelf.aisle)} name</span>
+        <input
+          className={field}
+          value={aisleName(layout, shelf.aisle)}
+          placeholder="e.g. Snacks & Candy"
+          onChange={(e) => onAisleRename(shelf.aisle, e.target.value)}
+        />
+      </label>
+      <div>
+        <p className="text-xs text-subtle">
+          Products ({shelf.products.length}) · {shelf.w}×{shelf.h} cells
+        </p>
+        <ul className="mt-1 max-h-48 overflow-y-auto">
+          {shelf.products.map((p) => (
+            <li key={p.id} className="flex items-center justify-between gap-2 py-1 text-sm">
+              <span className="truncate text-fg">{p.name}</span>
+              <button
+                type="button"
+                aria-label={`Remove ${p.name}`}
+                onClick={() => onRemoveProduct(p.id)}
+                className="rounded-full p-1 text-subtle hover:bg-fill hover:text-danger"
+              >
+                <X className="size-3.5" />
+              </button>
+            </li>
+          ))}
+        </ul>
+        <form
+          className="mt-2 flex gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (draft.trim()) onAddProduct(draft.trim());
+            setDraft("");
+          }}
+        >
+          <input className={field} value={draft} placeholder="Add a product" onChange={(e) => setDraft(e.target.value)} />
+          <Button type="submit" size="sm" variant="primary" disabled={!draft.trim()} className="min-h-10">
+            Add
+          </Button>
+        </form>
+      </div>
+      <Button variant="danger" size="sm" icon={<Trash2 className="size-3.5" />} onClick={onDelete}>
+        Delete shelf
+      </Button>
+    </div>
+  );
+}
+
+export function CameraEditor({
+  camera,
+  onChange,
+  onDelete,
+}: {
+  camera: Camera;
+  onChange: (patch: Partial<Camera>) => void;
+  onDelete: () => void;
+}) {
+  const angle = ((camera.angle % 360) + 360) % 360;
+  return (
+    <div className="space-y-3">
+      <label className="block">
+        <span className="text-xs text-subtle">Camera name</span>
+        <input className={field} value={camera.name} maxLength={24} onChange={(e) => onChange({ name: e.target.value })} />
+      </label>
+      <Slider label="Facing" value={angle} min={0} max={359} unit="°" onChange={(v) => onChange({ angle: v })} />
+      <Slider label="View width" value={camera.fov} min={15} max={150} unit="°" onChange={(v) => onChange({ fov: v })} />
+      <Slider label="Range" value={camera.range} min={3} max={30} unit=" cells" onChange={(v) => onChange({ range: v })} />
+      <Button variant="danger" size="sm" icon={<Trash2 className="size-3.5" />} onClick={onDelete}>
+        Delete camera
+      </Button>
+    </div>
+  );
+}
