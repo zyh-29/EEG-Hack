@@ -1,4 +1,5 @@
-import { Box, Cctv, CreditCard, House, Images, Package, Search, Tag, type LucideIcon } from "lucide-react";
+import { Box, Cctv, CreditCard, Gamepad2, House, Images, Package, Search, Tag, type LucideIcon } from "lucide-react";
+import type { AppMode, BusinessType } from "@/lib/profile";
 
 export interface NavItem {
   href: string;
@@ -8,22 +9,37 @@ export interface NavItem {
   feature?: string;
 }
 
-/** The pages used every day: the phone's tab bar, and first in the sidebar. */
-export const MAIN: NavItem[] = [
-  { href: "/", label: "Home", icon: House },
-  { href: "/space", label: "3D space", icon: Box },
-  { href: "/cameras", label: "Cameras", icon: Cctv },
-  { href: "/inventory", label: "Inventory", icon: Package },
-];
+const HOME: NavItem = { href: "/", label: "Home", icon: House };
+const SPACE: NavItem = { href: "/space", label: "3D space", icon: Box };
+const CAMERAS: NavItem = { href: "/cameras", label: "Cameras", icon: Cctv };
+const INVENTORY: NavItem = { href: "/inventory", label: "Inventory", icon: Package };
+const SIMULATOR: NavItem = { href: "/simulator", label: "Simulator", icon: Gamepad2 };
+const SEARCH: NavItem = { href: "/search", label: "Search", icon: Search };
+const MEMORIES: NavItem = { href: "/memories", label: "Memories", icon: Images };
+const ITEMS: NavItem = { href: "/items", label: "My items", icon: Tag, feature: "my_items" };
+
+/** The pages used every day: the phone's tab bar (at most 4, plus More), and first in the sidebar. */
+export const MAIN: NavItem[] = [HOME, SPACE, CAMERAS, INVENTORY];
 
 /** Behind "More" on phones. */
-export const LIBRARY: NavItem[] = [
-  { href: "/search", label: "Search", icon: Search },
-  { href: "/memories", label: "Memories", icon: Images },
-  { href: "/items", label: "My items", icon: Tag, feature: "my_items" },
-];
+export const LIBRARY: NavItem[] = [SEARCH, MEMORIES, ITEMS, SIMULATOR];
 
 export const ACCOUNT: NavItem[] = [{ href: "/plan", label: "Plan", icon: CreditCard }];
+
+export interface Nav {
+  main: NavItem[];
+  library: NavItem[];
+  account: NavItem[];
+}
+
+/** Home keeps the tabs above; a business gets the simulator in reach, a warehouse leads with inventory. */
+export function navFor(mode: AppMode, businessType: BusinessType | null): Nav {
+  if (mode === "home") return { main: MAIN, library: LIBRARY, account: ACCOUNT };
+  if (businessType === "warehouse") {
+    return { main: [HOME, INVENTORY, SPACE, SIMULATOR], library: [CAMERAS, SEARCH, MEMORIES], account: ACCOUNT };
+  }
+  return { main: [HOME, SPACE, CAMERAS, INVENTORY], library: [SIMULATOR, SEARCH, MEMORIES], account: ACCOUNT };
+}
 
 /** Pages without their own entry light up the one they were opened from. */
 const PARENTS: Record<string, string> = { "/station": "/cameras", "/camera": "/cameras", "/journey": "/", "/account": "/more", "/privacy": "/more" };

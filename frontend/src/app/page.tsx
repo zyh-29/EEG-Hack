@@ -14,6 +14,7 @@ import { SearchBar } from "@/components/search/search-bar";
 import { MemoryCard } from "@/components/memory/memory-card";
 import { MemoryDetail } from "@/components/memory/memory-detail";
 import { RecentObjects } from "@/components/dashboard/recent-objects";
+import { useAppMode } from "@/hooks/use-app-mode";
 import type { CameraInfo, Frame, RecallObject, Shelf } from "@/types";
 
 interface HomeData {
@@ -31,6 +32,15 @@ export default function HomePage() {
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Frame | null>(null);
   const [all, setAll] = useState(false);
+  const { mode, businessType, businessName } = useAppMode();
+  const kind = businessType === "warehouse" ? "warehouse" : "store";
+  const heading = mode === "home" ? "Find your things" : (businessName ?? `Your ${kind}`);
+  const blurb =
+    mode === "home"
+      ? undefined
+      : kind === "warehouse"
+        ? "Stock levels across the warehouse, and where every product sits."
+        : "What’s on the shelves, what needs restocking, and where it all is.";
 
   const load = useCallback(async () => {
     try {
@@ -66,7 +76,7 @@ export default function HomePage() {
 
   return (
     <>
-      <PageHeader title="Find your things" />
+      <PageHeader title={heading} description={blurb} />
 
       <SearchBar size="lg" onSearch={(q) => router.push(`/search?q=${encodeURIComponent(q)}`)} />
 

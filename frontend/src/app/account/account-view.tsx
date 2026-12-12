@@ -3,6 +3,7 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 import { ConfirmPasswordField, EmailHint, FieldGroup, FormError, PasswordField } from "@/components/auth/fields";
 import { NameFields, PhoneField, UseFields } from "@/components/auth/profile-fields";
+import { ModeSwitcher } from "@/components/layout/mode-switcher";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -30,16 +31,25 @@ export function AccountView() {
     <div className="mx-auto max-w-2xl">
       <PageHeader title="Account" back={{ href: "/more", label: "More" }} />
       {!enabled ? (
-        <ListGroup footer="Login is off on this Recall computer. Everyone who opens it shares the same data.">
-          <ListRow label="Signed in" value="No" />
-        </ListGroup>
+        <div className="space-y-8">
+          <ListGroup footer="Login is off on this Recall computer. Everyone who opens it shares the same data.">
+            <ListRow label="Signed in" value="No" />
+          </ListGroup>
+          <ModeSwitcher />
+        </div>
       ) : (
         <div className="space-y-8">
           <ListGroup title="Signed in as" footer={<span role="status">{changed ? "Your password was changed." : null}</span>}>
             {name && <ListRow label={name} />}
             <ListRow label={email ?? "Your account"} />
             {profile.phone && <ListRow label="Phone" value={profile.phone} />}
-            {profile.use === "store" && profile.storeName && <ListRow label={profile.storeName} value="Store" />}
+            {profile.use === "business" && (
+              <ListRow
+                label={profile.storeName || "Business"}
+                value={profile.businessType === "warehouse" ? "Warehouse" : "Store"}
+              />
+            )}
+            {profile.use === "home" && <ListRow label="Using Recall at" value="Home" />}
             <ListAction label="Edit Details" onClick={() => setSheet("details")} />
             {hasPassword && <ListAction label="Change Password" onClick={() => setSheet("password")} />}
           </ListGroup>

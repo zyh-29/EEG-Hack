@@ -5,13 +5,24 @@ export interface Profile {
   firstName: string;
   lastName: string;
   phone: string;
-  use: "home" | "store";
+  use: AppMode;
+  businessType: BusinessType;
+  /** The business's name (kept as `store_name` in Supabase for older accounts). */
   storeName: string;
 }
 
-export type ProfileField = Exclude<keyof Profile, "use">;
+export type AppMode = "home" | "business";
+export type BusinessType = "store" | "warehouse";
 
-export const EMPTY_PROFILE: Profile = { firstName: "", lastName: "", phone: "", use: "home", storeName: "" };
+export type ProfileField = Exclude<keyof Profile, "use" | "businessType">;
+
+export const EMPTY_PROFILE: Profile = { firstName: "", lastName: "", phone: "", use: "home", businessType: "store", storeName: "" };
+
+/** Accounts from before Business existed saved `use: "store"`. */
+export function modeOf(m: Record<string, unknown>): { use: AppMode; businessType: BusinessType } {
+  const business = m.use === "business" || m.use === "store";
+  return { use: business ? "business" : "home", businessType: m.business_type === "warehouse" ? "warehouse" : "store" };
+}
 
 export function profileOf(user: User): Profile {
   const m = user.user_metadata as Record<string, string | undefined>;
@@ -20,7 +31,7 @@ export function profileOf(user: User): Profile {
     firstName: m.first_name ?? m.full_name ?? "",
     lastName: m.last_name ?? "",
     phone: m.phone ?? "",
-    use: m.use === "store" ? "store" : "home",
+    ...modeOf(m),
     storeName: m.store_name ?? "",
   };
 }
@@ -36,7 +47,8 @@ export function toMetadata(p: Profile): Record<string, string> {
     full_name: fullName(p),
     phone: p.phone.trim(),
     use: p.use,
-    store_name: p.use === "store" ? p.storeName.trim() : "",
+    business_type: p.use === "business" ? p.businessType : "",
+    store_name: p.use === "business" ? p.storeName.trim() : "",
   };
 }
 
@@ -51,6 +63,8 @@ export function detailsProblem(p: Profile): { field: ProfileField; message: stri
   if (p.phone.trim() && (!/^[+\d\s().-]+$/.test(p.phone) || digits < 7 || digits > 15)) {
     return { field: "phone", message: "Enter a valid phone number, or leave it empty." };
   }
-  if (p.use === "store" && !p.storeName.trim()) return { field: "storeName", message: "Enter your store’s name." };
+  if (p.use === "business" && !p.storeName.trim()) {
+    return { field: "storeName", message: `Enter your ${p.businessType}’s name.` };
+  }
   return null;
 }

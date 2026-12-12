@@ -32,35 +32,65 @@ export function PhoneField({ value, onChange, invalid }: Props) {
 
 const USES = [
   { value: "home", label: "Home" },
-  { value: "store", label: "Store" },
+  { value: "business", label: "Business" },
 ] as const;
 
-/** Where they'll use Recall; a store also gives its name. */
+const KINDS = [
+  { value: "store", label: "Store" },
+  { value: "warehouse", label: "Warehouse" },
+] as const;
+
+/** A row with a label and a pill-shaped choice, as in Settings. */
+export function Segmented<T extends string>({
+  label,
+  name,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  name: string;
+  options: readonly { value: T; label: string }[];
+  value: T;
+  onChange: (v: T) => void;
+}) {
+  return (
+    <fieldset className="flex min-h-12 items-center gap-3 px-4">
+      <legend className="float-left flex-1 text-sm">{label}</legend>
+      <div className="flex rounded-full bg-fill p-0.5">
+        {options.map((o) => (
+          <label
+            key={o.value}
+            className={cn(
+              "flex min-h-9 cursor-pointer items-center rounded-full px-4 text-xs font-medium has-focus-visible:ring-2 has-focus-visible:ring-accent",
+              value === o.value ? "bg-selected text-fg shadow-sm" : "text-muted",
+            )}
+          >
+            <input type="radio" name={name} value={o.value} checked={value === o.value}
+              onChange={() => onChange(o.value)} className="sr-only" />
+            {o.label}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+/** Where they'll use Recall; a business says what kind and gives its name. */
 export function UseFields({ value, onChange, invalid, inSheet }: Props) {
+  const kind = value.businessType === "warehouse" ? "Warehouse" : "Store";
   return (
     <FieldGroup inSheet={inSheet}>
-      <fieldset className="flex min-h-12 items-center gap-3 px-4">
-        <legend className="float-left flex-1 text-sm">I’ll use Recall in a</legend>
-        <div className="flex rounded-full bg-fill p-0.5">
-          {USES.map((u) => (
-            <label
-              key={u.value}
-              className={cn(
-                "flex min-h-9 cursor-pointer items-center rounded-full px-4 text-xs font-medium has-focus-visible:ring-2 has-focus-visible:ring-accent",
-                value.use === u.value ? "bg-selected text-fg shadow-sm" : "text-muted",
-              )}
-            >
-              <input type="radio" name="use" value={u.value} checked={value.use === u.value}
-                onChange={() => onChange({ ...value, use: u.value })} className="sr-only" />
-              {u.label}
-            </label>
-          ))}
-        </div>
-      </fieldset>
-      {value.use === "store" && (
-        <TextField label="Store" name="storeName" autoComplete="organization" autoCapitalize="words" maxLength={80}
-          placeholder="Store name" value={value.storeName} onChange={(storeName) => onChange({ ...value, storeName })}
-          invalid={invalid === "storeName"} />
+      <Segmented label="I’ll use Recall for" name="use" options={USES} value={value.use}
+        onChange={(use) => onChange({ ...value, use })} />
+      {value.use === "business" && (
+        <>
+          <Segmented label="Kind of business" name="businessType" options={KINDS} value={value.businessType}
+            onChange={(businessType) => onChange({ ...value, businessType })} />
+          <TextField label={kind} name="storeName" autoComplete="organization" autoCapitalize="words" maxLength={80}
+            placeholder={`${kind} name`} value={value.storeName} onChange={(storeName) => onChange({ ...value, storeName })}
+            invalid={invalid === "storeName"} />
+        </>
       )}
     </FieldGroup>
   );

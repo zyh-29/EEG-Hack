@@ -4,21 +4,24 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Ellipsis } from "lucide-react";
 import { cn } from "@/lib/cn";
-import { ACCOUNT, isActive, LIBRARY, MAIN, type NavItem } from "./nav";
+import { useAppMode } from "@/hooks/use-app-mode";
+import { isActive, navFor, type NavItem } from "./nav";
 
 const MORE: NavItem = { href: "/more", label: "More", icon: Ellipsis };
 
 /** Phone navigation: always in reach of the thumb. */
 export function TabBar() {
   const pathname = usePathname();
-  const inMore = isActive(pathname, "/more") || [...LIBRARY, ...ACCOUNT].some((n) => n.href !== "/search" && isActive(pathname, n.href));
+  const { mode, businessType } = useAppMode();
+  const nav = navFor(mode, businessType);
+  const inMore = isActive(pathname, "/more") || [...nav.library, ...nav.account].some((n) => n.href !== "/search" && isActive(pathname, n.href));
   return (
     <nav
       aria-label="Main"
       className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-bar pb-[env(safe-area-inset-bottom)] backdrop-blur-xl backdrop-saturate-150 md:hidden"
     >
       <ul className="mx-auto grid h-13 max-w-lg grid-cols-5">
-        {[...MAIN, MORE].map((item) => {
+        {[...nav.main, MORE].map((item) => {
           const { href, label, icon: Icon } = item;
           const active = item === MORE ? inMore : isActive(pathname, href) || (href === "/" && pathname === "/search");
           return (

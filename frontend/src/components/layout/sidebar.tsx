@@ -10,7 +10,8 @@ import { PlanBadge } from "@/components/billing/plan-badge";
 import { cn } from "@/lib/cn";
 import { StatusDot, type DotTone } from "@/components/ui/status-dot";
 import { Logo } from "./logo";
-import { ACCOUNT, isActive, LIBRARY, MAIN, type NavItem } from "./nav";
+import { useAppMode } from "@/hooks/use-app-mode";
+import { isActive, navFor, type NavItem } from "./nav";
 
 function PlanSummary() {
   const { status } = usePlan();
@@ -94,15 +95,17 @@ function Group({ items }: { items: NavItem[] }) {
 
 /** Computers and tablets; phones have the tab bar. */
 export function Sidebar() {
+  const { mode, businessType } = useAppMode();
+  const nav = navFor(mode, businessType);
   return (
     <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col border-r border-border bg-bar px-3 py-5 md:flex">
       <Link href="/" className="mb-6 rounded-lg px-3">
         <Logo />
       </Link>
       <nav className="space-y-6" aria-label="Main">
-        <Group items={MAIN} />
-        <Group items={LIBRARY} />
-        <Group items={ACCOUNT} />
+        <Group items={nav.main} />
+        <Group items={nav.library} />
+        <Group items={nav.account} />
       </nav>
       <div className="mt-auto space-y-2">
         <PlanSummary />

@@ -5,7 +5,9 @@ import { useAuth } from "@/hooks/use-auth";
 import { useHealth } from "@/hooks/use-health";
 import { useLocked, usePlan } from "@/hooks/use-plan";
 import { PageHeader } from "@/components/layout/page-header";
-import { ACCOUNT, LIBRARY } from "@/components/layout/nav";
+import { navFor } from "@/components/layout/nav";
+import { ModeSwitcher } from "@/components/layout/mode-switcher";
+import { useAppMode } from "@/hooks/use-app-mode";
 import { ListGroup, ListRow } from "@/components/ui/list";
 import type { HealthResponse } from "@/types";
 
@@ -36,15 +38,19 @@ export default function MorePage() {
   const { status } = usePlan();
   const { enabled, name, email } = useAuth();
   const isLocked = useLocked();
+  const { mode, businessType } = useAppMode();
+  const { library, account } = navFor(mode, businessType);
   return (
     <div className="mx-auto max-w-2xl">
       <PageHeader title="More" />
       <div className="space-y-8">
         <ListGroup>
-          {LIBRARY.map((n) => (
+          {library.map((n) => (
             <ListRow key={n.href} href={n.href} icon={n.icon} label={n.label} value={isLocked(n.feature) ? "Upgrade" : undefined} />
           ))}
         </ListGroup>
+
+        <ModeSwitcher />
 
         <ListGroup title="This device">
           <ListRow href="/station" icon={Smartphone} label="Use as a camera" />
@@ -53,7 +59,7 @@ export default function MorePage() {
 
         <ListGroup title="Account">
           {enabled && <ListRow href="/account" icon={CircleUserRound} label={name ?? email ?? "Account"} />}
-          {ACCOUNT.map((n) => (
+          {account.map((n) => (
             <ListRow key={n.href} href={n.href} icon={n.icon} label={n.label} value={status?.enforced ? status.plan.name : undefined} />
           ))}
           <ListRow href="/privacy" icon={Hand} label="Privacy" />
