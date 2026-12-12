@@ -430,14 +430,14 @@ export function screenTexture(kind: "pos" | "self" | "case"): THREE.CanvasTextur
 /** A bottle, base at 0, height 1, radius 0.5: body, shoulder, neck, cap. */
 export function bottleGeometry(): THREE.BufferGeometry {
   const pts = [
-    [0, 0], [0.46, 0], [0.5, 0.04], [0.5, 0.62], [0.42, 0.72], [0.2, 0.82], [0.18, 0.9], [0.2, 0.92], [0.2, 1], [0, 1],
+    [0, 0], [0.5, 0.02], [0.5, 0.62], [0.36, 0.76], [0.19, 0.86], [0.2, 1], [0, 1],
   ].map(([x, y]) => new THREE.Vector2(x, y));
-  return new THREE.LatheGeometry(pts, 10);
+  return new THREE.LatheGeometry(pts, 8);
 }
 
 /** A can (or a carton-ish tub): cylinder, base at 0. */
 export function canGeometry(): THREE.BufferGeometry {
-  return new THREE.CylinderGeometry(0.5, 0.5, 1, 12).translate(0, 0.5, 0);
+  return new THREE.CylinderGeometry(0.5, 0.5, 1, 10).translate(0, 0.5, 0);
 }
 
 /** A box, base at 0. */

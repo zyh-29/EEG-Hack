@@ -283,7 +283,7 @@ export class Crowd {
     const cartMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.35, metalness: 0.6 });
     const basketMat = new THREE.MeshStandardMaterial({ roughness: 0.5, color: 0xffffff });
     const goodsMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6 });
-    const blobMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.22, depthWrite: false });
+    const blobMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.16, depthWrite: false });
     this.mats.push(cloth, skin, cartMat, basketMat, goodsMat, blobMat);
 
     const def: [string, THREE.BufferGeometry, THREE.Material, number, boolean][] = [
@@ -303,7 +303,7 @@ export class Crowd {
       ["cart", cartGeometry(), cartMat, 1, true],
       ["goods", goodsGeometry(), goodsMat, 1, false],
       ["basket", basketGeometry(), basketMat, 1, false],
-      ["blob", new THREE.CircleGeometry(0.3, 18).rotateX(-Math.PI / 2).translate(0, 0.012, 0), blobMat, 1, false],
+      ["blob", new THREE.CircleGeometry(0.26, 18).rotateX(-Math.PI / 2).translate(0, 0.012, 0), blobMat, 1, false],
     ];
     const white = new THREE.Color(1, 1, 1);
     for (const [name, geo, mat, per, cast] of def) {

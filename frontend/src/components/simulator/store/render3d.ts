@@ -228,14 +228,15 @@ export class StoreScene3D {
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.domElement.className = "block size-full touch-none";
     host.append(this.renderer.domElement);
+    (host as unknown as { __dbg: unknown }).__dbg = this; // TEMP-DEBUG
     this.labels = document.createElement("div");
     this.labels.className = "pointer-events-none absolute inset-0 overflow-hidden";
     host.append(this.labels);
 
     // Warm interior light: sky/ground fill, one shadow-casting key light, and a
     // soft studio environment for reflections on metal and glass.
-    this.hemi = new THREE.HemisphereLight(0xfff3e2, 0x6d6862, 1.25);
-    this.sun = new THREE.DirectionalLight(0xfff0dc, 1.9);
+    this.hemi = new THREE.HemisphereLight(0xfff3e2, 0x6d6862, 1.05);
+    this.sun = new THREE.DirectionalLight(0xfff0dc, 2.3);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
     this.sun.shadow.bias = -0.0004;
@@ -496,7 +497,7 @@ export class StoreScene3D {
 
     // Key light: from the front-left, high, with a shadow box around the store.
     const span = Math.max(L.w, L.h);
-    this.sun.position.set(L.w * 0.3, 60, L.h * 0.5 + 40);
+    this.sun.position.set(L.w * 0.25, 55, L.h * 0.5 + 45);
     this.sun.target.position.set(L.w / 2, 0, L.h / 2);
     const sc = this.sun.shadow.camera;
     sc.left = sc.bottom = -span * 0.62;
@@ -1189,7 +1190,7 @@ export class StoreScene3D {
           if (shape === BOTTLE) {
             w = style.small ? 0.13 + pr() * 0.05 : 0.18 + pr() * 0.08;
             h = Math.min(gap - 0.06, (style.small ? 0.32 : 0.55) + pr() * 0.2);
-            rows = 2;
+            rows = 1;
           } else if (shape === CAN) {
             w = 0.2 + pr() * 0.04;
             h = 0.24 + pr() * 0.06;
@@ -1302,7 +1303,7 @@ export class StoreScene3D {
     for (const a of aisleLabelSpots(L)) {
       const info = L.aisles.find((x) => x.id === a.aisle);
       const code = info?.code || String(a.aisle);
-      this.hangingSign(code, a.x, a.bottom + 0.6, 5.4, { bg: theme.accent, fg: "#ffffff", sub: info?.name, h: 1.4, tilt: 0.55 });
+      this.hangingSign(code, a.x, a.bottom + 0.6, 5.4, { bg: theme.accent, fg: "#ffffff", sub: info?.name, h: 1.8, tilt: 0.7 });
     }
   }
 
