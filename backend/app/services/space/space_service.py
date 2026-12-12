@@ -1,8 +1,8 @@
 """The live 3D space: cameras in, one shared model of the surroundings out.
 
 Runs only while someone has the Space page open (the page polls `state`, which
-keeps the loop alive); otherwise it costs nothing. Unless explicitly recording in local development, everything stays in memory:
-no images, maps or people are stored.
+keeps the loop alive); otherwise it costs nothing. Space stores numerical calibration and opt-in background references.
+Raw Space recording needs explicit local development opt-in.
 
 Each round:
   1. newest image from every online camera
@@ -152,6 +152,7 @@ class Session:
     sync_mode: str = "best"
     experiment: Experiment | None = None
     timing: dict = field(default_factory=dict)
+    published_timing: dict = field(default_factory=dict)
     solves: deque = field(default_factory=lambda: deque(maxlen=120))
     last_good: float | None = None
     verified_key: tuple | None = None
@@ -204,7 +205,7 @@ class SpaceService:
         timing = None
         if s.environment:
             recent = [t for t in s.solves if now-t <= 30]
-            timing = dict(s.timing, mode=s.sync_mode,
+            timing = dict(s.published_timing, mode=s.sync_mode,
                           fps=(len(recent)-1)/(now-recent[0]) if len(recent)>1 else 0,
                           last_valid_age_s=now-s.last_good if s.last_good else None)
         return SpaceState(
@@ -397,8 +398,20 @@ class SpaceService:
                 s.verified_key = None
                 s.status, s.message = "searching", str(exc)
                 s.cameras, s.tracks = [], []
+                if s.timing.get("started") and not s.timing.get("completed"):
+                    s.timing["completed"] = datetime.now(UTC).isoformat()
+                    s.update_ms = None
                 if s.experiment:
                     s.experiment.sample(s, s.message)
+            except Exception:
+                s.verified_key = None
+                if s.experiment:
+                    s.experiment.sample(s, "Unexpected reconstruction failure")
+                raise
+            finally:
+                # The UI polls while detection is running. Publish a group's
+                # timings together with its results, never over the preceding group.
+                s.published_timing = dict(s.timing)
             return
         live = self.watch.live_images(user_id)[:MAX_CAMERAS]
         if not live:
@@ -499,15 +512,16 @@ class SpaceService:
         s.cameras, s.tracks, placed = await asyncio.to_thread(self.solve_together, s, corrected, detections)
         report(s, started, cpu, dict(rectify_ms=(detect-decode)*1000, detection_ms=(solve-detect)*1000,
                depth_ms=s.map.depth_ms, fusion_ms=max(0.,(time.monotonic()-solve)*1000-s.map.depth_ms)))
-        if placed:
-            s.verified_key = key
         s.timing["completed"] = datetime.now(UTC).isoformat()
         if placed:
+            s.verified_key = key
             s.last_good = time.monotonic()
             s.solves.append(s.last_good)
             s.status, s.message = "live", ""
         else:
             s.status, s.message = "searching", "Not enough reliable depth to build a surface."
+        recent = [t for t in s.solves if time.monotonic()-t <= 30]
+        s.timing["fps"] = (len(recent)-1)/(recent[-1]-recent[0]) if len(recent)>1 and recent[-1]>recent[0] else 0
         if s.experiment:
             s.experiment.sample(s, None if placed else s.message)
 
@@ -930,6 +944,7 @@ def _object_out(t, now: float, tint: str | None = None) -> SpaceObject:
         yaw=round(float(t.yaw), 3),
         velocity=_vec(t.velocity if t.visible else np.zeros(3)),
         confidence=round(min(1.0, t.confidence), 3),
+        spatial_score=t.spatial_score if t.visible else None,
         visible=visible,
         cameras=sorted(t.cameras or t.seen_by) if visible else [],
         seconds_since_seen=round(max(0.0, now - t.last_seen), 1),

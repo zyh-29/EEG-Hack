@@ -339,6 +339,7 @@ def associate(observations, tracks, upper_ms, calibration_px, masks=None):
         )
         if track is not None:
             score *= np.exp(-min(distance, 0.3) / 0.3)
+        merged.spatial_score = float(score)
         reports.append(
             dict(
                 name=merged.name,

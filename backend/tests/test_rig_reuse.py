@@ -31,6 +31,9 @@ def test_static_verify_reconnect_and_invalidate(monkeypatch):
     detected = []
 
     async def detect(user, c):
+        if s.published_timing:
+            assert s.published_timing["group_id"] != s.timing["group_id"]
+            assert s.published_timing["completed"]
         detected.append(c.device_id)
         return []
 

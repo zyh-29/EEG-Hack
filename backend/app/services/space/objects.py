@@ -98,6 +98,7 @@ class Sighting:
     paint: Paint | None = None  # a picture of it, straightened
 
     identity_score: float | None = None
+    spatial_score: float | None = None
 
     @property
     def spread(self) -> np.ndarray:
@@ -455,7 +456,14 @@ class Track:
     color: np.ndarray | None = None  # RGB 0-255, averaged over its sightings
     paint: Paint | None = None  # the best picture of it so far
     paint_version: int = 0
+    spatial_score: float | None = None
+    geometric_history: int = 0  # four most recent visible rounds, bit zero is the latest
+
     surprise: float = 0.0  # running squared Mahalanobis distance of its sightings
+
+    @property
+    def repeat_geometry(self) -> bool:
+        return self.visible and bool(self.geometric_history & 1) and self.geometric_history.bit_count() >= 2
 
     @property
     def center(self) -> np.ndarray:
@@ -548,6 +556,7 @@ class Tracker:
                     Track(next(self._ids), s.name, s.kind, s.position.copy(), s.size.copy(), s.yaw, s.confidence,
                           set(s.cameras), now, now, measured=s.position.copy(), names={s.name: s.confidence},
                           seen_by=set(s.cameras), spread=None if s.kind == "person" else s.spread,
+                          spatial_score=s.spatial_score, geometric_history=int(s.spatial_score is not None),
                           color=s.color, paint=s.paint, paint_version=int(s.paint is not None))
                 )  # fmt: skip
         seen = [t for t in self.tracks if t.last_seen == now and t.kind != "person"]
@@ -610,6 +619,16 @@ class Tracker:
                 often = self._at_once.get(name, {})
                 real = max((n for n in often if sum(c for m, c in often.items() if m >= n) >= 2), default=1)
                 group.sort(key=lambda t: (-t.last_seen, -t.hits))
+                # A single camera that sees both distinct keypoint-confirmed
+                # tracks provides a lower bound even in the first established round.
+                confirmed = [t for t in group if t.repeat_geometry]
+                if confirmed:
+                    counts = {}
+                    for track in confirmed:
+                        for camera in track.cameras:
+                            counts[camera] = counts.get(camera, 0) + 1
+                    real = max(real, max(counts.values(), default=0))
+                    group.sort(key=lambda t: not t.repeat_geometry)
                 for extra in group[real:]:
                     self._settle_copy(extra, [t for t in group[:real] if any(t is x for x in self.tracks)])
             else:
@@ -703,6 +722,9 @@ class Tracker:
         t.confidence = 0.7 * t.confidence + 0.3 * s.confidence
         t.cameras = set(s.cameras)
         t.seen_by = set(s.cameras)
+        t.spatial_score = s.spatial_score
+        previous = t.geometric_history if t.visible else 0
+        t.geometric_history = ((previous << 1) | int(s.spatial_score is not None)) & 0b1111
         t.last_seen, t.visible, t.misses = now, True, 0
         t.hits += 1
 

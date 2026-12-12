@@ -499,7 +499,7 @@ export interface RigTiming {
   group_id?: string; capacity?: number; warning?: string; waiting?: string; missing?: string[];
   rejected?: { capture_skew_ms?: number; receipt_skew_ms?: number; upper_ms?: number };
   buffers?: Record<string, {role: string; count: number; dropped: number; bytes: number}>;
-  frames?: Record<string, {seq: number; age_ms: number; offset_ms?: number; uncertainty_ms?: number;
+  frames?: Record<string, {session?: string; seq: number; age_ms: number; offset_ms?: number; uncertainty_ms?: number;
     transport_ms?: number; rtt_ms?: number; version: string; bytes: number; role: string}>;
 }
 export interface Distances {

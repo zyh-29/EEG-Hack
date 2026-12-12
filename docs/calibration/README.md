@@ -1,6 +1,6 @@
 # Three fixed phones in one room
 
-This is an experimental mode. The phone poses and floor come from a measured board. Depth is still inferred. **Keep the shared GridBoard visible and stationary throughout reconstruction.** A good board fit does not certify room geometry.
+This is an experimental mode. The phone poses and floor come from a measured board. Depth is still inferred. **By default keep the shared GridBoard visible and stationary throughout reconstruction.** See the [Phase 3 results and limitations](PHASE3.md) before trying board removal. A good board fit does not certify room geometry.
 
 ## Print and measure
 

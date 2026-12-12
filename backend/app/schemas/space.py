@@ -57,6 +57,7 @@ class SpaceObject(BaseModel):
     yaw: float = Field(description="Radians around y; the front faces +z at 0")
     velocity: Vec3 = (0.0, 0.0, 0.0)
     confidence: float
+    spatial_score: float | None = Field(None, description="Heuristic multiview evidence for this round")
     visible: bool = Field(description="False: not in any camera's view now, shown where it was last seen")
     cameras: list[str] = Field(description="Cameras seeing it right now")
     seconds_since_seen: float = 0.0

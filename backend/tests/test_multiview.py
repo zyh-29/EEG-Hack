@@ -45,3 +45,21 @@ def test_two_similar_and_fallback():
     assert len(seen) == 3 and stats["unmatched"] == 1
     seen, _ = associate(obs[:1], [], 35, 0.4)
     assert seen == [obs[0][0]]
+
+
+def test_repeated_geometric_pairs_survive_first_established_round():
+    from app.services.space.objects import Tracker
+
+    tracker = Tracker()
+    for n in range(6):
+        obs = fixture(8)
+        seen, _ = associate(obs, tracker.tracks, 35, 0.4)
+        if n == 2:
+            # A partial occlusion splits off one view for a round.
+            seen[1].spatial_score = None
+        tracks = tracker.update(seen, [v for _, _, v in obs[::2]], float(n + 1))
+        if n >= 3:
+            assert len(tracks) == 2 and all(
+                t.established and t.spatial_score is not None for t in tracks
+            )
+            assert {t.id for t in tracks} == {1, 2}

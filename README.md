@@ -134,7 +134,7 @@ newest image per camera ──▶ YOLO-World (items + furniture + people)
                                                   ──▶ place objects in 3D ──▶ merge across cameras ──▶ track
 ```
 
-For three mounted phones, see [Fixed rig setup, printable A3 boards, diagnostics, replay and acceptance tests](docs/calibration/README.md). This experimental mode needs the shared board visible throughout. Handheld remains the default.
+For three mounted phones, see [Fixed rig setup, printable A3 boards, diagnostics, replay and acceptance tests](docs/calibration/README.md). Fixed mode normally needs the shared board visible throughout. See the [Phase 3 handoff](docs/calibration/PHASE3.md) for optional background references, synchronization, measurements and synthetic results. Handheld remains the default.
 
 **What things look like:** each item is traced exactly (MobileSAM, 39 MB, downloaded on first use), not just boxed. That gives its true angle, size and main color. Books, keyboards, remotes, wallets and tablets also show a straightened picture of their own top, and monitors their screen. ID cards, passports and anything touching a person get no picture. It all stays in memory. `SPACE_OUTLINES=false` turns this off.
 

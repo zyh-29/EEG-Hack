@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "@/services/api";
 import type { Distances, SpaceState } from "@/types";
 import { Button } from "@/components/ui/button";
@@ -10,6 +10,8 @@ const yes = (v?: boolean) => v == null ? "–" : v ? "✓" : "×";
 export function Benchmark({ state: s }: { state: SpaceState }) {
   const [input, setInput] = useState<Record<string,string>>({});
   const [measured, setMeasured] = useState<Distances>();
+  const [download, setDownload] = useState<{url:string; name:string; id:string; format:string}>();
+  useEffect(() => () => { if (download) URL.revokeObjectURL(download.url); }, [download]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const exp = s.experiment, t = s.timing;
@@ -28,14 +30,19 @@ export function Benchmark({ state: s }: { state: SpaceState }) {
       if (action === "measure") setMeasured(await api.benchmark<Distances>(action, {truth}));
       else if (action === "csv" || action === "json") {
         const {content} = await api.benchmark<{content:string}>(action);
+        if (!exp) return;
+        const url = URL.createObjectURL(new Blob([content], {type: action==="csv" ? "text/csv" : "application/json"}));
+        const name = "recall-" + exp.experiment_id + "." + action;
+        setDownload({url, name, id: exp.experiment_id, format:action.toUpperCase()});
         const a = document.createElement("a");
-        a.href = URL.createObjectURL(new Blob([content], {type: action==="csv" ? "text/csv" : "application/json"}));
-        a.download = "recall-" + exp?.experiment_id + "." + action;
+        a.href = url;
+        a.download = name;
+        document.body.appendChild(a);
         a.click();
-        setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+        a.remove();
       } else {
         await api.benchmark(action, action==="start" ? args : {});
-        if (action==="reset") { setMeasured(undefined); setInput({}); }
+        if (action==="reset") { setMeasured(undefined); setInput({}); setDownload(undefined); }
       }
     } catch (e) { setError(e instanceof Error ? e.message : "Experiment failed"); }
     finally { setBusy(false); }
@@ -46,12 +53,12 @@ export function Benchmark({ state: s }: { state: SpaceState }) {
     <summary className="cursor-pointer py-1 text-sm font-medium">Fixed camera benchmark</summary>
     <div className="mt-2 space-y-3 leading-relaxed text-muted">
       <div className="rounded-xl bg-fill p-3">
-        <b className="text-fg">{t?.mode} · {t?.quality ?? "Waiting"}</b> · {fmt(t?.fps,2)} groups/s
-        <p>Capture {fmt(t?.capture_skew_ms)} ms · upper {fmt(t?.upper_ms)} ms</p>
+        <b className="text-fg">{t?.mode} · {t?.waiting ? "Waiting" : t?.quality ?? "Waiting"}</b> · {fmt(t?.fps,2)} groups/s
+        <p>Group {t?.group_id?.slice(0,8) ?? "N/A"} · Capture {fmt(t?.capture_skew_ms)} ms · upper {fmt(t?.upper_ms)} ms</p>
         <p>Receipt {fmt(t?.receipt_skew_ms)} ms · processing {fmt(s.update_ms)} ms</p>
         <p>Last valid {fmt(t?.last_valid_age_s)} s ago · scale {fmt(s.scale_factor,3)}</p>
         <p>Supports (m) {s.supports?.map(x=>fmt(x.size[1],3)).join(", ") || "N/A"}</p>
-        <p className="text-warning">{t?.waiting || t?.warning || s.message}</p>
+        <p className="text-warning">{t?.waiting || s.message || t?.warning}</p>
         {t?.rejected && t.waiting && <p>Rejected skew {fmt(t.rejected.capture_skew_ms)} ms</p>}
       </div>
       {perf && <div>
@@ -79,7 +86,8 @@ export function Benchmark({ state: s }: { state: SpaceState }) {
           <p>Online {yes(c.online)} · Receiving {yes(c.receiving)} · Placed {yes(c.placed)}</p>
           <p>Mesh {c.triangles ?? "N/A"} · Tracking {yes(c.tracking)} · pose {fmt(c.pose_error_px,2)} px</p>
           <p>Depth scale {fmt(c.depth_scale,3)} · cross-view {fmt(c.cross_error,3)}</p>
-          <p>Buffer {b?.count}/{t?.capacity} · dropped {b?.dropped} · frame #{f?.seq ?? "N/A"}</p>
+          <p>Buffer {b?.count ?? "N/A"}/{t?.capacity ?? "N/A"} · dropped {b?.dropped ?? "N/A"} · frame #{f?.seq ?? "N/A"}</p>
+          <p>Session {f?.session?.slice(0,8) ?? "N/A"}</p>
           <p>Age at selection {fmt(f?.age_ms)} ms · upload {fmt(f?.transport_ms)} ms</p>
           <p>Clock {fmt(f?.offset_ms)} ± {fmt(f?.uncertainty_ms)} ms · RTT {fmt(f?.rtt_ms)} ms</p>
         </section>;
@@ -113,6 +121,10 @@ export function Benchmark({ state: s }: { state: SpaceState }) {
             {a==="json" || a==="csv" ? "Export "+a.toUpperCase() : a[0].toUpperCase()+a.slice(1)+" experiment"}
           </Button>)}
       </fieldset>
+      {download && download.id===exp?.experiment_id &&
+        <p role="status">File ready · <a className="underline text-accent" href={download.url} download={download.name}>
+          Download {download.format} again
+        </a></p>}
       <p role="alert" className="text-warning">{error}</p>
     </div>
   </details>;
