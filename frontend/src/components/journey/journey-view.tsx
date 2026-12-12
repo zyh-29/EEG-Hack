@@ -7,7 +7,7 @@ import { ArrowLeft, Route } from "lucide-react";
 import { api } from "@/services/api";
 import { cn } from "@/lib/cn";
 import { titleCase } from "@/lib/format";
-import { dayLabel, journeyDays, onDay } from "@/lib/journey";
+import { dayLabel, journeyDays, latestStop, onDay } from "@/lib/journey";
 import { PageHeader } from "@/components/layout/page-header";
 import { MemoryDetail } from "@/components/memory/memory-detail";
 import { AlertToggle } from "@/components/ui/alert-toggle";
@@ -67,6 +67,7 @@ function Journey({ id }: { id: string }) {
   const day = pickedDay && days.includes(pickedDay) ? pickedDay : days[0];
   const stops = journey && day ? journey.stops.filter((s) => onDay(s, day)) : [];
   const lookAlikes = stops.some((s) => s.look_alikes > 0);
+  const latestId = journey ? latestStop(journey.stops)?.id : undefined;
   const name = journey?.object.name;
 
   return (
@@ -127,7 +128,7 @@ function Journey({ id }: { id: string }) {
                 stop={stop}
                 name={journey.object.name}
                 next={stops[i + 1]}
-                latest={stop.id === journey.stops[journey.stops.length - 1].id}
+                latest={stop.id === latestId}
                 onOpen={() => openMemory(stop.observation.frame_id)}
               />
             ))}

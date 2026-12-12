@@ -14,6 +14,12 @@ export function stopEnd(stop: JourneyStop): string {
   return stop.left_at ?? stop.last_seen;
 }
 
+/** Where the item was seen most recently. Not always the stop that began last:
+ *  an earlier camera may have had it in view for longer. */
+export function latestStop(stops: JourneyStop[]): JourneyStop | undefined {
+  return stops.reduce<JourneyStop | undefined>((a, b) => (a && ms(a.last_seen) > ms(b.last_seen) ? a : b), undefined);
+}
+
 /** A stop belongs to every day it touches (it may last overnight). */
 export function onDay(stop: JourneyStop, day: string): boolean {
   return dayKey(stop.first_seen) <= day && day <= dayKey(stopEnd(stop));

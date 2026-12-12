@@ -20,7 +20,7 @@ export function JourneyStopRow({
   stop: JourneyStop;
   name: string;
   next?: JourneyStop;
-  /** The item's most recent stop of all. */
+  /** Where the item was seen most recently. */
   latest: boolean;
   onOpen: () => void;
 }) {
