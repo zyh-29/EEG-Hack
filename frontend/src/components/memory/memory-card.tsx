@@ -58,7 +58,7 @@ export function MemoryCard({ frame, onOpen }: { frame: Frame; onOpen: (frame: Fr
           {labels.length ? (
             labels.slice(0, 4).map((l) => <Badge key={l}>{l}</Badge>)
           ) : (
-            <span className="text-[11px] text-subtle">No objects labeled</span>
+            <span className="text-[11px] text-subtle">No objects detected</span>
           )}
           {labels.length > 4 && <Badge>+{labels.length - 4}</Badge>}
         </div>

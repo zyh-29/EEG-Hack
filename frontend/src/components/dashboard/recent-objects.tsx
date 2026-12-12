@@ -9,7 +9,7 @@ export function RecentObjects({ objects }: { objects: RecallObject[] }) {
       <EmptyState
         icon={<Box className="size-4" />}
         title="No objects yet"
-        description="Label an object when you capture a frame and it will show up here."
+        description="Start a camera in Watch mode (or capture a frame) and detected items will show up here."
       />
     );
   }

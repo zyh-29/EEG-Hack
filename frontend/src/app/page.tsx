@@ -85,7 +85,7 @@ export default function DashboardPage() {
           }
           detail={health ? `db ${health.database} · storage ${health.storage}` : healthError ?? undefined}
         />
-        <Link href="/cameras" className="rounded-xl transition-opacity hover:opacity-90">
+        <Link href="/cameras" className="block h-full rounded-xl transition-opacity hover:opacity-90">
           <StatTile
             label="Cameras"
             icon={<Cctv className="size-3.5" />}

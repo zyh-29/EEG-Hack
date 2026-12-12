@@ -81,7 +81,7 @@ The station page is built to run unattended:
 - It keeps the screen awake (where the browser supports it).
 - It restarts the camera if it drops, and keeps retrying if the computer goes offline.
 - It remembers its name and ID across reloads.
-- **Dim screen** blacks out the display to save power while it keeps watching.
+- **Dim** blacks out the display to save power while it keeps watching.
 
 Phones pause the camera for background tabs, so leave the page open and on screen. If the screen still sleeps, turn off auto-lock.
 
@@ -153,6 +153,8 @@ Set `VISION_MODE=mock` to run without the detector and its 1 GB install. Only ma
   2. Set `SUPABASE_URL` and `SUPABASE_SECRET_KEY` in `backend/.env` (dashboard → Project Settings → API Keys → secret key), then `STORAGE_MODE=supabase`.
 
   The secret key is used **only by the backend**; never put it in the frontend. Images stay private, and the browser gets short-lived signed URLs. The migrations were checked against Postgres 17 (re-runnable; cross-user links and other users' rows rejected). `user_id` isn't tied to `auth.users` yet, because there's no login. The first migration explains how to add that.
+
+**Frames saved before blurring existed:** `cd backend && .venv/bin/python scripts/blur_existing_frames.py` lists the frames that still show people. Add `--apply` to blur them; originals are backed up to `data/originals-backup/` first. This works with local storage only.
 
 ## Tests and checks
 

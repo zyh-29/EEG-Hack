@@ -209,17 +209,24 @@ export default function StationPage() {
             {!wakeActive && " · screen may sleep"}
           </span>
         </div>
-        <div className="flex gap-2">
-          <Button size="sm" icon={<Moon className="size-3.5" />} onClick={() => setDim(true)}>
-            Dim screen
+        {/* Four equal columns: fits a 320px-wide phone. */}
+        <div className="grid grid-cols-4 gap-2">
+          <Button size="sm" className="px-1" icon={<Moon className="size-3.5 shrink-0" />} onClick={() => setDim(true)}>
+            Dim
           </Button>
-          <Button size="sm" icon={<SwitchCamera className="size-3.5" />} onClick={() => void flip()}>
+          <Button size="sm" className="px-1" icon={<SwitchCamera className="size-3.5 shrink-0" />} onClick={() => void flip()}>
             Flip
           </Button>
-          <Button size="sm" icon={<RefreshCw className="size-3.5" />} onClick={() => void watchReset()}>
-            Rebaseline
+          <Button
+            size="sm"
+            className="px-1"
+            title="Forget the current scene; the next frame becomes a new baseline"
+            icon={<RefreshCw className="size-3.5 shrink-0" />}
+            onClick={() => void watchReset()}
+          >
+            Reset
           </Button>
-          <Button size="sm" variant="danger" className="ml-auto" icon={<Power className="size-3.5" />} onClick={shutdown}>
+          <Button size="sm" variant="danger" className="px-1" icon={<Power className="size-3.5 shrink-0" />} onClick={shutdown}>
             Stop
           </Button>
         </div>
@@ -326,7 +333,7 @@ function Setup({
       </form>
 
       <ul className="space-y-1.5 text-xs text-subtle">
-        <li>Keep this page open and on screen. Use “Dim screen” to save power; it keeps watching.</li>
+        <li>Keep this page open and on screen. Use “Dim” to black out the screen; it keeps watching.</li>
         <li>Plug the phone in. Turn off auto-lock if the screen still sleeps.</li>
         <li>Several phones can run this at once; each shows up on the Cameras page.</li>
       </ul>
