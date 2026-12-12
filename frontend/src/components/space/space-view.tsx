@@ -8,6 +8,7 @@ import { RigDetails } from "./rig-details";
 import { CalibrationLink } from "./calibration-setup";
 import { Diagnostics } from "./diagnostics";
 import { useSpace } from "@/hooks/use-space";
+import { SyncChoice } from "./sync-mode";
 import { useRig } from "@/hooks/use-rig";
 import { api } from "@/services/api";
 import { cn } from "@/lib/cn";
@@ -273,13 +274,14 @@ export function SpaceView() {
 /** Switching modes throws the current model away, so it is asked first. Fixed
  * mode can only start once all three cameras are calibrated. */
 function ModeDialog({ to, rig, onClose }: { to: Mode | null; rig: ReturnType<typeof useRig>; onClose: () => void }) {
+  const [sync, setSync] = useState<import("@/types").SyncMode>("best");
   const cameras = rigCameras(rig.status);
   const ready = rigReady(rig.status);
   const problem = rig.error ? pauseReason(rig.error, rig.status) : null;
   async function confirm() {
     const done =
       to === "fixed"
-        ? await rig.run("start", { height: savedHeight(rig.status) ?? 0 })
+        ? await rig.run("start", { sync, height: savedHeight(rig.status) ?? 0 })
         : await rig.run("handheld");
     if (done) onClose();
   }
@@ -306,6 +308,7 @@ function ModeDialog({ to, rig, onClose }: { to: Mode | null; rig: ReturnType<typ
                 <Spinner className="size-3" /> Checking the cameras…
               </p>
             )}
+            <SyncChoice value={sync} change={setSync} />
             {rig.status && !ready && <p>These cameras need calibrating first.</p>}
           </>
         ) : (

@@ -120,6 +120,7 @@ class SpaceShelf(BaseModel):
 
 
 class SpaceState(BaseModel):
+    timing: dict | None = None
     status: SpaceStatus
     message: str = ""
     map_version: int = 0
@@ -144,6 +145,7 @@ class SpaceState(BaseModel):
 
 
 class RigCommand(BaseModel):
+    sync_mode: Literal["best", "synchronized", "strict"] | None = None
     revision: int | None = Field(default=None, ge=0)
     action: Literal["resume", "save", "discard", "restart", "status", "lens", "reset_lens", "pose", "start", "handheld"]
     environment_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")

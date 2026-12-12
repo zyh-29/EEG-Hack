@@ -23,7 +23,6 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
 
 import numpy as np
 from PIL import Image
@@ -75,8 +74,6 @@ from app.utils.spatial import iou
 from app.services.watch_service import LIVE_VIEWER_SECONDS, LiveImage, WatchService
 from app.services.space.recording import Recorder
 
-if TYPE_CHECKING:
-    from app.services.space.rig import RigDraft
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +148,10 @@ class Session:
     triangles: dict[str, int] = field(default_factory=dict)
     recorder: Recorder | None = None
     environment: str | None = None
-    draft: RigDraft | None = None
+    sync_mode: str = "best"
+    timing: dict = field(default_factory=dict)
+    solves: deque = field(default_factory=lambda: deque(maxlen=120))
+    last_good: float | None = None
     calibration_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -195,8 +195,14 @@ class SpaceService:
         objects, tables = arrange([t for t in s.tracks if worth_showing(t)], s.layout)
         cameras = self._diagnostics(user_id, s)
         supports = _layout_out(s.layout, s.layout.slabs)
+        timing = None
+        if s.environment:
+            recent = [t for t in s.solves if now-t <= 30]
+            timing = dict(s.timing, mode=s.sync_mode,
+                          fps=(len(recent)-1)/(now-recent[0]) if len(recent)>1 else 0,
+                          last_valid_age_s=now-s.last_good if s.last_good else None)
         return SpaceState(
-            mode="fixed" if s.environment else "handheld", environment_id=s.environment,
+            timing=timing, mode="fixed" if s.environment else "handheld", environment_id=s.environment,
             scale_factor=s.frame.scale if s.frame else None,
             scale_objects=s.scale_objects,
             floor_level=float(-s.frame.translation[1] / s.frame.scale) if s.frame else None,
@@ -268,7 +274,7 @@ class SpaceService:
         s = self._sessions.get(user_id)
         if s is not None:
             if s.environment:
-                self.switch_mode(user_id, s.environment, s.map.profiles)
+                self.switch_mode(user_id, s.environment, s.map.profiles, s.sync_mode)
             else:
                 self._restart(s)
 
@@ -295,7 +301,7 @@ class SpaceService:
                 self._record = 0  # one bounded session per backend start
         return s
 
-    def switch_mode(self, user_id: str, environment=None, profiles=None):
+    def switch_mode(self, user_id: str, environment=None, profiles=None, sync_mode=None):
         # Never let an old worker publish into a different coordinate system.
         old = self._session(user_id)
         if old.task:
@@ -303,10 +309,12 @@ class SpaceService:
         if environment:
             from app.services.space.fixed_map import FixedMap
             mapping = FixedMap(self.model, profiles)
+            if hasattr(self.watch, "rig_pool"):
+                self.watch.rig_pool.bind(user_id, profiles)
         else:
             mapping = SpaceMap(self.model)
         self._sessions[user_id] = Session(
-            mapping, environment=environment, draft=old.draft, layout=Layout(fixed=bool(environment)),
+            mapping, environment=environment, sync_mode=sync_mode or self.settings.rig_sync, layout=Layout(fixed=bool(environment)),
             calibration_lock=old.calibration_lock, map_version=old.map_version+1, recorder=old.recorder,
         )
 
@@ -430,17 +438,33 @@ class SpaceService:
         from app.services.space.fixed_map import rectify
         from app.services.space.rig import validate_group
 
-        live = self.watch.rig_images(user_id, s.environment)
+        if hasattr(self.watch, "rig_pool"):
+            live, info = self.watch.rig_pool.select(user_id, s.environment, s.map.profiles, s.sync_mode)
+            if not live:
+                s.timing.update(buffers=info["buffers"], missing=info["missing"], waiting=info.get("warning"))
+                if info.get("warning"):
+                    s.timing["rejected"] = info
+                    raise ValueError(info["warning"])
+                if s.last_good is None or time.monotonic()-s.last_good > self.settings.rig_max_age_ms/1000:
+                    raise ValueError("Waiting for fresh frames from " + ", ".join(info["missing"]))
+                return
+            s.timing = info
+        else:  # offline sources without a Watch registry
+            live = self.watch.rig_images(user_id, s.environment)
         validate_group(live, s.environment)
-        if any(s.last_seq.get(c.device_id) == c.seq for c in live):
+        if not hasattr(self.watch, "rig_pool") and any(s.last_seq.get(c.device_id) == c.seq for c in live):
             return
         s.last_seq = {c.device_id: c.seq for c in live}
         started = time.monotonic()
+        s.timing["started"] = datetime.now(UTC).isoformat()
         corrected = await asyncio.to_thread(rectify, live, s.map.profiles, s.environment)
         detections = [await self._detect(user_id, c) for c in corrected]
         s.cameras, s.tracks, placed = await asyncio.to_thread(self.solve_together, s, corrected, detections)
         s.update_ms = round(1000 * (time.monotonic() - started), 1)
+        s.timing["completed"] = datetime.now(UTC).isoformat()
         if placed:
+            s.last_good = time.monotonic()
+            s.solves.append(s.last_good)
             s.status, s.message = "live", ""
         else:
             s.status, s.message = "searching", "Not enough reliable depth to build a surface."

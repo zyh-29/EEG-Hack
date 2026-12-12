@@ -245,6 +245,9 @@ export interface FrameSource {
 
 /** Multipart text fields emitted by the browser capture loop. */
 export interface CaptureMetadata {
+  clock_rtt_ms?: string;
+  clock_offset_ms?: string;
+  clock_uncertainty_ms?: string;
   capture_session_id: string;
   frame_sequence: string;
   captured_at: string;
@@ -484,7 +487,18 @@ export interface RigStatus {
   }[];
 }
 
+export type SyncMode = "best" | "synchronized" | "strict";
+export interface RigTiming {
+  mode: SyncMode; fps: number; last_valid_age_s: number | null; quality?: string;
+  capture_skew_ms?: number; receipt_skew_ms?: number; upper_ms?: number;
+  group_id?: string; capacity?: number; warning?: string; waiting?: string; missing?: string[];
+  rejected?: { capture_skew_ms?: number; receipt_skew_ms?: number; upper_ms?: number };
+  buffers?: Record<string, {role: string; count: number; dropped: number; bytes: number}>;
+  frames?: Record<string, {seq: number; age_ms: number; offset_ms?: number; uncertainty_ms?: number;
+    transport_ms?: number; rtt_ms?: number; version: string; bytes: number; role: string}>;
+}
 export interface SpaceState {
+  timing?: RigTiming | null;
   mode?: string;
   environment_id?: string | null;
   scale_factor?: number | null;

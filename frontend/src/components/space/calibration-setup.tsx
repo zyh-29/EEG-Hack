@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Camera, Check, RefreshCw } from "lucide-react";
+import { SyncChoice } from "./sync-mode";
 import { useRig } from "@/hooks/use-rig";
 import {
   BOARD_ROUNDS, LENS_VIEWS, MAX_BOARD_DISTANCE_M, pauseReason, rigCameras, rigReady, savedHeight, stepText,
@@ -27,6 +28,7 @@ const TONE: Record<RigCamera["step"], DotTone> = {
 /** Guided calibration of three fixed phones: connect, fit each lens, measure the
  * shared board, start. Same backend steps as before; one step at a time. */
 export function CalibrationSetup() {
+  const [sync, setSync] = useState<import("@/types").SyncMode>("best");
   const router = useRouter();
   const { environment, setEnvironment, status, busy, error, run } = useRig();
   const [table, setTable] = useState(false);
@@ -51,7 +53,7 @@ export function CalibrationSetup() {
   }
 
   async function start() {
-    if (await run("start", { height: meters })) router.push("/space");
+    if (await run("start", { sync, height: meters })) router.push("/space");
   }
 
   return (
@@ -214,6 +216,7 @@ export function CalibrationSetup() {
 
         {status && (
           <Step n={4} title="Start" done={false} disabled={!boardsDone}>
+            <SyncChoice value={sync} change={setSync} />
             <p>Starting replaces the automatic model with the measured one. You can switch back on the 3D page.</p>
             <Button variant="primary" disabled={!boardsDone || !heightOk} onClick={() => void start()}>
               Start fixed reconstruction
