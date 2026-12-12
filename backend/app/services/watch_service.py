@@ -417,7 +417,9 @@ class WatchService:
         state.person_present = person_present
         try:
             state.preview = await asyncio.to_thread(
-                preview_jpeg, image, [p.bounding_box for p in people if p.bounding_box]
+                preview_jpeg,
+                image,
+                [p.bounding_box for p in people if p.bounding_box] if self.settings.privacy_blur_people else [],
             )
         except Exception:
             logger.warning("Could not build preview for device %s", device_id, exc_info=True)

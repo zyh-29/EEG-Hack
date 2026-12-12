@@ -97,7 +97,7 @@ export function LiveViewer({ camera, onClose }: { camera: CameraInfo; onClose: (
               </span>
             )}
             <span className="flex items-center gap-1">
-              <EyeOff className="size-3" /> people blurred · not recorded
+              <EyeOff className="size-3" /> not recorded
             </span>
           </p>
         </div>
