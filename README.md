@@ -47,7 +47,7 @@ On the first start the backend downloads the detector weights (about 140 MB, int
 2. The first analysis saves a **baseline** of what's in view.
 3. Move something and hold still for about 2 seconds. It appears in **Changes**, and a frame is saved.
 4. Ask **Search**: "where is my wallet?", "where did I leave my earbuds?"
-5. **Memories** shows every saved frame and what changed in it. Open one to see detections and the history of any object.
+5. **Cameras** lists every camera watching (see below). **Memories** shows every saved frame and what changed in it. Open one to see detections and the history of any object.
 
 **Manual capture** (a second tab on the Camera page) takes a single photo, with an optional hand-typed label.
 
@@ -66,6 +66,42 @@ It prints an address like `https://192.168.1.20:3000/camera`. Open it on a phone
 The phone talks only to your computer; nothing is exposed to the internet.
 
 On a Mac you can also use an iPhone as the laptop's webcam (Continuity Camera) with the normal `npm run dev`.
+
+## Cameras running 24/7 (phones as CCTV)
+
+Any number of cameras can watch at once. Each one has its own ID and tracks its own scene, and **all of them save into the same Memories and Search**. Ask "where are my keys?" and the answer can come from any camera. **Cameras** in the sidebar lists them all, with online status, what each one sees, and its latest view (people blurred; the preview is held in memory only).
+
+**A phone as a camera (no CCTV hardware needed):**
+1. On the Recall computer, run `npm run dev:phone` in `frontend/` instead of `npm run dev`.
+2. On each phone (same Wi-Fi), open `https://<computer-ip>:3000/station` (the command prints the address) and accept the certificate warning once.
+3. Give it a name ("Kitchen phone") and say what it's watching ("Kitchen counter"). Then choose the back camera and tap **Start watching**.
+4. Prop it up facing the area and **plug it in**.
+
+The station page is built to run unattended:
+- It keeps the screen awake (where the browser supports it).
+- It restarts the camera if it drops, and keeps retrying if the computer goes offline.
+- It remembers its name and ID across reloads.
+- **Dim screen** blacks out the display to save power while it keeps watching.
+
+Phones pause the camera for background tabs, so leave the page open and on screen. If the screen still sleeps, turn off auto-lock.
+
+**A real CCTV or IP camera:** any RTSP or MJPEG stream works, including NVR channels and "IP camera" phone apps. Run one feed per camera from `backend/`:
+
+```bash
+.venv/bin/python scripts/camera_feed.py --source "rtsp://user:pass@192.168.1.50:554/stream1" \
+    --id cctv-garage --name "Garage CCTV" --location "Garage"
+# USB webcam on this computer: --source 0
+```
+
+The script sends one frame per second to the same endpoint the phones use, reconnects on its own, and never sends the stream password to Recall.
+
+**Keeping the Recall computer up 24/7 (macOS):** keep it plugged in with the lid open, and run the backend through `caffeinate` so the Mac doesn't sleep:
+
+```bash
+cd backend && caffeinate -is .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Only changes are stored, so a quiet room uses almost no disk. Each camera is re-checked every 5 minutes (`WATCH_HEARTBEAT_SECONDS`). After a backend restart, each camera's first frame becomes its new baseline.
 
 ## How detection works
 

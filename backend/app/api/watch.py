@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 from typing import Annotated
 
-from fastapi import APIRouter, File, Form, Query, Response, UploadFile, status
+from fastapi import APIRouter, File, Form, Path, Query, Response, UploadFile, status
 
 from app.api.deps import AppContainer, UserId, Watch
-from app.schemas.watch import WatchFrameResponse, WatchStatus
+from app.core.errors import NotFoundError
+from app.schemas.watch import CameraList, WatchFrameResponse, WatchStatus
 from app.utils.image_processing import validate_image
 
 router = APIRouter(prefix="/watch", tags=["watch"])
@@ -25,13 +26,15 @@ async def watch_frame(
     image: Annotated[UploadFile, File(description="Current camera frame (JPEG/PNG/WebP)")],
     device_id: DeviceId = "default",
     location_name: Annotated[str | None, Form(max_length=120)] = None,
+    camera_name: Annotated[str | None, Form(max_length=60)] = None,
 ) -> WatchFrameResponse:
     """Send every frame here (about 1/s). Cheap unless the scene changed."""
     max_bytes = container.settings.max_upload_bytes
     data = await image.read(max_bytes + 1)
     validated = await asyncio.to_thread(validate_image, data, max_bytes)
     location = " ".join((location_name or "").split()) or None
-    return await watch.process(user_id, device_id, validated, location)
+    name = " ".join((camera_name or "").split()) or None
+    return await watch.process(user_id, device_id, validated, location, name)
 
 
 @router.get("/status", response_model=WatchStatus)
@@ -43,4 +46,34 @@ async def watch_status(user_id: UserId, watch: Watch, device_id: DeviceQuery = "
 async def reset_watch(user_id: UserId, watch: Watch, device_id: DeviceQuery = "default") -> Response:
     """Forget the tracked scene; the next frame becomes a new baseline."""
     watch.reset(user_id, device_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/cameras", response_model=CameraList)
+async def list_cameras(user_id: UserId, watch: Watch) -> CameraList:
+    """Every camera that has sent frames since the backend started."""
+    return watch.cameras(user_id)
+
+
+@router.get("/cameras/{device_id}/preview")
+async def camera_preview(
+    user_id: UserId,
+    watch: Watch,
+    device_id: Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{1,64}$")],
+) -> Response:
+    """Latest analyzed view (people blurred). Not stored; held in memory only."""
+    data = watch.preview(user_id, device_id)
+    if data is None:
+        raise NotFoundError("No preview yet for this camera.")
+    return Response(content=data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.delete("/cameras/{device_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def forget_camera(
+    user_id: UserId,
+    watch: Watch,
+    device_id: Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{1,64}$")],
+) -> Response:
+    """Remove a camera from the list. Memories it stored are kept."""
+    watch.forget(user_id, device_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

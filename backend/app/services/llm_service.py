@@ -87,7 +87,7 @@ class MockLLMService(LLMService):
 
         when = _fmt_time(latest.observed_at)
         where = latest.location_description
-        sentence = f"Your {object_name} was last seen"
+        sentence = f"Your {object_name} {'were' if _is_plural(object_name) else 'was'} last seen"
         sentence += f" at {where}" if where else " (no location recorded)"
         sentence += f" on {when}."
 
@@ -125,3 +125,13 @@ def build_llm_service(settings: Settings) -> LLMService:
     if settings.llm_mode == "mock":
         return MockLLMService()
     raise ValueError(f"Unsupported LLM_MODE: {settings.llm_mode}")
+
+
+# Singular nouns that end in "s" (so they don't read as plural).
+_SINGULAR_S = {"glass", "bus", "lens", "compass", "canvas", "iris", "atlas", "pass", "dress", "mattress"}
+
+
+def _is_plural(name: str) -> bool:
+    """'keys', 'airpods', 'glasses', 'headphones' -> True; 'wallet', 'compass' -> False."""
+    last = name.strip().lower().split()[-1] if name.strip() else ""
+    return last.endswith("s") and not last.endswith(("ss", "us", "is")) and last not in _SINGULAR_S

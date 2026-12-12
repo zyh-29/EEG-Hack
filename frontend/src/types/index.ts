@@ -159,3 +159,24 @@ export interface CaptureInput {
   capturedAt?: Date;
   includeDemoDetections?: boolean;
 }
+
+export interface CameraInfo {
+  device_id: string;
+  name: string | null;
+  location_name: string | null;
+  online: boolean;
+  phase: WatchPhase | null;
+  last_seen: string | null;
+  last_analysis: string | null;
+  last_change: string | null;
+  frames_received: number;
+  changes_stored: number;
+  person_present: boolean;
+  scene: TrackedObject[];
+  has_preview: boolean;
+}
+
+export interface CameraList {
+  cameras: CameraInfo[];
+  online_seconds: number;
+}

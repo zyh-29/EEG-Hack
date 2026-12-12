@@ -1,7 +1,7 @@
 import type {
+  CameraList,
   CaptureInput,
   CaptureResponse,
-  WatchFrameResponse,
   Frame,
   HealthResponse,
   MemoryPage,
@@ -10,6 +10,7 @@ import type {
   RecallObject,
   SearchResponse,
   Stats,
+  WatchFrameResponse,
 } from "@/types";
 
 // Empty = same origin: requests go to /api/* and Next proxies them to the
@@ -84,13 +85,20 @@ export const api = {
       body: JSON.stringify({ query }),
     }),
 
-  watchFrame: (image: Blob, deviceId: string, locationName?: string) => {
+  watchFrame: (image: Blob, deviceId: string, locationName?: string, cameraName?: string) => {
     const form = new FormData();
     form.append("image", image, "frame.jpg");
     form.append("device_id", deviceId);
     if (locationName?.trim()) form.append("location_name", locationName.trim());
+    if (cameraName?.trim()) form.append("camera_name", cameraName.trim());
     return request<WatchFrameResponse>("/api/watch/frame", { method: "POST", body: form });
   },
+  listCameras: () => request<CameraList>("/api/watch/cameras"),
+  forgetCamera: (deviceId: string) =>
+    request<void>(`/api/watch/cameras/${encodeURIComponent(deviceId)}`, { method: "DELETE" }),
+  /** `version` busts the browser cache when the preview changes. */
+  cameraPreviewUrl: (deviceId: string, version: string | number) =>
+    `${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/preview?v=${encodeURIComponent(String(version))}`,
   resetWatch: (deviceId: string) =>
     request<void>(`/api/watch/state?device_id=${encodeURIComponent(deviceId)}`, { method: "DELETE" }),
 

@@ -225,3 +225,52 @@ def test_held_items_are_recorded_by_default(watch_env, make_image: Img) -> None:
     vision.detections = [person, det("wallet", 0.3, 0.4, conf=0.31)]
     r = send(client, make_image(box=(20, 140)))
     assert {c["object_name"] for c in r["changes"]} == {"wallet"}
+
+
+def _send_as(client: TestClient, image: bytes, device: str, name: str, location: str) -> dict:
+    res = client.post(
+        "/api/watch/frame",
+        files={"image": ("f.jpg", image, "image/jpeg")},
+        data={"device_id": device, "camera_name": name, "location_name": location},
+    )
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def test_multiple_cameras_feed_one_memory(watch_env, make_image: Img) -> None:
+    client, vision = watch_env
+    vision.detections = [det("keys", 0.1, 0.6)]
+    _send_as(client, make_image(box=(20, 140)), "cam-kitchen", "Kitchen phone", "Kitchen counter")
+    vision.detections = [det("wallet", 0.6, 0.2)]
+    _send_as(client, make_image(box=(200, 20)), "cam-hall", "Hall phone", "Hallway shelf")
+
+    cams = client.get("/api/watch/cameras").json()
+    by_id = {c["device_id"]: c for c in cams["cameras"]}
+    assert set(by_id) == {"cam-kitchen", "cam-hall"}
+    assert by_id["cam-kitchen"]["name"] == "Kitchen phone" and by_id["cam-kitchen"]["online"]
+    assert by_id["cam-hall"]["changes_stored"] == 1 and by_id["cam-hall"]["has_preview"]
+    assert [o["name"] for o in by_id["cam-hall"]["scene"]] == ["wallet"]
+
+    # Both cameras write into the same memories and search.
+    keys = client.post("/api/search", json={"query": "where are my keys"}).json()
+    wallet = client.post("/api/search", json={"query": "where is my wallet"}).json()
+    assert keys["found"] and keys["location"].startswith("Kitchen counter")
+    assert wallet["found"] and wallet["location"].startswith("Hallway shelf")
+    assert client.get("/api/memories").json()["total"] == 2
+
+    img = client.get("/api/watch/cameras/cam-hall/preview")
+    assert img.status_code == 200 and img.headers["content-type"] == "image/jpeg"
+    assert client.get("/api/watch/cameras/nope/preview").status_code == 404
+
+    assert client.delete("/api/watch/cameras/cam-hall").status_code == 204
+    assert [c["device_id"] for c in client.get("/api/watch/cameras").json()["cameras"]] == ["cam-kitchen"]
+    assert client.get("/api/memories").json()["total"] == 2  # memories kept
+
+
+def test_rebaseline_keeps_camera_listed(watch_env, make_image: Img) -> None:
+    client, vision = watch_env
+    vision.detections = [det("keys", 0.1, 0.6)]
+    _send_as(client, make_image(box=(20, 140)), "cam-1", "Desk phone", "Desk")
+    assert client.delete("/api/watch/state", params={"device_id": "cam-1"}).status_code == 204
+    cam = client.get("/api/watch/cameras").json()["cameras"][0]
+    assert cam["name"] == "Desk phone" and cam["scene"] == []

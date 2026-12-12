@@ -1,7 +1,8 @@
 "use client";
 
-import { useMemo, useState, type FormEvent } from "react";
-import { Aperture, Eye, EyeOff, RotateCcw, Square, UserRound } from "lucide-react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
+import Link from "next/link";
+import { Aperture, Eye, EyeOff, RotateCcw, Smartphone, Square, UserRound } from "lucide-react";
 import { useCamera } from "@/hooks/use-camera";
 import { useHealth } from "@/hooks/use-health";
 import { useWatch } from "@/hooks/use-watch";
@@ -18,6 +19,7 @@ import { CaptureResult } from "@/components/camera/capture-result";
 import { ChangeLog } from "@/components/camera/change-log";
 import { LiveOverlay } from "@/components/camera/live-overlay";
 import { MotionMeter, PhaseBadge } from "@/components/camera/watch-status";
+import { loadIdentity } from "@/lib/camera-identity";
 import type { CaptureResponse } from "@/types";
 
 type Mode = "watch" | "manual";
@@ -27,7 +29,6 @@ type UploadState =
   | { kind: "done"; result: CaptureResponse }
   | { kind: "error"; message: string };
 
-const DEVICE_ID = "browser";
 
 function VisionNotice() {
   const { health } = useHealth();
@@ -51,7 +52,19 @@ export default function CameraPage() {
   const [label, setLabel] = useState("");
   const [demo, setDemo] = useState(false);
   const [upload, setUpload] = useState<UploadState>({ kind: "idle" });
-  const watch = useWatch({ capture: camera.capture, deviceId: DEVICE_ID, locationName: location });
+  // Same per-browser camera ID as the station page, so this view also shows up on Cameras.
+  const [identity, setIdentity] = useState<{ id: string; name: string } | null>(null);
+  useEffect(() => {
+    const { id, name } = loadIdentity();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- localStorage is client-only
+    setIdentity({ id, name });
+  }, []);
+  const watch = useWatch({
+    capture: camera.capture,
+    deviceId: identity?.id ?? "browser",
+    locationName: location,
+    cameraName: identity?.name || undefined,
+  });
 
   const active = camera.status === "active";
   const recent = useMemo(() => {
@@ -100,6 +113,11 @@ export default function CameraPage() {
         }
         actions={
           <>
+            <Link href="/station" className="hidden sm:block">
+              <Button size="sm" variant="ghost" icon={<Smartphone className="size-3.5" />}>
+                24/7 camera mode
+              </Button>
+            </Link>
             <div className="flex rounded-lg border border-border bg-surface p-0.5" role="tablist">
               {(["watch", "manual"] as const).map((m) => (
                 <button

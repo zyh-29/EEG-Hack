@@ -37,14 +37,23 @@ from app.core.config import Settings
 from app.repositories.base import Row
 from app.schemas.observations import BoundingBox
 from app.schemas.vision import DetectedObject
-from app.schemas.watch import ChangeEvent, TrackedObjectOut, WatchFrameResponse, WatchPhase, WatchStatus
+from app.schemas.watch import (
+    CameraList,
+    CameraOut,
+    ChangeEvent,
+    TrackedObjectOut,
+    WatchFrameResponse,
+    WatchPhase,
+    WatchStatus,
+)
 from app.services.memory_service import MemoryService
 from app.services.vision_service import IGNORED_CLASSES, VisionService, annotate_locations
-from app.utils.image_processing import ValidatedImage, blur_regions
+from app.utils.image_processing import ValidatedImage, blur_regions, preview_jpeg
 from app.utils.spatial import center_distance, containment, describe_position, iou
 
 logger = logging.getLogger(__name__)
 
+ONLINE_SECONDS = 15  # a camera that sent a frame this recently counts as online
 THUMB_SIZE = (160, 120)  # enough resolution to notice an AirPods-sized change
 
 
@@ -65,6 +74,16 @@ class DeviceState:
     last_analysis_at: float | None = None
     scene: list[Tracked] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # Registry info for the Cameras page (wall-clock times).
+    name: str | None = None
+    location_name: str | None = None
+    last_seen: datetime | None = None
+    last_analysis: datetime | None = None
+    last_change: datetime | None = None
+    frames_received: int = 0
+    changes_stored: int = 0
+    person_present: bool = False
+    preview: bytes | None = None
 
 
 @dataclass
@@ -179,7 +198,46 @@ class WatchService:
         return self._devices.setdefault((user_id, device_id), DeviceState())
 
     def reset(self, user_id: str, device_id: str) -> None:
+        """Forget the tracked scene (next frame = new baseline); keep the camera listed."""
+        state = self._devices.get((user_id, device_id))
+        if state is None:
+            return
+        self._devices[(user_id, device_id)] = DeviceState(
+            name=state.name, location_name=state.location_name, last_seen=state.last_seen,
+            frames_received=state.frames_received, changes_stored=state.changes_stored,
+        )
+
+    def forget(self, user_id: str, device_id: str) -> None:
+        """Remove a camera from the list (its stored memories stay)."""
         self._devices.pop((user_id, device_id), None)
+
+    def cameras(self, user_id: str) -> CameraList:
+        now = datetime.now(UTC)
+        out = [
+            CameraOut(
+                device_id=device_id,
+                name=st.name,
+                location_name=st.location_name,
+                online=bool(st.last_seen and (now - st.last_seen).total_seconds() <= ONLINE_SECONDS),
+                phase=st.phase if st.last_seen else None,
+                last_seen=st.last_seen,
+                last_analysis=st.last_analysis,
+                last_change=st.last_change,
+                frames_received=st.frames_received,
+                changes_stored=st.changes_stored,
+                person_present=st.person_present,
+                scene=_scene_out(st.scene),
+                has_preview=st.preview is not None,
+            )
+            for (uid, device_id), st in self._devices.items()
+            if uid == user_id
+        ]
+        out.sort(key=lambda c: (not c.online, (c.name or c.device_id).lower()))
+        return CameraList(cameras=out, online_seconds=ONLINE_SECONDS)
+
+    def preview(self, user_id: str, device_id: str) -> bytes | None:
+        state = self._devices.get((user_id, device_id))
+        return state.preview if state else None
 
     def status(self, user_id: str, device_id: str) -> WatchStatus:
         state = self._devices.get((user_id, device_id))
@@ -198,9 +256,18 @@ class WatchService:
         )
 
     async def process(
-        self, user_id: str, device_id: str, image: ValidatedImage, location_name: str | None
+        self,
+        user_id: str,
+        device_id: str,
+        image: ValidatedImage,
+        location_name: str | None,
+        camera_name: str | None = None,
     ) -> WatchFrameResponse:
         state = self._state(user_id, device_id)
+        state.last_seen = datetime.now(UTC)
+        state.frames_received += 1
+        state.location_name = location_name or state.location_name
+        state.name = camera_name or state.name
         if state.lock.locked():
             # Previous frame is still being analyzed; drop this one.
             return self._response(device_id, state, "busy", 0.0, message="Still analyzing previous frame")
@@ -273,10 +340,18 @@ class WatchService:
             return self._response(device_id, state, "idle", motion, message=f"Detection failed: {exc}")
 
         state.last_analysis_at = time.monotonic()
+        state.last_analysis = datetime.now(UTC)
         state.analyzed_thumb = thumb
         state.phase = "idle"
         people = self.vision.people(detections)
         person_present = bool(people)
+        state.person_present = person_present
+        try:
+            state.preview = await asyncio.to_thread(
+                preview_jpeg, image, [p.bounding_box for p in people if p.bounding_box]
+            )
+        except Exception:
+            logger.warning("Could not build preview for device %s", device_id, exc_info=True)
         person_boxes = [p.bounding_box for p in people if p.bounding_box]
         held_min = self.settings.watch_held_min_confidence
         objects = annotate_locations(
@@ -319,6 +394,8 @@ class WatchService:
             )
             blurred = len(people)
         frame = await self._store(user_id, device_id, image, location_name, diff, first, blurred)
+        state.changes_stored += len(events)
+        state.last_change = datetime.now(UTC)
         frame_out = await asyncio.to_thread(self.memory.get_memory, user_id, frame["id"])
         return self._response(
             device_id, state, phase, motion, analyzed=True, stored=True, events=events,

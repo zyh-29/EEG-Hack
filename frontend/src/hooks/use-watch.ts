@@ -25,6 +25,7 @@ interface Options {
   capture: (quality?: number, maxWidth?: number) => Promise<Blob>;
   deviceId: string;
   locationName: string;
+  cameraName?: string;
 }
 
 /**
@@ -32,7 +33,7 @@ interface Options {
  * anything changed; this loop never overlaps requests, so a slow analysis just
  * lowers the frame rate instead of piling up uploads.
  */
-export function useWatch({ capture, deviceId, locationName }: Options) {
+export function useWatch({ capture, deviceId, locationName, cameraName }: Options) {
   const [running, setRunning] = useState(false);
   const [phase, setPhase] = useState<WatchPhase | null>(null);
   const [motion, setMotion] = useState(0);
@@ -42,12 +43,15 @@ export function useWatch({ capture, deviceId, locationName }: Options) {
   const [lastFrame, setLastFrame] = useState<Frame | null>(null);
   const [stats, setStats] = useState<WatchStats>({ framesSent: 0, analyses: 0, stored: 0 });
   const [error, setError] = useState<string | null>(null);
+  const [lastContact, setLastContact] = useState<number | null>(null);
 
   const runId = useRef(0);
   const location = useRef(locationName);
+  const name = useRef(cameraName);
   useEffect(() => {
     location.current = locationName;
-  }, [locationName]);
+    name.current = cameraName;
+  }, [locationName, cameraName]);
 
   const stop = useCallback(() => {
     runId.current += 1; // invalidates the running loop
@@ -66,9 +70,10 @@ export function useWatch({ capture, deviceId, locationName }: Options) {
         let delay = INTERVAL_MS;
         try {
           const blob = await capture(0.75, MAX_WIDTH);
-          const res = await api.watchFrame(blob, deviceId, location.current);
+          const res = await api.watchFrame(blob, deviceId, location.current, name.current);
           if (runId.current !== id) return;
           setError(null);
+          setLastContact(Date.now());
           setPhase(res.phase);
           setMotion(res.motion);
           setScene(res.scene);
@@ -116,5 +121,7 @@ export function useWatch({ capture, deviceId, locationName }: Options) {
     runId.current += 1;
   }, []);
 
-  return { running, phase, motion, scene, personPresent, log, lastFrame, stats, error, start, stop, reset };
+  return {
+    running, phase, motion, scene, personPresent, log, lastFrame, stats, error, lastContact, start, stop, reset,
+  };
 }

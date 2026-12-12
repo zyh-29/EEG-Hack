@@ -61,6 +61,18 @@ def validate_image(data: bytes, max_bytes: int) -> ValidatedImage:
     return ValidatedImage(data, fmt, extension, content_type, width, height)
 
 
+def preview_jpeg(image: ValidatedImage, people: list, max_width: int = 480) -> bytes:
+    """Small JPEG of the frame for the Cameras page, with people blurred."""
+    blurred = blur_regions(image, people) if people else image
+    with Image.open(io.BytesIO(blurred.data)) as src:
+        img = src.convert("RGB")
+        if img.width > max_width:
+            img = img.resize((max_width, round(img.height * max_width / img.width)), Image.BILINEAR)
+        out = io.BytesIO()
+        img.save(out, format="JPEG", quality=75)
+    return out.getvalue()
+
+
 def blur_regions(
     image: ValidatedImage, boxes: list, padding: float = 0.04, keep: list | None = None
 ) -> ValidatedImage:

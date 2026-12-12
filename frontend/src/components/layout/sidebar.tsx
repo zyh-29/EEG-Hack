@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Camera, Images, LayoutDashboard, Search } from "lucide-react";
+import { Camera, Cctv, Images, LayoutDashboard, Search } from "lucide-react";
 import { useHealth } from "@/hooks/use-health";
 import { cn } from "@/lib/cn";
 import { StatusDot, type DotTone } from "@/components/ui/status-dot";
@@ -11,12 +11,13 @@ import { Logo } from "./logo";
 const NAV = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
   { href: "/camera", label: "Camera", icon: Camera },
+  { href: "/cameras", label: "Cameras", icon: Cctv },
   { href: "/memories", label: "Memories", icon: Images },
   { href: "/search", label: "Search", icon: Search },
 ] as const;
 
 function isActive(pathname: string, href: string) {
-  return href === "/" ? pathname === "/" : pathname.startsWith(href);
+  return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
 }
 
 function BackendStatus() {
