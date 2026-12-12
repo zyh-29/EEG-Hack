@@ -35,7 +35,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         warmup = asyncio.create_task(asyncio.to_thread(container.vision.load))
         yield
         warmup.cancel()
-        await container.enrichment.aclose()
 
     app = FastAPI(
         lifespan=lifespan,

@@ -274,10 +274,8 @@ export default function CameraPage() {
                 </div>
                 {health && (
                   <p className="text-[11px] text-subtle">
-                    Detector: <span className="font-mono text-muted">{health.vision_mode}</span> · Location wording:{" "}
-                    <span className="text-muted">
-                      {health.enrichment === "ready" ? health.enrichment_detail : "basic (Claude off)"}
-                    </span>
+                    Detector: <span className="font-mono text-muted">{health.vision_mode}</span>
+                    {health.vision_status !== "ready" && ` (${health.vision_status})`}
                   </p>
                 )}
               </div>

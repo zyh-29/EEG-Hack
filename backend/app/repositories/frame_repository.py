@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-from typing import Any
 
 from supabase import Client
 
@@ -48,12 +46,6 @@ class SQLiteFrameRepository:
         self.db.execute(
             "UPDATE frames SET processing_status = ? WHERE user_id = ? AND id = ?",
             (status, user_id, frame_id),
-        )
-
-    def update_metadata(self, user_id: str, frame_id: str, metadata: dict[str, Any]) -> None:
-        self.db.execute(
-            "UPDATE frames SET metadata = ? WHERE user_id = ? AND id = ?",
-            (json.dumps(metadata), user_id, frame_id),
         )
 
     def delete(self, user_id: str, frame_id: str) -> bool:
@@ -102,11 +94,6 @@ class SupabaseFrameRepository(SupabaseTable):
             .update({"processing_status": status})
             .eq("user_id", user_id)
             .eq("id", frame_id)
-        )
-
-    def update_metadata(self, user_id: str, frame_id: str, metadata: dict[str, Any]) -> None:
-        self.run(
-            self.table().update({"metadata": metadata}).eq("user_id", user_id).eq("id", frame_id)
         )
 
     def delete(self, user_id: str, frame_id: str) -> bool:
