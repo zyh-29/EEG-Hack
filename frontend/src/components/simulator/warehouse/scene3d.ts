@@ -8,7 +8,9 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { BAY_W, DOCKS, FLOOR_H, FLOOR_W, PACK_Y, SKUS } from "./catalog";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { DOCKS, FLOOR_H, FLOOR_W, SKUS } from "./catalog";
+import { buildShell, buildStations, TRUSS_Y, WALL_T, DOOR_H, type DockParts } from "./building3d";
 import {
   buildCameraMount,
   buildForklift,
@@ -17,15 +19,19 @@ import {
   chevronTexture,
   cssColor,
   disposeTree,
+  DOCK_H,
   FLOOR_MARGIN,
+  MAST_FREE,
   paintFloor,
+  setTruckDoors,
   TRAILER_L,
   type ForkliftModel,
   type PersonModel,
   type TruckModel,
 } from "./models3d";
+import { binSlot, buildRacks, P_HEIGHT, R_HEIGHT, rackBox, wx, wz, type RackScene, type Slot } from "./racks3d";
 import { readPalette, type Palette } from "./render";
-import { seenByCamera, stockStatus, type Agent, type Pt, type SimState } from "./sim";
+import { seenByCamera, type Agent, type Pt, type SimState } from "./sim";
 
 export type Preset = "overview" | "iso";
 
@@ -36,54 +42,7 @@ export interface Overlay3D {
   showHidden: boolean;
 }
 
-const wx = (x: number) => x - FLOOR_W / 2;
-const wz = (y: number) => y - FLOOR_H / 2;
-
-/* Rack dimensions (metres) */
-const R_LEVEL = 1.15;
-const R_HEIGHT = 4.7;
-const P_LEVEL = 0.75;
-const P_HEIGHT = 2.4;
-const WALL_H = 3.4;
-const DOOR_H = 2.9;
 const CAM_H = 5.6;
-
-const STATUS_COLOR = { ok: 0x5bb174, low: 0xf0a020, out: 0xe5484d } as const;
-
-interface Slot {
-  /** Centre of the bin on the floor, three.js coords. */
-  cx: number;
-  cz: number;
-  /** Height of the shelf surface. */
-  base: number;
-  height: number;
-  /** Length along the rack, depth across it. */
-  len: number;
-  depth: number;
-  alongX: boolean;
-  pallet: boolean;
-}
-
-/** Bin id -> where it is in 3D. */
-function binSlot(s: SimState, bin: string): Slot | null {
-  const bi = s.geo.bayOfBin.get(bin);
-  if (bi == null) return null;
-  const bay = s.geo.bays[bi];
-  const r = s.layout.racks[bay.rack];
-  const level = Number(bin.slice(bin.lastIndexOf("-") + 1)) || 1;
-  const pallet = r.zone === "R";
-  const base = pallet ? 0.15 + (level - 1) * R_LEVEL : 0.12 + (level - 1) * P_LEVEL;
-  return {
-    cx: wx(bay.x + bay.w / 2),
-    cz: wz(bay.y + bay.h / 2),
-    base,
-    height: pallet ? R_LEVEL - 0.15 : P_LEVEL - 0.1,
-    len: BAY_W,
-    depth: 1,
-    alongX: r.dir === "h",
-    pallet,
-  };
-}
 
 /* ---------- HTML labels ---------- */
 
@@ -149,6 +108,11 @@ interface AgentView {
   y: number;
   heading: number;
   walked: number;
+  /** 0 standing still, 1 full stride. */
+  amp: number;
+  carryW: number;
+  reachW: number;
+  reachUp: number;
   forkY: number;
   init: boolean;
 }
@@ -156,14 +120,18 @@ interface AgentView {
 interface TruckSlot {
   model: TruckModel;
   dock: number;
-  door: THREE.Mesh | null;
+  /** Roll-up door and leveler: 0 closed, 1 open. */
   open: number;
+  /** Trailer swing doors: 0 closed, 1 folded back. */
+  doors: number;
 }
+
+const WHEEL_R = [0.3, 0.3, 0.22, 0.22];
 
 export class Warehouse3D {
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
-  private camera = new THREE.PerspectiveCamera(40, 1, 0.5, 400);
+  private camera = new THREE.PerspectiveCamera(40, 1, 0.3, 400);
   private controls: OrbitControls;
   private labelHost: HTMLDivElement;
   private labels: Labels;
@@ -174,19 +142,21 @@ export class Warehouse3D {
   private height = 0;
   private hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1.6);
   private sun = new THREE.DirectionalLight(0xffffff, 1.6);
+  private envTex: THREE.Texture | null = null;
 
   private staticGroup = new THREE.Group();
   private conesGroup = new THREE.Group();
   private locateGroup = new THREE.Group();
   private dynamicGroup = new THREE.Group();
-  private loads: THREE.InstancedMesh | null = null;
-  private pallets: THREE.InstancedMesh | null = null;
+  private racks: RackScene | null = null;
   private pick: THREE.InstancedMesh | null = null;
-  private doors: THREE.Mesh[] = [];
+  private roof: THREE.Group | null = null;
+  private docks: DockParts[] = [];
+  private occluders: THREE.Box3[] = [];
 
   private agents = new Map<number, AgentView>();
   private trucks: TruckSlot[] = [];
-  private ringGeo = { person: squareGeo(1.1), forklift: squareGeo(2.3) };
+  private ringGeo = { person: squareGeo(1.1), forklift: squareGeo(2.6) };
   private ringMat = new THREE.LineBasicMaterial({ color: 0x1f9d48 });
 
   private builtFor: { sim: SimState; layout: SimState["layout"] } | null = null;
@@ -195,7 +165,6 @@ export class Warehouse3D {
   private contentClock = 0;
   private locateKey = "";
   private locateSku: number | null = null;
-  private highlight: THREE.Object3D | null = null;
   private highlightMat: THREE.MeshBasicMaterial | null = null;
   private routeTex: THREE.CanvasTexture | null = null;
   private beacon: THREE.Object3D | null = null;
@@ -204,12 +173,10 @@ export class Warehouse3D {
   private time = 0;
   private down: { x: number; y: number; t: number } | null = null;
   private raycaster = new THREE.Raycaster();
+  private ray = new THREE.Ray();
   private mq: MediaQueryList;
-  private tmpM = new THREE.Matrix4();
   private tmpV = new THREE.Vector3();
-  private tmpQ = new THREE.Quaternion();
-  private tmpS = new THREE.Vector3();
-  private tmpC = new THREE.Color();
+  private tmpV2 = new THREE.Vector3();
 
   constructor(
     private host: HTMLElement,
@@ -217,6 +184,9 @@ export class Warehouse3D {
   ) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.domElement.className = "block size-full touch-none";
@@ -226,20 +196,34 @@ export class Warehouse3D {
     host.append(this.labelHost);
     this.labels = new Labels(this.labelHost);
 
-    this.sun.position.set(-18, 34, 22);
+    // Soft image-based fill so steel and plastic read as materials.
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const room = new RoomEnvironment();
+    this.envTex = pmrem.fromScene(room, 0.04).texture;
+    room.traverse((o) => {
+      const m = o as THREE.Mesh;
+      m.geometry?.dispose();
+      (m.material as THREE.Material | undefined)?.dispose();
+    });
+    pmrem.dispose();
+    this.scene.environment = this.envTex;
+    this.scene.environmentIntensity = 0.35;
+
+    this.sun.position.set(-16, 34, 20);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
-    Object.assign(this.sun.shadow.camera, { left: -30, right: 30, top: 30, bottom: -30, near: 1, far: 100 });
-    this.sun.shadow.bias = -0.0005;
-    this.sun.shadow.normalBias = 0.04;
+    Object.assign(this.sun.shadow.camera, { left: -30, right: 30, top: 28, bottom: -28, near: 1, far: 100 });
+    this.sun.shadow.bias = -0.0004;
+    this.sun.shadow.normalBias = 0.03;
+    this.sun.shadow.radius = 3;
     this.scene.add(this.hemi, this.sun, this.sun.target);
     this.scene.add(this.staticGroup, this.conesGroup, this.locateGroup, this.dynamicGroup);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.1;
-    this.controls.minDistance = 4;
-    this.controls.maxDistance = 85;
+    this.controls.minDistance = 3;
+    this.controls.maxDistance = 90;
     this.controls.maxPolarAngle = Math.PI * 0.47;
     this.controls.screenSpacePanning = false;
     this.controls.addEventListener("start", this.onStart);
@@ -250,7 +234,8 @@ export class Warehouse3D {
       const model = buildTruck(d.kind === "in" ? 0x2f5fa8 : 0x3d7a4a);
       model.root.visible = false;
       this.dynamicGroup.add(model.root);
-      this.trucks.push({ model, dock: i, door: null, open: d.kind === "out" ? 1 : 0 });
+      const open = d.kind === "out" ? 1 : 0;
+      this.trucks.push({ model, dock: i, open, doors: open });
     });
 
     this.renderer.domElement.addEventListener("pointerdown", this.onDown);
@@ -282,6 +267,8 @@ export class Warehouse3D {
     this.ringGeo.forklift.dispose();
     this.ringMat.dispose();
     this.routeTex?.dispose();
+    this.envTex?.dispose();
+    this.scene.environment = null;
     this.scene.background = null;
     this.renderer.dispose();
     this.renderer.forceContextLoss();
@@ -296,8 +283,8 @@ export class Warehouse3D {
   };
 
   preset(p: Preset, instant = false) {
-    const target = new THREE.Vector3(p === "overview" ? 0 : 1, 0, p === "overview" ? 1 : 1);
-    const pos = p === "overview" ? new THREE.Vector3(0, 54, 22) : new THREE.Vector3(-30, 38, 41);
+    const target = p === "overview" ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 1);
+    const pos = p === "overview" ? new THREE.Vector3(0, 56, 24) : new THREE.Vector3(-31, 36, 40);
     if (instant) {
       this.camera.position.copy(pos);
       this.controls.target.copy(target);
@@ -343,6 +330,18 @@ export class Warehouse3D {
     if (hit?.instanceId != null) this.onPickBay(hit.instanceId);
   };
 
+  /** Is the straight line from a to b blocked by a rack? */
+  private blocked(a: THREE.Vector3, b: THREE.Vector3): boolean {
+    const len = a.distanceTo(b);
+    this.ray.origin.copy(a);
+    this.ray.direction.subVectors(b, a).normalize();
+    for (const box of this.occluders) {
+      const hit = this.ray.intersectBox(box, this.tmpV2);
+      if (hit && hit.distanceTo(a) < len - 0.05) return true;
+    }
+    return false;
+  }
+
   /* ---------- Frame ---------- */
 
   frame(s: SimState, ov: Overlay3D, dt: number) {
@@ -355,11 +354,13 @@ export class Warehouse3D {
     this.contentClock += dt;
     if (this.contentClock >= 0.25) {
       this.contentClock = 0;
-      this.updateContents(s);
+      this.racks?.update(s);
     }
     this.conesGroup.visible = ov.showCones;
     this.updateCamera(dt);
     this.camera.updateMatrixWorld();
+    // The roof frame only gets in the way when looking straight down from high up.
+    if (this.roof) this.roof.visible = this.camera.position.y < 30 || this.camera.position.y < this.camera.position.distanceTo(this.controls.target) * 0.75;
     this.labels.begin();
     this.updateTrucks(s, dt);
     this.updateAgents(s, ov, dt);
@@ -378,7 +379,7 @@ export class Warehouse3D {
     }
     const t = this.controls.target;
     t.x = THREE.MathUtils.clamp(t.x, -FLOOR_W / 2 - 4, FLOOR_W / 2 + 4);
-    t.z = THREE.MathUtils.clamp(t.z, -FLOOR_H / 2 - 6, FLOOR_H / 2 + 6);
+    t.z = THREE.MathUtils.clamp(t.z, -FLOOR_H / 2 - 8, FLOOR_H / 2 + 8);
     t.y = THREE.MathUtils.clamp(t.y, 0, 6);
     this.controls.update();
   }
@@ -387,7 +388,7 @@ export class Warehouse3D {
     const w = this.width;
     const h = this.height;
     for (const c of s.layout.cameras) {
-      this.tmpV.set(wx(c.x + 0.5), CAM_H + 0.9, wz(c.y + 0.5));
+      this.tmpV.set(wx(c.x + 0.5), CAM_H + 0.5, wz(c.y + 0.5));
       this.labels.place(`cam${c.id}`, "cam", `Cam ${c.n}`, this.tmpV, this.camera, w, h);
     }
     if (this.binLabel) this.labels.place("bin", "bin", this.binLabel.text, this.binLabel.pos, this.camera, w, h);
@@ -403,220 +404,41 @@ export class Warehouse3D {
       disposeTree(g);
       g.clear();
     }
-    this.loads = this.pallets = this.pick = null;
-    this.doors = [];
+    this.racks = null;
+    this.pick = null;
     this.locateKey = ""; // slots may have moved
     const dark = pal.dark;
-    this.scene.background = cssColor(pal.bg, dark ? "#000000" : "#f2f2f7");
-    this.hemi.color.set(dark ? 0xb8c4e0 : 0xffffff);
-    this.hemi.groundColor.set(dark ? 0x202024 : 0x8a8478);
-    this.hemi.intensity = dark ? 1.25 : 1.7;
-    this.sun.intensity = dark ? 1.1 : 1.7;
+    const bg = cssColor(pal.bg, dark ? "#000000" : "#f2f2f7");
+    this.scene.background = bg;
+    this.scene.fog = new THREE.Fog(bg, 90, 190);
+    // Cool, slightly blue industrial light; warm-grey bounce from the slab.
+    this.hemi.color.set(dark ? 0xa8b8d8 : 0xeef3ff);
+    this.hemi.groundColor.set(dark ? 0x1d1e22 : 0x857f74);
+    this.hemi.intensity = dark ? 1.0 : 1.35;
+    this.sun.color.set(0xf4f7ff);
+    this.sun.intensity = dark ? 1.4 : 2.3;
+    this.scene.environmentIntensity = dark ? 0.22 : 0.35;
     this.ringMat.color = cssColor(pal.success, "#1f7a35");
 
     const g = this.staticGroup;
-    // Yard (asphalt) under everything, then the painted floor slab.
-    const yard = new THREE.Mesh(
-      new THREE.PlaneGeometry(FLOOR_W + 70, FLOOR_H + 60).rotateX(-Math.PI / 2),
-      new THREE.MeshLambertMaterial({ color: dark ? 0x1d1e21 : 0xa3a5a8 }),
-    );
-    yard.position.y = -0.02;
-    yard.receiveShadow = true;
-    g.add(yard);
     const floorTex = paintFloor(s, pal, this.renderer.capabilities.getMaxAnisotropy());
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(FLOOR_W + FLOOR_MARGIN * 2, FLOOR_H + FLOOR_MARGIN * 2).rotateX(-Math.PI / 2),
-      new THREE.MeshLambertMaterial({ map: floorTex }),
+      new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.62, metalness: 0 }),
     );
     floor.receiveShadow = true;
     g.add(floor);
 
-    this.buildWalls(g, dark);
-    this.buildRacks(s, g);
-    this.buildPackStations(g);
+    const shell = buildShell(dark);
+    g.add(shell.group);
+    this.roof = shell.roof;
+    this.docks = shell.docks;
+    this.racks = buildRacks(s, dark);
+    this.pick = this.racks.pick;
+    g.add(this.racks.group);
+    g.add(buildStations(dark));
     this.buildCameras(s, g, pal);
-  }
-
-  private buildWalls(g: THREE.Group, dark: boolean) {
-    const wallMat = new THREE.MeshLambertMaterial({ color: dark ? 0x2f3035 : 0xe9e7e2 });
-    const trimMat = new THREE.MeshLambertMaterial({ color: dark ? 0x45474e : 0xb9b6ae });
-    const bumperMat = new THREE.MeshLambertMaterial({ color: 0x1a1a1d });
-    const doorMat = new THREE.MeshLambertMaterial({ color: dark ? 0x5a6170 : 0x9aa3b0 });
-    const T = 0.25;
-    const add = (x0: number, x1: number, y0: number, y1: number, h0: number, h1: number, mat = wallMat) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.01, x1 - x0), h1 - h0, Math.max(0.01, y1 - y0)), mat);
-      m.position.set(wx((x0 + x1) / 2), (h0 + h1) / 2, wz((y0 + y1) / 2));
-      m.castShadow = true;
-      m.receiveShadow = true;
-      g.add(m);
-    };
-    for (const kind of ["in", "out"] as const) {
-      const y0 = kind === "in" ? -T : FLOOR_H;
-      const docks = DOCKS.filter((d) => d.kind === kind).sort((a, b) => a.x - b.x);
-      let x = -T;
-      for (const d of docks) {
-        add(x, d.x, y0, y0 + T, 0, WALL_H);
-        add(d.x, d.x + d.width, y0, y0 + T, DOOR_H, WALL_H);
-        add(d.x - 0.05, d.x + 0.12, y0 - 0.1, y0 + T + 0.1, 0, DOOR_H, bumperMat);
-        add(d.x + d.width - 0.12, d.x + d.width + 0.05, y0 - 0.1, y0 + T + 0.1, 0, DOOR_H, bumperMat);
-        x = d.x + d.width;
-      }
-      add(x, FLOOR_W + T, y0, y0 + T, 0, WALL_H);
-    }
-    add(-T, 0, 0, FLOOR_H, 0, WALL_H);
-    add(FLOOR_W, FLOOR_W + T, 0, FLOOR_H, 0, WALL_H);
-    // Coping along the top so the cut-away walls read as walls.
-    add(-T - 0.05, FLOOR_W + T + 0.05, -T - 0.05, 0.05, WALL_H, WALL_H + 0.06, trimMat);
-    add(-T - 0.05, FLOOR_W + T + 0.05, FLOOR_H - 0.05, FLOOR_H + T + 0.05, WALL_H, WALL_H + 0.06, trimMat);
-    // Roll-up doors, animated open when a truck is at the dock.
-    for (const d of DOCKS) {
-      const door = new THREE.Mesh(new THREE.BoxGeometry(d.width - 0.24, 1, 0.08), doorMat);
-      door.position.set(wx(d.x + d.width / 2), DOOR_H / 2, wz(d.kind === "in" ? -T / 2 : FLOOR_H + T / 2));
-      door.castShadow = true;
-      g.add(door);
-      this.doors.push(door);
-    }
-    this.trucks.forEach((t, i) => (t.door = this.doors[i]));
-  }
-
-  private buildRacks(s: SimState, g: THREE.Group) {
-    const frame: { x: number; y: number; z: number; sx: number; sy: number; sz: number; c: number }[] = [];
-    const pickBoxes: { x: number; y: number; z: number; sx: number; sy: number; sz: number }[] = [];
-    const blue = 0x2f5fa8;
-    const orange = 0xe8731c;
-    const grey = 0x8e949d;
-    const deck = 0xc4c8ce;
-    let palletSlots = 0;
-    for (const r of s.layout.racks) {
-      const len = r.bays * BAY_W;
-      const R = r.zone === "R";
-      const H = R ? R_HEIGHT : P_HEIGHT;
-      // (a along the rack, d across it) -> sim (x, y)
-      const at = (a: number, d: number) => (r.dir === "h" ? { x: r.x + a, y: r.y + d } : { x: r.x + d, y: r.y + a });
-      const part = (a: number, d: number, h: number, sa: number, sd: number, sh: number, c: number) => {
-        const p = at(a, d);
-        frame.push({ x: wx(p.x), y: h, z: wz(p.y), sx: r.dir === "h" ? sa : sd, sy: sh, sz: r.dir === "h" ? sd : sa, c });
-      };
-      for (let b = 0; b <= r.bays; b++) {
-        const a = Math.min(len - 0.05, Math.max(0.05, b * BAY_W));
-        for (const d of [0.07, 0.93]) part(a, d, H / 2, 0.08, 0.08, H, R ? blue : grey);
-        for (let k = 0; k < (R ? 4 : 2); k++) part(a, 0.5, 0.4 + k * (R ? 1.15 : 1.0), 0.05, 0.86, 0.04, R ? blue : grey);
-      }
-      for (let b = 0; b < r.bays; b++) {
-        const a = b * BAY_W + BAY_W / 2;
-        const p = at(a, 0.5);
-        pickBoxes.push({ x: wx(p.x), y: H / 2, z: wz(p.y), sx: r.dir === "h" ? BAY_W : 1, sy: H, sz: r.dir === "h" ? 1 : BAY_W });
-        if (R) {
-          palletSlots += 4;
-          for (let l = 1; l <= 4; l++) {
-            const y = 0.1 + (l - 1) * R_LEVEL;
-            for (const d of [0.07, 0.93]) part(a, d, y, BAY_W - 0.1, 0.07, 0.1, orange);
-          }
-        } else {
-          for (let l = 1; l <= 4; l++) part(a, 0.5, 0.1 + (l - 1) * P_LEVEL, BAY_W - 0.08, 0.9, 0.04, deck);
-        }
-      }
-    }
-    const unit = () => new THREE.BoxGeometry(1, 1, 1);
-    const fill = (mesh: THREE.InstancedMesh, list: typeof pickBoxes, colors?: number[]) => {
-      list.forEach((p, i) => {
-        this.tmpM.compose(this.tmpV.set(p.x, p.y, p.z), this.tmpQ.identity(), this.tmpS.set(p.sx, p.sy, p.sz));
-        mesh.setMatrixAt(i, this.tmpM);
-        if (colors) mesh.setColorAt(i, this.tmpC.set(colors[i]));
-      });
-      mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    };
-    if (frame.length) {
-      const fm = new THREE.InstancedMesh(unit(), new THREE.MeshLambertMaterial({ color: 0xffffff }), frame.length);
-      fill(fm, frame, frame.map((f) => f.c));
-      fm.castShadow = true;
-      fm.receiveShadow = true;
-      fm.frustumCulled = false;
-      g.add(fm);
-    }
-    if (pickBoxes.length) {
-      const pm = new THREE.InstancedMesh(unit(), new THREE.MeshBasicMaterial({ visible: false }), pickBoxes.length);
-      fill(pm, pickBoxes);
-      pm.computeBoundingSphere();
-      g.add(pm);
-      this.pick = pm;
-    }
-    const bins = Math.max(1, s.geo.binIds.length);
-    this.loads = new THREE.InstancedMesh(unit(), new THREE.MeshLambertMaterial({ color: 0xffffff }), bins);
-    this.loads.setColorAt(0, this.tmpC.set(0xffffff)); // allocate instanceColor
-    this.loads.count = 0;
-    this.loads.castShadow = true;
-    this.loads.receiveShadow = true;
-    this.loads.frustumCulled = false;
-    this.pallets = new THREE.InstancedMesh(unit(), new THREE.MeshLambertMaterial({ color: 0xa87d4f }), Math.max(1, palletSlots));
-    this.pallets.count = 0;
-    this.pallets.castShadow = true;
-    this.pallets.frustumCulled = false;
-    g.add(this.loads, this.pallets);
-  }
-
-  /** Pallets and boxes on the shelves, sized by how full each bin is and coloured by status. */
-  private updateContents(s: SimState) {
-    const loads = this.loads;
-    const pallets = this.pallets;
-    if (!loads || !pallets) return;
-    let n = 0;
-    let p = 0;
-    for (const st of s.stock) {
-      if (!st.bin) continue;
-      const slot = binSlot(s, st.bin);
-      if (!slot) continue;
-      const status = stockStatus(st);
-      const fill = Math.min(1, st.qty / SKUS[st.sku].max);
-      const sx = (a: number, d: number) => (slot.alongX ? this.tmpS.set(a, 0, d) : this.tmpS.set(d, 0, a));
-      let y = slot.base;
-      if (slot.pallet && p < pallets.instanceMatrix.count) {
-        sx(1.7, 0.95).y = 0.14;
-        this.tmpM.compose(this.tmpV.set(slot.cx, y + 0.07, slot.cz), this.tmpQ.identity(), this.tmpS);
-        pallets.setMatrixAt(p++, this.tmpM);
-        y += 0.14;
-      }
-      const maxH = slot.height - (slot.pallet ? 0.24 : 0.08);
-      const h = status === "out" ? 0.03 : Math.max(0.12, maxH * (0.25 + 0.75 * fill));
-      sx(slot.pallet ? 1.6 : 1.5, slot.pallet ? 0.86 : 0.75).y = h;
-      this.tmpM.compose(this.tmpV.set(slot.cx, y + h / 2, slot.cz), this.tmpQ.identity(), this.tmpS);
-      if (n < loads.instanceMatrix.count) {
-        loads.setMatrixAt(n, this.tmpM);
-        loads.setColorAt(n, this.tmpC.set(STATUS_COLOR[status]));
-        n++;
-      }
-    }
-    loads.count = n;
-    pallets.count = p;
-    loads.instanceMatrix.needsUpdate = true;
-    if (loads.instanceColor) loads.instanceColor.needsUpdate = true;
-    pallets.instanceMatrix.needsUpdate = true;
-  }
-
-  private buildPackStations(g: THREE.Group) {
-    const top = new THREE.MeshLambertMaterial({ color: 0xd8c7a6 });
-    const leg = new THREE.MeshLambertMaterial({ color: 0x55585f });
-    const screen = new THREE.MeshLambertMaterial({ color: 0x1e2026 });
-    const card = new THREE.MeshLambertMaterial({ color: 0xc49a62 });
-    const add = (w: number, h: number, d: number, mat: THREE.Material, x: number, y: number, z: number) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-      m.position.set(x, y, z);
-      m.castShadow = true;
-      m.receiveShadow = true;
-      g.add(m);
-    };
-    for (const d of DOCKS) {
-      if (d.kind !== "out") continue;
-      const cx = wx(d.x + d.width / 2);
-      const cz = wz(PACK_Y + 1.5);
-      add(3, 0.06, 0.8, top, cx, 0.9, cz);
-      for (const sx of [-1.4, 1.4]) add(0.06, 0.88, 0.7, leg, cx + sx, 0.44, cz);
-      add(0.5, 0.32, 0.04, screen, cx - 0.9, 1.15, cz + 0.25);
-      add(0.4, 0.3, 0.35, card, cx + 0.6, 1.08, cz);
-      add(0.3, 0.22, 0.3, card, cx + 1.05, 1.04, cz - 0.1);
-      add(0.35, 0.25, 0.3, card, cx + 0.2, 1.05, cz + 0.05);
-    }
+    this.occluders = s.layout.racks.map(rackBox);
   }
 
   private buildCameras(s: SimState, g: THREE.Group, pal: Palette) {
@@ -633,7 +455,7 @@ export class Warehouse3D {
     });
     const edgeMat = new THREE.LineBasicMaterial({ color: accent, transparent: true, opacity: 0.6 });
     for (const c of s.layout.cameras) {
-      const mount = buildCameraMount();
+      const mount = buildCameraMount(c.fov >= 90, TRUSS_Y - CAM_H - 0.05);
       mount.position.set(wx(c.x + 0.5), CAM_H, wz(c.y + 0.5));
       mount.rotation.y = -(c.angle * Math.PI) / 180;
       const head = mount.getObjectByName("head");
@@ -677,7 +499,7 @@ export class Warehouse3D {
       if (tr.dock == null || (tr.status !== "docked" && tr.status !== "leaving")) continue;
       const left = tr.status === "leaving" ? Math.max(0, tr.leaveAt - s.t) : 12;
       const k = Math.min(1, Math.max(0, (12 - left) / 12));
-      shown.set(tr.dock, { id: tr.id, restock: tr.restock, offset: k * k * 30, note: tr.status === "leaving" ? "leaving" : "unloading" });
+      shown.set(tr.dock, { id: tr.id, restock: tr.restock, offset: k * k * 34, note: tr.status === "leaving" ? "leaving" : "unloading" });
     }
     // A truck due in the next few seconds is shown driving up to the dock it will take.
     for (const tr of s.trucks) {
@@ -685,29 +507,37 @@ export class Warehouse3D {
       const dock = DOCKS.findIndex((d, i) => d.kind === "in" && !shown.has(i));
       if (dock < 0) break;
       const k = Math.max(0, (tr.eta - s.t) / 25);
-      shown.set(dock, { id: tr.id, restock: tr.restock, offset: k * k * 30, note: "arriving" });
+      shown.set(dock, { id: tr.id, restock: tr.restock, offset: k * k * 34, note: "arriving" });
     }
-    const T = 0.25;
+    const T = WALL_T;
+    const kd = Math.min(1, dt * 3);
     for (const slot of this.trucks) {
       const d = DOCKS[slot.dock];
       const info = d.kind === "out" ? { id: "", restock: false, offset: 0, note: "" } : shown.get(slot.dock);
       const root = slot.model.root;
-      root.visible = !!info && info.offset < 28;
-      const atDoor = !!info && info.offset < 2;
-      slot.open += ((atDoor ? 1 : 0) - slot.open) * Math.min(1, dt * 3);
-      if (slot.door) {
-        const h = Math.max(0.35, DOOR_H * (1 - slot.open));
-        slot.door.scale.y = h;
-        slot.door.position.y = DOOR_H - h / 2;
+      root.visible = !!info && info.offset < 32;
+      const atDoor = !!info && info.offset < 1.5;
+      slot.open += ((atDoor ? 1 : 0) - slot.open) * kd;
+      const parts = this.docks[slot.dock];
+      if (parts) {
+        const h = Math.max(0.3, DOOR_H * (1 - slot.open));
+        parts.door.scale.y = h;
+        parts.door.position.y = DOOR_H - h / 2;
+        const map = (parts.door.material as THREE.MeshStandardMaterial).map;
+        if (map) map.repeat.y = h / 1.2;
+        parts.lip.rotation.x = parts.out * (Math.PI / 2) * (1 - slot.open);
       }
       if (!info || !root.visible) continue;
+      // Drivers open the swing doors before backing in.
+      slot.doors += ((info.offset < 12 ? 1 : 0) - slot.doors) * Math.min(1, dt * 1.5);
+      setTruckDoors(slot.model, slot.doors);
       const inbound = d.kind === "in";
-      const z0 = inbound ? wz(-T) - 0.25 - info.offset : wz(FLOOR_H + T) + 0.25 + info.offset;
-      root.position.set(wx(d.x + d.width / 2), 0, z0);
+      const z0 = inbound ? wz(-T) - 0.3 - info.offset : wz(FLOOR_H + T) + 0.3 + info.offset;
+      root.position.set(wx(d.x + d.width / 2), -DOCK_H, z0);
       root.rotation.y = inbound ? Math.PI : 0;
       slot.model.stripe.color.set(info.restock ? 0x0071e3 : inbound ? 0x8a8f99 : 0x3d7a4a);
       if (inbound) {
-        this.tmpV.set(root.position.x, 4.2, z0 - TRAILER_L / 2);
+        this.tmpV.set(root.position.x, 3.6, z0 - TRAILER_L * 0.35);
         this.labels.place(`truck${slot.dock}`, "truck", `${info.id}${info.restock ? " · restock" : ""} · ${info.note}`, this.tmpV, this.camera, this.width, this.height);
       }
     }
@@ -719,28 +549,58 @@ export class Warehouse3D {
     let v = this.agents.get(a.id);
     if (v && v.kind === a.kind) return v;
     if (v) {
-      this.dynamicGroup.remove(v.root);
+      this.dynamicGroup.remove(v.root, v.ring);
       disposeTree(v.root);
     }
     const person = a.kind === "person" ? buildPerson(a.id) : undefined;
-    const fork = a.kind === "forklift" ? buildForklift() : undefined;
+    const fork = a.kind === "forklift" ? buildForklift(a.id) : undefined;
     const model = (person ?? fork)!;
     const ring = new THREE.LineLoop(this.ringGeo[a.kind], this.ringMat);
     ring.position.y = 0.04;
     const root = new THREE.Group();
     root.add(model.root);
     this.dynamicGroup.add(root, ring);
-    v = { kind: a.kind, person, fork, root, materials: model.materials, ring, x: a.x, y: a.y, heading: a.heading, walked: 0, forkY: 0.1, init: false };
+    v = {
+      kind: a.kind,
+      person,
+      fork,
+      root,
+      materials: model.materials,
+      ring,
+      x: a.x,
+      y: a.y,
+      heading: a.heading,
+      walked: 0,
+      amp: 0,
+      carryW: 0,
+      reachW: 0,
+      reachUp: 0,
+      forkY: 0.1,
+      init: false,
+    };
     this.agents.set(a.id, v);
     return v;
+  }
+
+  /** The bin an agent is working at right now (taking from or putting into), if any. */
+  private workSlot(s: SimState, a: Agent): Slot | null {
+    const t = a.task;
+    if (!t || !((a.phase === "load" && t.kind === "pick") || (a.phase === "unload" && t.kind === "putaway"))) return null;
+    const bin = s.stock[t.sku]?.bin;
+    return bin ? binSlot(s, bin) : null;
   }
 
   private updateAgents(s: SimState, ov: Overlay3D, dt: number) {
     const live = new Set<number>();
     const k = 1 - Math.exp(-dt * 12);
+    const kp = Math.min(1, dt * 6);
     for (const a of s.agents) {
       live.add(a.id);
       const v = this.agentView(a);
+      const work = this.workSlot(s, a);
+      // Face the shelf while working at it; otherwise face the way the sim says.
+      let heading = a.heading;
+      if (work) heading = Math.atan2(work.cz - wz(a.y), work.cx - wx(a.x));
       // Smooth the 10 Hz sim steps into continuous motion.
       const jump = Math.hypot(a.x - v.x, a.y - v.y);
       const px = v.x;
@@ -748,17 +608,19 @@ export class Warehouse3D {
       if (!v.init || jump > 3) {
         v.x = a.x;
         v.y = a.y;
-        v.heading = a.heading;
+        v.heading = heading;
         v.init = true;
       } else {
         v.x += (a.x - v.x) * k;
         v.y += (a.y - v.y) * k;
-        let dh = a.heading - v.heading;
+        let dh = heading - v.heading;
         dh = Math.atan2(Math.sin(dh), Math.cos(dh));
-        v.heading += dh * Math.min(1, k * 1.2);
+        v.heading += dh * Math.min(1, k * 0.8);
       }
       const moved = Math.hypot(v.x - px, v.y - py);
       v.walked += moved;
+      const moving = dt > 0 && moved / dt > 0.15;
+      v.amp += ((moving ? 1 : 0) - v.amp) * kp;
       const cam = seenByCamera(s.layout, s.geo, a.x, a.y);
       const visible = cam != null || ov.showHidden;
       v.root.visible = visible;
@@ -771,31 +633,13 @@ export class Warehouse3D {
       v.root.rotation.y = -v.heading;
       v.ring.position.x = wx(v.x);
       v.ring.position.z = wz(v.y);
-      if (v.person) {
-        const walking = moved > 0.002;
-        const swing = walking ? Math.sin(v.walked * 5.5) * 0.55 : 0;
-        v.person.legs[0].rotation.z = swing;
-        v.person.legs[1].rotation.z = -swing;
-        const carrying = a.carrying > 0;
-        v.person.carry.visible = carrying;
-        v.person.arms[0].rotation.z = carrying ? 1.1 : -swing * 0.8;
-        v.person.arms[1].rotation.z = carrying ? 1.1 : swing * 0.8;
-      } else if (v.fork) {
-        let target = a.carrying > 0 ? 0.3 : 0.08;
-        const t = a.task;
-        if (t && ((a.phase === "load" && t.kind === "pick") || (a.phase === "unload" && t.kind === "putaway"))) {
-          const bin = s.stock[t.sku].bin;
-          const slot = bin ? binSlot(s, bin) : null;
-          if (slot) target = slot.base + 0.02;
-        }
-        v.forkY += (target - v.forkY) * Math.min(1, dt * 2.5);
-        v.fork.carriage.position.y = v.forkY;
-        v.fork.load.visible = a.carrying > 0;
-        for (const w of v.fork.wheels) w.rotation.z = -v.walked / 0.2;
-      }
+      if (v.person) this.posePerson(v, v.person, a, work, kp);
+      else if (v.fork) this.poseForklift(v, v.fork, a, work, dt, moving);
       if (cam != null) {
-        this.tmpV.set(wx(v.x), a.kind === "forklift" ? 2.5 : 2.05, wz(v.y));
-        this.labels.place(`agent${a.id}`, "agent", `${a.kind} #${a.id}`, this.tmpV, this.camera, this.width, this.height);
+        this.tmpV.set(wx(v.x), a.kind === "forklift" ? 2.7 : 2.1, wz(v.y));
+        if (!this.blocked(this.tmpV, this.camera.position)) {
+          this.labels.place(`agent${a.id}`, "agent", `${a.kind} #${a.id}`, this.tmpV, this.camera, this.width, this.height);
+        }
       }
     }
     for (const [id, v] of this.agents) {
@@ -804,6 +648,46 @@ export class Warehouse3D {
       disposeTree(v.root);
       this.agents.delete(id);
     }
+  }
+
+  private posePerson(v: AgentView, p: PersonModel, a: Agent, work: Slot | null, kp: number) {
+    const carrying = a.carrying > 0;
+    v.carryW += ((carrying && !work ? 1 : 0) - v.carryW) * kp;
+    v.reachW += ((work ? 1 : 0) - v.reachW) * kp;
+    if (work) v.reachUp = THREE.MathUtils.clamp((work.base + 0.25 - 0.6) / 1.2, 0, 1);
+    p.carry.visible = carrying;
+    const ph = (v.walked / 1.35) * Math.PI * 2;
+    const amp = v.amp;
+    for (let i = 0; i < 2; i++) {
+      const pi = ph + i * Math.PI;
+      p.hips[i].rotation.z = Math.sin(pi) * 0.42 * amp;
+      p.knees[i].rotation.z = -Math.max(0, Math.cos(pi)) * 0.8 * amp - 0.04;
+      // Arms: swing while walking, hold the carton in front, or reach into the shelf
+      const swing = -Math.sin(pi) * 0.38 * amp * (1 - v.carryW);
+      const reach = 1.0 + v.reachUp * 1.4 + Math.sin(this.time * 4 + i * 1.7) * 0.12;
+      const sh = swing * (1 - v.reachW) + v.carryW * 0.45 * (1 - v.reachW) + v.reachW * reach;
+      const el = (0.22 + 0.12 * amp) * (1 - v.carryW) * (1 - v.reachW) + v.carryW * 1.15 * (1 - v.reachW) + v.reachW * (0.35 - v.reachUp * 0.2);
+      p.shoulders[i].rotation.z = sh;
+      p.elbows[i].rotation.z = el;
+    }
+    p.body.position.y = Math.abs(Math.sin(ph)) * 0.035 * amp;
+    // Carton travels with the hands when reaching to put it on the shelf
+    if (carrying) {
+      const up = v.reachW * (0.15 + v.reachUp * 0.6);
+      p.carry.position.set(0.32 + v.reachW * 0.12, 1.1 + up, 0);
+    }
+  }
+
+  private poseForklift(v: AgentView, f: ForkliftModel, a: Agent, work: Slot | null, dt: number, moving: boolean) {
+    let target = a.carrying > 0 ? 0.25 : 0.1;
+    if (work) target = work.base + 0.1;
+    v.forkY += (target - v.forkY) * Math.min(1, dt * 2.2);
+    f.carriage.position.y = v.forkY;
+    f.inner.position.y = Math.max(0, v.forkY - MAST_FREE);
+    f.load.visible = a.carrying > 0;
+    f.wheels.forEach((w, i) => (w.rotation.z = -v.walked / WHEEL_R[i]));
+    const busy = moving || Math.abs(target - v.forkY) > 0.03;
+    f.beacon.emissiveIntensity = busy ? (Math.sin(this.time * 14) > 0 ? 3 : 0.2) : 0.35;
   }
 
   /* ---------- Locate ---------- */
@@ -821,12 +705,38 @@ export class Warehouse3D {
     if (this.beacon) this.beacon.position.y = this.beacon.userData.y + Math.sin(this.time * 3) * 0.15;
   }
 
+  /** A camera position that sees the bin's face from its aisle with nothing in between. */
+  private viewFor(slot: Slot): { pos: THREE.Vector3; target: THREE.Vector3 } {
+    const target = new THREE.Vector3(slot.cx + slot.nx * 0.5, slot.base + slot.height / 2, slot.cz + slot.nz * 0.5);
+    const from = target.clone().add(new THREE.Vector3(slot.nx * 0.1, 0, slot.nz * 0.1));
+    const tx = -slot.nz;
+    const tz = slot.nx;
+    const cands: { pos: THREE.Vector3; score: number }[] = [];
+    for (const azDeg of [0, 20, -20, 40, -40, 60, -60, 75, -75, 85, -85]) {
+      for (const elDeg of [35, 45, 55, 65, 75]) {
+        for (const dist of [10, 13, 8]) {
+          const az = (azDeg * Math.PI) / 180;
+          const el = (elDeg * Math.PI) / 180;
+          const hx = slot.nx * Math.cos(az) + tx * Math.sin(az);
+          const hz = slot.nz * Math.cos(az) + tz * Math.sin(az);
+          const pos = new THREE.Vector3(target.x + hx * Math.cos(el) * dist, target.y + Math.sin(el) * dist, target.z + hz * Math.cos(el) * dist);
+          // Prefer square-on, 40-50 degrees down, about 10 m away.
+          const score = (Math.abs(azDeg) / 90) * 1.0 + (Math.abs(elDeg - 45) / 45) * 0.8 + (Math.abs(dist - 10) / 10) * 0.3;
+          cands.push({ pos, score });
+        }
+      }
+    }
+    cands.sort((p, q) => p.score - q.score);
+    for (const c of cands) if (!this.blocked(from, c.pos)) return { pos: c.pos, target };
+    return { pos: new THREE.Vector3(target.x + slot.nx * 3, target.y + 18, target.z + slot.nz * 3), target };
+  }
+
   private buildLocate(s: SimState, sku: number | null, bin: string | null, route: Pt[] | null) {
     disposeTree(this.locateGroup);
     this.locateGroup.clear();
     this.routeTex?.dispose();
     this.routeTex = null;
-    this.highlight = this.beacon = null;
+    this.beacon = null;
     this.highlightMat = null;
     this.binLabel = null;
     const changedSku = sku !== this.locateSku;
@@ -841,19 +751,18 @@ export class Warehouse3D {
     const sx = slot.alongX ? slot.len : slot.depth;
     const sz = slot.alongX ? slot.depth : slot.len;
     const boxGeo = new THREE.BoxGeometry(sx + 0.12, slot.height, sz + 0.12);
-    this.highlightMat = new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.4, depthWrite: false });
+    this.highlightMat = new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.4, depthWrite: false, toneMapped: false });
     const hl = new THREE.Mesh(boxGeo, this.highlightMat);
-    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(boxGeo), new THREE.LineBasicMaterial({ color: accent }));
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(boxGeo), new THREE.LineBasicMaterial({ color: accent, toneMapped: false }));
     const cy = slot.base + slot.height / 2;
     hl.position.set(slot.cx, cy, slot.cz);
     edges.position.copy(hl.position);
     hl.renderOrder = edges.renderOrder = 3;
     this.locateGroup.add(hl, edges);
-    this.highlight = hl;
 
     // Arrow bobbing above the rack
     const top = (slot.pallet ? R_HEIGHT : P_HEIGHT) + 0.9;
-    const arrow = new THREE.Mesh(new THREE.ConeGeometry(0.35, 0.8, 4).rotateX(Math.PI), new THREE.MeshBasicMaterial({ color: accent }));
+    const arrow = new THREE.Mesh(new THREE.ConeGeometry(0.35, 0.8, 4).rotateX(Math.PI), new THREE.MeshBasicMaterial({ color: accent, toneMapped: false }));
     arrow.position.set(slot.cx, top, slot.cz);
     arrow.userData.y = top;
     const stem = new THREE.Mesh(
@@ -894,13 +803,22 @@ export class Warehouse3D {
       geo.setIndex(idx);
       const ribbon = new THREE.Mesh(
         geo,
-        new THREE.MeshBasicMaterial({ map: this.routeTex, transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
+        new THREE.MeshBasicMaterial({
+          map: this.routeTex,
+          transparent: true,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -4,
+          polygonOffsetUnits: -4,
+          toneMapped: false,
+        }),
       );
       ribbon.renderOrder = 4;
       this.locateGroup.add(ribbon);
       const end = route[route.length - 1];
       const start = route[0];
-      const ringMat = new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide });
+      const ringMat = new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
       for (const [p, r0, r1] of [
         [end, 0.32, 0.5],
         [start, 0.25, 0.42],
@@ -912,23 +830,8 @@ export class Warehouse3D {
       }
     }
 
-    // Fly the camera to it, looking from the aisle side.
-    if (changedSku) {
-      const bi = s.geo.bayOfBin.get(bin);
-      const bay = bi != null ? s.geo.bays[bi] : null;
-      let dx = 0;
-      let dz = 1;
-      if (bay?.access) {
-        dx = wx(bay.access.x + 0.5) - slot.cx;
-        dz = wz(bay.access.y + 0.5) - slot.cz;
-        const l = Math.hypot(dx, dz) || 1;
-        dx /= l;
-        dz /= l;
-      }
-      const target = new THREE.Vector3(slot.cx, cy, slot.cz);
-      const pos = new THREE.Vector3(slot.cx + dx * 8 - dz * 3, cy + 12, slot.cz + dz * 8 + dx * 3);
-      this.flight = { pos, target };
-    }
+    // Fly the camera to it, from the aisle side with a clear line of sight.
+    if (changedSku) this.flight = this.viewFor(slot);
   }
 }
 
@@ -938,4 +841,3 @@ function squareGeo(size: number): THREE.BufferGeometry {
   g.setAttribute("position", new THREE.Float32BufferAttribute([-h, 0, -h, h, 0, -h, h, 0, h, -h, 0, h], 3));
   return g;
 }
-
