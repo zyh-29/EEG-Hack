@@ -4,6 +4,7 @@
  */
 
 import { DOCKS, FLOOR_H, FLOOR_W, PRESET_LAYOUT, rackLabel, SKUS, YARD_H, ZONE_INFO, type Camera, type Layout, type Rack, type Zone } from "./catalog";
+import { Warehouse3D, type Preset } from "./scene3d";
 import { cameraHandle, drawScene, PAD, readPalette, WORLD_H, WORLD_W, type Palette, type View } from "./render";
 import {
   applyLayout,
@@ -25,6 +26,7 @@ const STORAGE_KEY = "recall.simulator.warehouse.layout.v2";
 const SNAPSHOT_MS = 250;
 
 export type Mode = "run" | "draw";
+export type ViewKind = "3d" | "2d";
 export type Tool = "select" | "rack" | "shelf" | "camera";
 export type Selection = { kind: "rack" | "camera"; id: string } | null;
 
@@ -78,6 +80,10 @@ export interface Snapshot {
   showCones: boolean;
   showHidden: boolean;
   customLayout: boolean;
+  /** 3D or 2D, as picked; Draw mode always shows 2D. */
+  view: ViewKind;
+  /** False if this browser can't do WebGL; then only 2D is offered. */
+  webgl: boolean;
 }
 
 function isLayout(v: unknown): v is Layout {
@@ -111,6 +117,9 @@ export class WarehouseEngine {
   private showHidden = true;
   private invalid = false;
   private customLayout = false;
+  private viewKind: ViewKind = "3d";
+  private webgl = true;
+  private r3d: Warehouse3D | null = null;
 
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
@@ -203,12 +212,34 @@ export class WarehouseEngine {
     };
   }
 
+  /** Render the 3D view into this element. Falls back to 2D if WebGL fails. */
+  attach3d(host: HTMLElement): () => void {
+    try {
+      this.r3d = new Warehouse3D(host, (bay) => this.pickBay(bay));
+    } catch {
+      this.r3d = null;
+      this.webgl = false;
+      this.viewKind = "2d";
+      this.emit();
+      return () => {};
+    }
+    return () => {
+      this.r3d?.dispose();
+      this.r3d = null;
+    };
+  }
+
+  private shows3d() {
+    return this.viewKind === "3d" && this.mode === "run" && this.r3d != null;
+  }
+
   private loop = () => {
     this.raf = requestAnimationFrame((now) => {
       const dt = this.last ? Math.min(0.1, (now - this.last) / 1000) : 0;
       this.last = now;
       if (this.sim && !this.paused && this.mode === "run") tick(this.sim, dt * this.speed);
-      this.draw();
+      if (this.shows3d()) this.draw3d(dt);
+      else this.draw();
       if (now - this.lastEmit > SNAPSHOT_MS) {
         this.lastEmit = now;
         if (!this.paused && this.mode === "run") this.emit();
@@ -217,8 +248,30 @@ export class WarehouseEngine {
     });
   };
 
+  private draw3d(dt: number) {
+    if (!this.sim || !this.r3d) return;
+    const route = this.selectedSku != null ? routeToSku(this.sim, this.selectedSku) : null;
+    try {
+      this.r3d.frame(
+        this.sim,
+        { selectedSku: this.selectedSku, route: route?.path ?? null, showCones: this.showCones, showHidden: this.showHidden },
+        dt,
+      );
+    } catch (err) {
+      // Never let the 3D view take the whole simulator down: fall back to 2D.
+      console.error("Warehouse 3D view failed; switching to 2D", err);
+      this.r3d.dispose();
+      this.r3d = null;
+      this.webgl = false;
+      this.viewKind = "2d";
+      this.emit();
+    }
+  }
+
   private draw() {
     if (!this.ctx || !this.sim || !this.canvas) return;
+    // Hidden (e.g. while the 3D view is showing): nothing to draw into.
+    if (this.view.width <= 0 || this.view.height <= 0 || this.canvas.width === 0 || this.canvas.height === 0) return;
     if (!this.palette) this.palette = readPalette(this.canvas);
     const route = this.mode === "run" && this.selectedSku != null ? routeToSku(this.sim, this.selectedSku) : null;
     drawScene(this.ctx, this.sim, this.view, this.palette, {
@@ -296,6 +349,8 @@ export class WarehouseEngine {
       showCones: this.showCones,
       showHidden: this.showHidden,
       customLayout: this.customLayout,
+      view: this.webgl ? this.viewKind : "2d",
+      webgl: this.webgl,
     };
     for (const fn of this.listeners) fn();
   }
@@ -318,6 +373,24 @@ export class WarehouseEngine {
     this.drag = null;
     this.invalid = false;
     this.emit();
+  }
+
+  setView(v: ViewKind) {
+    this.viewKind = this.webgl ? v : "2d";
+    this.emit();
+  }
+
+  /** Move the 3D camera to a preset view. */
+  preset(p: Preset) {
+    this.r3d?.preset(p);
+  }
+
+  /** A shelf bay was tapped in 3D: show what's in it. */
+  private pickBay(index: number) {
+    const bay = this.sim?.geo.bays[index];
+    if (!this.sim || !bay) return;
+    const st = this.sim.stock.find((x) => x.bin && bay.binIds.includes(x.bin));
+    this.selectSku(st ? st.sku : null);
   }
 
   setTool(t: Tool) {
