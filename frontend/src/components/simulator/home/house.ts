@@ -203,10 +203,10 @@ export const FURNITURE: Furniture[] = [
   { id: "nightr", floor: 2, room: "primary", kind: "table", rect: r(52.4, 1.5, 2, 2), surface: "on the right nightstand" },
   { id: "dresser", floor: 2, room: "primary", kind: "counter", rect: r(44, 16, 8, 1.6), surface: "on the dresser" },
   // Primary bath
-  { id: "pvanity", floor: 2, room: "primarybath", kind: "counter", rect: r(41, 28, 8, 1.6), surface: "on the primary bath vanity" },
+  { id: "pvanity", floor: 2, room: "primarybath", kind: "counter", rect: r(40.4, 20.5, 1.7, 7.5), surface: "on the primary bath vanity" },
   { id: "ptub", floor: 2, room: "primarybath", kind: "tub", rect: r(50, 20, 5.5, 9) },
   // Shared bath
-  { id: "kbvanity", floor: 2, room: "kidsbath", kind: "counter", rect: r(12.5, 17, 2, 5), surface: "on the shared bath vanity" },
+  { id: "kbvanity", floor: 2, room: "kidsbath", kind: "counter", rect: r(18.2, 18.4, 1.7, 5.2), surface: "on the shared bath vanity" },
   { id: "kbtub", floor: 2, room: "kidsbath", kind: "tub", rect: r(12.5, 25, 7, 4.5) },
   // Hall
   { id: "halltable", floor: 2, room: "hall", kind: "table", rect: r(28, 12.3, 4, 1.1), surface: "on the hall table" },

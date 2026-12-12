@@ -75,7 +75,7 @@ function mats(k: Kit): Mats {
     fabric2: k.mat(0x8ea1b0, { rough: 0.95 }),
     linen: k.mat(0xf4f1ea, { rough: 0.9 }),
     glass: k.mat(0xa9c6da, { rough: 0.05, metal: 0.1, transparent: 0.35 }),
-    mirror: k.mat(0xcfdde6, { rough: 0.04, metal: 0.85 }),
+    mirror: k.mat(0xdfe9ef, { rough: 0.05, metal: 0.6 }),
     lampshade: k.mat(0xf6ecd8, { rough: 0.9, emissive: 0.35 }),
   };
 }
@@ -498,8 +498,6 @@ function piece(k: Kit, m: Mats, f: Furniture, W: number, D: number, g: THREE.Gro
       k.box(g, 0.07, 0.07, 0.4, 0, 2.3, -D / 2 + 0.3, m.chrome);
       if (f.id === "kbtub") {
         // shower: head, rod and a curtain along the open side
-        k.cyl(g, 0.04, 0.04, 6.6, 0, 0, -D / 2 + 0.08, m.chrome, 8);
-        k.cyl(g, 0.25, 0.15, 0.1, 0, 6.3, -D / 2 + 0.35, m.chrome, 14);
         k.box(g, W, 0.05, 0.05, 0, 6.9, D / 2 - 0.2, m.chrome);
         k.box(g, W * 0.45, 5.2, 0.04, -W * 0.27, 1.65, D / 2 - 0.2, k.mat(0x9fd2c9, { rough: 0.9, transparent: 0.85 }));
       } else {
@@ -643,7 +641,7 @@ function decor(k: Kit, m: Mats, floor: FloorId, g: THREE.Object3D) {
     const [qx, qz] = at(33, 23.75);
     rug(k, g, qx, qz, 9, 6.5, 0x9fd29a, 0x4f9a4a);
     const [hx, hz] = at(26, 14);
-    rug(k, g, hx, hz, 12, 2.4, 0x8a7a68, 0x5a4a3a);
+    rug(k, g, hx, hz, 12, 2.4, 0xb59a78, 0x7a5f45);
     const [bx, bz] = at(54.6, 16.5);
     plant(k, g, bx, 0, bz, 0.9);
     // landing: a reading chair by the window

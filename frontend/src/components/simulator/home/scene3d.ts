@@ -9,6 +9,7 @@
  */
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { buildModel, disposeTree, fade } from "@/lib/space/models";
 import { CAMERAS, FLOOR2_Y, PLAN_H, PLAN_W, STAIR, roomAt, stairHeight, type Camera as HouseCamera, type FloorId } from "./house";
 import { ITEMS, PEOPLE, formatClock, type Knowledge, type SimState } from "./sim";
@@ -91,6 +92,7 @@ export class HouseScene {
   private stairs: THREE.Group;
   private roof: THREE.Group;
   private lawn: THREE.MeshStandardMaterial;
+  private envMap: THREE.Texture;
   private themed: { mat: THREE.MeshBasicMaterial | THREE.MeshStandardMaterial | THREE.LineBasicMaterial | THREE.LineDashedMaterial; key: "accent" | "danger" | "warning" }[] = [];
   private occluders: THREE.Mesh[] = [];
   private labels: Label[] = [];
@@ -128,7 +130,7 @@ export class HouseScene {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -158,6 +160,14 @@ export class HouseScene {
     });
 
     this.buildLights();
+    // A procedural studio environment, so metal, glass and mirrors have something to reflect.
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const room = new RoomEnvironment();
+    this.envMap = pmrem.fromScene(room, 0.04).texture;
+    room.dispose();
+    pmrem.dispose();
+    this.scene.environment = this.envMap;
+    this.scene.environmentIntensity = 0.45;
     const M = makeMaterials(this.kit);
     this.lawn = new THREE.MeshStandardMaterial({ roughness: 1 });
     const { site, ground } = buildSite(this.kit, M, this.lawn);
@@ -315,6 +325,7 @@ export class HouseScene {
     disposeTree(this.scene);
     this.kit.dispose();
     this.figKit.dispose();
+    this.envMap.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
     canvas.remove();
@@ -531,7 +542,7 @@ export class HouseScene {
   // ---------- Lights ----------
 
   private buildLights() {
-    this.scene.add(new THREE.HemisphereLight(0xe3ecf7, 0x8a7f6c, 1.35));
+    this.scene.add(new THREE.HemisphereLight(0xe3ecf7, 0x8a7f6c, 0.9));
     const sun = new THREE.DirectionalLight(0xfff3e2, 2.6);
     sun.position.set(-38, 80, 46);
     sun.castShadow = true;

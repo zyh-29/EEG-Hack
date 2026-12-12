@@ -296,7 +296,7 @@ export function buildFloor(k: Kit, M: Materials, floor: FloorId): FloorBuild {
     solid(full, cur, b, 0, extH);
     solid(cut, a, b, 0, CUT_H);
     // The cut top reads as a section: a dark cap.
-    along(k, cut, seg.horizontal, seg.at, s, a, b, CUT_H, CUT_H + 0.02, -EXT_IN, EXT_OUT, k.mat(0x4a4744, { rough: 0.9 }));
+    along(k, cut, seg.horizontal, seg.at, s, a, b, CUT_H, CUT_H + 0.02, -EXT_IN, EXT_OUT, k.mat(0x8f8a84, { rough: 0.9 }));
   }
 
   // ----- Doors -----
@@ -389,7 +389,7 @@ export function buildFloor(k: Kit, M: Materials, floor: FloorId): FloorBuild {
     const sub = WATCHED.has(room.id) ? null : room.privacy ? "not watched · private" : "not watched";
     const { tex, aspect } = floorLabelTexture(room.name, sub);
     k.tex(tex);
-    const h = sub ? 1.9 : 1.25;
+    const h = sub ? 2.7 : 1.8;
     const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 });
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(h * aspect, h).rotateX(-Math.PI / 2), mat);
     mesh.position.set(wx(at[0]), 0.06, wz(at[1]));

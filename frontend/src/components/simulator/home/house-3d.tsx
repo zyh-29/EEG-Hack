@@ -33,12 +33,15 @@ export function House3D({
     let scene: HouseScene;
     try {
       scene = new HouseScene(el, readPalette(el), (id) => pick.current(id));
-    } catch {
+    } catch (err) {
+      console.error(err);
       // No WebGL (old phone, blocked GPU): the 2D plan still works.
       queueMicrotask(() => setFailed(true));
       return;
     }
     sceneRef.current = scene;
+    // Dev only: lets screenshot scripts frame the camera.
+    if (process.env.NODE_ENV !== "production") (window as unknown as { __house?: HouseScene }).__house = scene;
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const onTheme = () => scene.setTheme(readPalette(el));
     mq.addEventListener("change", onTheme);
