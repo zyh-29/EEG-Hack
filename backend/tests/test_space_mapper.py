@@ -96,3 +96,40 @@ def test_a_new_picture_follows_the_network():
     placed = m._place("phone", textured_view(2, x=1.0), [anchor], True)
     assert placed is not None and placed.moving
     assert placed.view.c2w[0, 3] == pytest.approx(1.0)
+
+
+def turned(angle: float, position: tuple[float, float, float]) -> np.ndarray:
+    c, s = np.cos(angle), np.sin(angle)
+    pose = np.eye(4)
+    pose[:3, :3] = [[c, 0, s], [0, 1, 0], [-s, 0, c]]
+    pose[:3, 3] = position
+    return pose
+
+
+def test_a_piece_mapped_while_lost_joins_where_it_belongs():
+    """The same image placed in a piece and in the main map tells where the piece
+    goes: its keyframes move by that shift, turn and scale."""
+    main = SpaceMap(FakeModel(), clock=lambda: 0.0)  # type: ignore[arg-type]
+    piece = SpaceMap(FakeModel(), clock=lambda: 0.0, pieces=False)  # type: ignore[arg-type]
+    # In the piece, the shared image is at the origin and another keyframe 1 unit along x.
+    shared = textured_view(1)
+    other = textured_view(2, x=1.0)
+    piece.keyframes = [Keyframe("m", shared, 0.0, 0), Keyframe("m", other, 0.0, 1)]
+    # In the main map the same image sits turned by 90 degrees at (3, 0, 4), with
+    # depths twice as large: the piece is in half-size units.
+    here = View(shared.image, shared.depth * 2, shared.conf, K, turned(np.pi / 2, (3.0, 0.0, 4.0)))
+    assert main._join(piece, shared, here)
+    moved = main.keyframes[1].view
+    assert np.allclose(moved.c2w[:3, 3], [3.0, 0.0, 2.0])  # 1 unit of x -> 2 m, turned onto -z
+    assert np.allclose(moved.depth, 4.0)
+    assert len(main._ties) == 1  # the piece's keyframes stay tied together
+
+
+def test_a_piece_without_shared_surface_is_not_joined():
+    main = SpaceMap(FakeModel(), clock=lambda: 0.0)  # type: ignore[arg-type]
+    piece = SpaceMap(FakeModel(), clock=lambda: 0.0, pieces=False)  # type: ignore[arg-type]
+    view = textured_view(1)
+    piece.keyframes = [Keyframe("m", view, 0.0, 0)]
+    blank = View(view.image, np.zeros((240, 320)), view.conf, K, np.eye(4))
+    assert not main._join(piece, view, blank)
+    assert not main.keyframes

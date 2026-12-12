@@ -40,6 +40,9 @@ from app.services.space.geometry_model import GeometryModel, View
 
 logger = logging.getLogger(__name__)
 
+PIECE_AFTER_LOST_SECONDS = 30.0  # start a piece only for a camera that was on the map recently
+MAX_PIECE_KEYFRAMES = 24
+PIECE_JOIN_TRIES = 3  # rounds back on the map in which the piece must recognize the same image
 MAX_KEYFRAMES = 60  # about one whole room
 MAX_VIEWS = 8  # per network pass
 MAX_ALIGN_ERROR = 0.12  # median alignment error (fraction of range) to trust a pass
@@ -65,6 +68,14 @@ class CameraImage:
     device_id: str
     image: Image.Image
     people: list[tuple[float, float, float, float]] = field(default_factory=list)  # x, y, w, h (0-1)
+
+
+@dataclass
+class Piece:
+    """Keyframes mapped while a camera was lost, not yet joined to the main map."""
+
+    map: SpaceMap
+    tries: int = 0
 
 
 @dataclass
@@ -100,7 +111,7 @@ class UpdateResult:
 
 
 class SpaceMap:
-    def __init__(self, model: GeometryModel, clock=time.monotonic) -> None:
+    def __init__(self, model: GeometryModel, clock=time.monotonic, pieces: bool = True) -> None:
         self.model = model
         self.clock = clock
         self.keyframes: list[Keyframe] = []
@@ -117,6 +128,9 @@ class SpaceMap:
         self._linked_at_adjust = 0
         self._adjusted_at = -1e9
         self.adjust_ms: float | None = None
+        # Lost cameras map what they see into a separate piece, joined on return.
+        self._use_pieces = pieces
+        self._pieces: dict[str, Piece] = {}
 
     # --- update -------------------------------------------------------------------
     def update(self, images: list[CameraImage]) -> UpdateResult:
@@ -144,9 +158,64 @@ class SpaceMap:
         ]
         result = _merge([self._solve_batch(b) for b in [*self._by_shared_view(known), *([i] for i in unknown)]])
         self._placed_at.update(dict.fromkeys(result.placed, now))
+        if self._use_pieces:
+            result.map_changed |= self._grow_pieces(images, result.placed, now)
         result.map_changed |= self._close_loops()  # moves placements (the same objects) along
         self._find_shared_views(result.placed)
         return result
+
+    def _grow_pieces(self, images: list[CameraImage], placed: dict[str, Placement], now: float) -> bool:
+        """A phone that walks into a part of the room no keyframe shows can't be
+        placed: nothing on the map looks like it. Rather than lose everything it
+        sees until it comes back, it builds a separate piece of map meanwhile.
+        When the phone is recognized on the main map again, the same image is
+        placed in the piece too, which says exactly where the piece belongs."""
+        changed = False
+        for img in images:
+            device = img.device_id
+            piece = self._pieces.get(device)
+            if device not in placed:
+                lost_for = now - self._placed_at.get(device, -1e9)
+                if piece is None and lost_for < PIECE_AFTER_LOST_SECONDS and device in self._last_view:
+                    piece = self._pieces[device] = Piece(SpaceMap(self.model, self.clock, pieces=False))
+                if piece is not None and len(piece.map.keyframes) < MAX_PIECE_KEYFRAMES:
+                    piece.map.update([img])
+                continue
+            if piece is None:
+                continue
+            if not piece.map.keyframes:
+                del self._pieces[device]
+                continue
+            found = piece.map.update([img]).placed.get(device)
+            if found is not None and self._join(piece.map, found.view, placed[device].view):
+                logger.info("3D map: joined a piece of %d keyframes mapped by %s", len(piece.map.keyframes), device)
+                del self._pieces[device]
+                changed = True
+                continue
+            piece.tries += 1
+            if piece.tries >= PIECE_JOIN_TRIES:
+                del self._pieces[device]
+        return changed
+
+    def _join(self, piece: SpaceMap, there: View, here: View) -> bool:
+        """Move a piece's keyframes into this map. `there` and `here` are the same
+        image as placed in the piece and in this map."""
+        ok = there.solid() & here.solid()
+        if ok.mean() < 0.2:
+            return False
+        scale = float(np.median(here.depth[ok] / np.maximum(there.depth[ok], 1e-9)))
+        rotation = here.c2w[:3, :3] @ there.c2w[:3, :3].T
+        move = Similarity(scale, rotation, here.c2w[:3, 3] - scale * rotation @ there.c2w[:3, 3])
+        previous = None
+        for key in piece.keyframes:
+            moved = Keyframe(key.device_id, key.view.moved(move.pose(key.view.c2w), scale), self.clock(), next(self._serials))
+            if len(self.keyframes) >= MAX_KEYFRAMES:
+                self._drop_most_redundant()
+            self.keyframes.append(moved)
+            if previous is not None:
+                self._ties[(previous.serial, moved.serial)] = tie(previous.view, moved.view, PREVIOUS_TIE)
+            previous = moved
+        return True
 
     def _by_shared_view(self, images: list[CameraImage]) -> list[list[CameraImage]]:
         """Cameras looking at the same things are solved together (they sharpen each
