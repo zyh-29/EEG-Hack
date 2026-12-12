@@ -27,7 +27,7 @@ export function SearchBar({
   };
 
   return (
-    <form onSubmit={submit} role="search" className="relative">
+    <form onSubmit={submit} role="search" action="." className="relative">
       <Search
         className={cn(
           "pointer-events-none absolute top-1/2 -translate-y-1/2 text-subtle",
@@ -35,15 +35,18 @@ export function SearchBar({
         )}
       />
       <input
+        type="search"
+        enterKeyHint="search"
+        autoComplete="off"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
-        placeholder="Where did I leave my wallet?"
+        placeholder="Where are my keys?"
         aria-label="Ask about your surroundings"
         autoFocus={autoFocus}
         maxLength={500}
         className={cn(
-          "w-full rounded-xl border border-border bg-surface text-fg placeholder:text-subtle",
-          "transition-colors focus:border-border-strong focus:outline-none",
+          "w-full appearance-none rounded-2xl [&::-webkit-search-cancel-button]:hidden border border-transparent bg-surface text-fg shadow-card placeholder:text-subtle",
+          "transition-colors focus:border-accent focus:outline-none",
           size === "lg" ? "h-14 pr-14 pl-12 text-base" : "h-11 pr-12 pl-10 text-sm",
         )}
       />
@@ -52,12 +55,12 @@ export function SearchBar({
         disabled={!query.trim() || loading}
         aria-label="Search"
         className={cn(
-          "absolute top-1/2 right-2 flex -translate-y-1/2 items-center justify-center rounded-lg bg-fg text-bg transition-opacity",
-          "disabled:opacity-25",
+          "absolute top-1/2 right-2 flex -translate-y-1/2 items-center justify-center rounded-full bg-accent text-white transition-opacity",
+          "disabled:opacity-0",
           size === "lg" ? "size-10" : "size-8",
         )}
       >
-        {loading ? <Spinner className="size-4 text-bg" /> : <ArrowRight className="size-4" />}
+        {loading ? <Spinner className="size-4" /> : <ArrowRight className="size-4" />}
       </button>
     </form>
   );

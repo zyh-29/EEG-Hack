@@ -137,13 +137,13 @@ export function AlertsProvider({ children }: { children: ReactNode }) {
     <AlertsContext.Provider value={{ rules, isWatched, toggle }}>
       {children}
       {!isStation && toasts.length > 0 && (
-        <div className="fixed right-4 bottom-4 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2" aria-live="polite">
+        <div className="fixed right-4 bottom-[calc(var(--tabbar)+1rem)] z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2" aria-live="polite">
           {toasts.map((e) => (
-            <div key={e.id} className="animate-fade-in flex gap-3 rounded-lg border border-amber-500/30 bg-surface p-3 shadow-lg">
-              <BellRing className="mt-0.5 size-4 shrink-0 text-amber-400" />
+            <div key={e.id} className="animate-fade-in flex gap-3 rounded-2xl bg-elevated p-4 shadow-xl ring-1 ring-border">
+              <BellRing className="mt-0.5 size-4 shrink-0 text-warning" />
               <div className="min-w-0 flex-1">
                 <p className="text-sm text-fg">{e.text}</p>
-                <p className="mt-1 flex gap-3 text-[11px]">
+                <p className="mt-1 flex gap-3 text-[12px]">
                   <span className="text-subtle">{new Date(e.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span>
                   <Link href={e.href} className="text-accent hover:underline">
                     {e.link}

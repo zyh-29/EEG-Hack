@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/state";
+import { cn } from "@/lib/cn";
 import { titleCase } from "@/lib/format";
 import { AlertToggle } from "@/components/ui/alert-toggle";
 import type { Item, ItemList } from "@/types";
@@ -52,7 +53,7 @@ export default function ItemsPage() {
     <>
       <PageHeader
         title="My items"
-        description="Teach Recall your own things. A few photos of each item let every camera recognize it, even when the detector would guess wrong."
+        description="Show Recall your own things, and every camera learns to tell them apart from others like them."
       />
 
       {error && <ErrorState message={error} onRetry={load} className="mb-6" />}
@@ -67,24 +68,22 @@ export default function ItemsPage() {
       )}
 
       <Card className="mb-6 p-4">
-        <form onSubmit={startNew} className="flex flex-wrap items-end gap-3">
-          <div className="min-w-48 flex-1">
+        <form onSubmit={startNew} className="flex items-center gap-2.5">
+          <div className="min-w-0 flex-1">
             <Input
-              label="New item"
-              placeholder="e.g. wallet, airpods, keys, id card"
+              aria-label="New item"
+              placeholder="Keys, wallet, AirPods…"
               value={newName}
               maxLength={60}
               onChange={(e) => setNewName(e.target.value)}
             />
           </div>
           <Button type="submit" variant="primary" icon={<Plus className="size-3.5" />} disabled={!newName.trim()}>
-            Add item
+            Add
           </Button>
         </form>
-        <p className="mt-3 flex items-start gap-1.5 text-xs text-subtle">
-          <Sparkles className="mt-0.5 size-3 shrink-0" />
-          Take {GOOD_SAMPLE_COUNT}–5 photos per item from different angles, with the item filling most of the
-          photo. You can also fix a wrong label on any memory; that photo is learned too.
+        <p className="mt-3 px-1 text-xs text-subtle">
+          Take {GOOD_SAMPLE_COUNT} to 5 photos of each, from different angles, with the item filling most of the picture.
         </p>
       </Card>
 
@@ -94,7 +93,7 @@ export default function ItemsPage() {
           <EmptyState
             icon={<Sparkles className="size-4" />}
             title="No items yet"
-            description="Add the things you lose most often: wallet, keys, AirPods, ID card…"
+            description="Start with what you lose most often."
           />
         </Card>
       )}
@@ -147,12 +146,12 @@ function ItemCard({
 
   return (
     <Card className="space-y-3 p-4">
-      <div className="flex items-center gap-2">
-        <h2 className="text-sm font-medium">{titleCase(item.name)}</h2>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="truncate text-base font-semibold">{titleCase(item.name)}</h2>
         <Badge tone={n >= GOOD_SAMPLE_COUNT ? "success" : n > 0 ? "warning" : "neutral"}>
           {n} photo{n === 1 ? "" : "s"}
         </Badge>
-        {n > 0 && n < GOOD_SAMPLE_COUNT && <span className="text-[11px] text-subtle">add {GOOD_SAMPLE_COUNT - n} more</span>}
+        {n > 0 && n < GOOD_SAMPLE_COUNT && <span className="text-[12px] text-subtle">add {GOOD_SAMPLE_COUNT - n} more</span>}
         <div className="ml-auto flex gap-1">
           <AlertToggle name={item.name} compact />
           {!open && (
@@ -169,16 +168,16 @@ function ItemCard({
       {n > 0 && (
         <div className="flex flex-wrap gap-2">
           {item.samples.map((s) => (
-            <div key={s.id} className="group relative size-20 overflow-hidden rounded-md border border-border bg-bg">
+            <div key={s.id} className="group relative size-20 overflow-hidden rounded-xl bg-fill">
               {/* eslint-disable-next-line @next/next/no-img-element -- served by the API */}
               <img src={api.itemImageUrl(s.image_url)} alt={`${item.name} sample`} className="size-full object-cover" />
               {s.source === "correction" && (
-                <span className="absolute bottom-0 left-0 right-0 bg-black/60 text-center text-[9px] text-muted">from a fix</span>
+                <span className="absolute bottom-0 left-0 right-0 bg-black/60 text-center text-[11px] text-white">from a fix</span>
               )}
               <button
                 type="button"
                 onClick={() => void removeSample(s.id)}
-                className="absolute top-1 right-1 rounded bg-black/70 p-0.5 opacity-0 transition group-hover:opacity-100 focus:opacity-100"
+                className="absolute top-1 right-1 rounded-full bg-black/60 p-1 text-white transition focus:opacity-100 md:opacity-0 md:group-hover:opacity-100"
                 aria-label="Remove photo"
               >
                 <X className="size-3" />
@@ -189,7 +188,7 @@ function ItemCard({
       )}
 
       {open && <PhotoPanel name={item.name} onAdded={onChanged} onClose={onClose} onError={setError} />}
-      {error && <p className="text-xs text-red-400">{error}</p>}
+      {error && <p className="text-xs text-danger">{error}</p>}
     </Card>
   );
 }
@@ -229,17 +228,22 @@ function PhotoPanel({
     }
   };
 
+  const takePhoto = async () => {
+    try {
+      await save([await capture(0.9, 1280)]);
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Could not take the photo");
+    }
+  };
+
   return (
-    <div className="space-y-3 rounded-lg border border-border bg-bg/40 p-3">
-      {status === "active" ? (
-        <div className="relative overflow-hidden rounded-md bg-black">
-          <video ref={videoRef} playsInline muted className="aspect-video w-full object-contain" />
-          <div className="pointer-events-none absolute inset-[12%] rounded-lg border-2 border-dashed border-white/40" />
-        </div>
-      ) : (
-        <video ref={videoRef} playsInline muted className="hidden" />
-      )}
-      {cameraError && <p className="text-xs text-red-400">{cameraError}</p>}
+    <div className="space-y-3 rounded-2xl bg-fill p-3">
+      {/* One video element throughout: the stream is attached before it is shown. (Not display: none, which iPhones refuse to play.) */}
+      <div className={cn("relative overflow-hidden rounded-xl bg-black", status !== "active" && "pointer-events-none absolute! size-px opacity-0")}>
+        <video ref={videoRef} playsInline muted className="max-h-[50dvh] w-full object-contain" />
+        <div className="pointer-events-none absolute inset-[12%] rounded-xl border-2 border-dashed border-white/50" />
+      </div>
+      {cameraError && <p className="text-xs text-danger">{cameraError}</p>}
 
       <div className="flex flex-wrap items-center gap-2">
         {status === "active" ? (
@@ -248,7 +252,7 @@ function PhotoPanel({
             variant="primary"
             loading={saving}
             icon={<Camera className="size-3.5" />}
-            onClick={async () => void save([await capture(0.9, 1280)])}
+            onClick={() => void takePhoto()}
           >
             Take photo
           </Button>
@@ -277,7 +281,7 @@ function PhotoPanel({
           Done
         </Button>
       </div>
-      <p className="text-[11px] text-subtle">Fill the dashed box with the item. Vary the angle between photos.</p>
+      <p className="text-xs text-subtle">Fill the dashed box with the item. Vary the angle between photos.</p>
     </div>
   );
 }

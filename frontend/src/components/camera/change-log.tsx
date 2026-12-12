@@ -25,7 +25,7 @@ export function ChangeLog({ entries }: { entries: LoggedChange[] }) {
     <ul className="divide-y divide-border">
       {entries.map((e) => (
         <ChangeRow key={e.id} change={e} className="px-4 py-2.5">
-          <span className="font-mono text-[10.5px] text-subtle">{formatDateTime(e.at)}</span>
+          <span className="text-[12px] text-subtle">{formatDateTime(e.at)}</span>
         </ChangeRow>
       ))}
     </ul>

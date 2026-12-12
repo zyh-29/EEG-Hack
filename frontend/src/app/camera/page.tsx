@@ -1,17 +1,16 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import Link from "next/link";
-import { Aperture, Eye, EyeOff, RotateCcw, Smartphone, Square, UserRound } from "lucide-react";
+import { Aperture, Eye, EyeOff, RotateCcw, Square, UserRound } from "lucide-react";
 import { useCamera } from "@/hooks/use-camera";
 import { useHealth } from "@/hooks/use-health";
 import { useWatch } from "@/hooks/use-watch";
 import { api } from "@/services/api";
-import { cn } from "@/lib/cn";
 import { PageHeader } from "@/components/layout/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
+import { Segmented } from "@/components/ui/segmented";
 import { Input } from "@/components/ui/input";
 import { EmptyState, ErrorState } from "@/components/ui/state";
 import { CameraView } from "@/components/camera/camera-view";
@@ -99,38 +98,27 @@ export default function CameraPage() {
   return (
     <>
       <PageHeader
-        title="Camera"
+        back={{ href: "/cameras", label: "Cameras" }}
+        title="This camera"
         description={
           mode === "watch"
-            ? "Leave the camera running. Recall saves a memory only when something appears, moves or disappears."
-            : "Capture a single frame, optionally with a manual label."
+            ? "Recall saves a picture only when something appears, moves or disappears."
+            : "Save one picture, with a label if you like."
         }
         actions={
           <>
-            <Link href="/station" className="hidden sm:block">
-              <Button size="sm" variant="ghost" icon={<Smartphone className="size-3.5" />}>
-                24/7 camera mode
-              </Button>
-            </Link>
-            <div className="flex rounded-lg border border-border bg-surface p-0.5" role="tablist">
-              {(["watch", "manual"] as const).map((m) => (
-                <button
-                  key={m}
-                  role="tab"
-                  aria-selected={mode === m}
-                  onClick={() => {
-                    if (m === "manual") watch.stop();
-                    setMode(m);
-                  }}
-                  className={cn(
-                    "rounded-md px-3 py-1 text-xs transition-colors",
-                    mode === m ? "bg-white/[0.08] text-fg" : "text-muted hover:text-fg",
-                  )}
-                >
-                  {m === "watch" ? "Watch" : "Manual capture"}
-                </button>
-              ))}
-            </div>
+            <Segmented
+              label="Mode"
+              options={[
+                { value: "watch", label: "Watch" },
+                { value: "manual", label: "Single picture" },
+              ]}
+              value={mode}
+              onChange={(m) => {
+                if (m === "manual") watch.stop();
+                setMode(m);
+              }}
+            />
             {active && (
               <Button size="sm" variant="ghost" icon={<Square className="size-3" />} onClick={stopCamera}>
                 Stop camera
@@ -162,7 +150,7 @@ export default function CameraPage() {
                     value={location}
                     maxLength={120}
                     onChange={(e) => setLocation(e.target.value)}
-                    hint="Prefixed to every stored location, e.g. “Bedroom desk · lower left”."
+                    hint="Used in answers, like “Bedroom desk · lower left”."
                   />
                 </div>
                 {watch.running ? (
@@ -258,9 +246,9 @@ export default function CameraPage() {
                     ["Analyses", watch.stats.analyses],
                     ["Saved", watch.stats.stored],
                   ].map(([k, v]) => (
-                    <div key={k} className="rounded-lg border border-border bg-bg/60 py-2">
-                      <dd className="font-mono text-base text-fg tabular-nums">{v}</dd>
-                      <dt className="text-[10.5px] text-subtle">{k}</dt>
+                    <div key={k} className="rounded-xl bg-fill py-2.5">
+                      <dd className="text-base text-fg tabular-nums">{v}</dd>
+                      <dt className="text-[12px] text-subtle">{k}</dt>
                     </div>
                   ))}
                 </dl>
@@ -277,15 +265,15 @@ export default function CameraPage() {
                     {watch.scene.length ? (
                       watch.scene.map((o, i) => <Badge key={`${o.name}-${i}`}>{o.name}</Badge>)
                     ) : (
-                      <span className="text-[11px] text-subtle">
+                      <span className="text-[12px] text-subtle">
                         {watch.running ? "No tracked objects in view" : "Not watching"}
                       </span>
                     )}
                   </div>
                 </div>
                 {health && (
-                  <p className="text-[11px] text-subtle">
-                    Detector: <span className="font-mono text-muted">{health.vision_mode}</span>
+                  <p className="text-[12px] text-subtle">
+                    Detector: <span className="text-muted">{health.vision_mode}</span>
                     {health.vision_status !== "ready" && ` (${health.vision_status})`}
                   </p>
                 )}

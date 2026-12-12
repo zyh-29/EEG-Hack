@@ -134,7 +134,7 @@ function SignIn() {
     <div className="flex min-h-dvh items-center justify-center px-4">
       <form
         onSubmit={submit}
-        className="w-full max-w-sm space-y-5 rounded-xl border border-border bg-surface p-6"
+        className="w-full max-w-sm space-y-5 rounded-2xl border border-border bg-surface p-6"
       >
         <div className="space-y-2">
           <Logo />
@@ -164,8 +164,8 @@ function SignIn() {
           onChange={(e) => setPassword(e.target.value)}
           hint={mode === "signup" ? "At least 8 characters." : undefined}
         />
-        {error && <p className="text-sm text-red-400">{error}</p>}
-        {notice && <p className="text-sm text-emerald-400">{notice}</p>}
+        {error && <p className="text-sm text-danger">{error}</p>}
+        {notice && <p className="text-sm text-success">{notice}</p>}
         <Button
           type="submit"
           variant="primary"

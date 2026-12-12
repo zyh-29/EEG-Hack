@@ -65,7 +65,7 @@ export function PlanProvider({ children }: { children: ReactNode }) {
       {prompt && pathname !== "/plan" && (
         <div
           role="status"
-          className="fixed inset-x-4 bottom-4 z-50 mx-auto flex max-w-lg items-start gap-3 rounded-xl border border-accent/30 bg-elevated px-4 py-3 shadow-2xl sm:inset-x-auto sm:right-6"
+          className="fixed inset-x-4 bottom-[calc(var(--tabbar)+1rem)] z-50 mx-auto flex max-w-lg items-start gap-3 rounded-2xl border border-border bg-elevated px-4 py-3 shadow-2xl sm:inset-x-auto sm:right-6"
         >
           <Sparkles className="mt-0.5 size-4 shrink-0 text-accent" />
           <div className="min-w-0 flex-1 text-sm">
@@ -85,4 +85,10 @@ export function PlanProvider({ children }: { children: ReactNode }) {
       )}
     </PlanContext.Provider>
   );
+}
+
+/** Whether the current plan lacks a feature. */
+export function useLocked() {
+  const { status } = usePlan();
+  return (feature?: string) => !!feature && !!status?.enforced && !status.plan.features.includes(feature);
 }

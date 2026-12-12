@@ -1,7 +1,7 @@
 import Link from "next/link";
-import { Box, Clock, Gauge, MapPin, Route, SearchX } from "lucide-react";
+import { Box, Route, SearchX } from "lucide-react";
 import { formatConfidence, formatFull, titleCase } from "@/lib/format";
-import { Card, CardHeader } from "@/components/ui/card";
+import { Card, SectionTitle } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/state";
 import { AnnotatedImage } from "@/components/memory/annotated-image";
 import { ObservationList } from "@/components/memory/observation-list";
@@ -18,14 +18,11 @@ function timeLabel(range: SearchTimeRange) {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-function Fact({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
+function Fact({ label, value }: { label: string; value: string }) {
   return (
-    <div className="space-y-1">
-      <dt className="flex items-center gap-1.5 text-[11px] text-subtle">
-        {icon}
-        {label}
-      </dt>
-      <dd className="text-sm text-fg">{value}</dd>
+    <div className="flex justify-between gap-6 py-2.5">
+      <dt className="shrink-0 text-subtle">{label}</dt>
+      <dd className="text-right text-fg">{value}</dd>
     </div>
   );
 }
@@ -36,115 +33,91 @@ export function SearchResult({ result }: { result: SearchResponse }) {
       <Card className="animate-fade-in">
         <EmptyState
           icon={<SearchX className="size-4" />}
-          title="No matching memories"
+          title="Not seen yet"
           description={result.answer}
         />
       </Card>
     );
   }
 
+  const name = titleCase(result.object_name ?? "");
   return (
-    <div className="animate-fade-in space-y-6">
-      <Card className="overflow-hidden">
-        <div className="grid gap-0 lg:grid-cols-[1.4fr_1fr]">
-          <div className="border-b border-border p-4 lg:border-r lg:border-b-0">
-            <AnnotatedImage
-              src={result.image_url}
-              alt={result.object_name ?? "Result"}
-              annotations={
-                result.bounding_box
-                  ? [
-                      {
-                        id: "result",
-                        label: result.object_name ?? "object",
-                        box: result.bounding_box,
-                        highlight: true,
-                        demo: result.source === "mock_demo",
-                      },
-                    ]
-                  : []
-              }
-            />
-            {!result.bounding_box && (
-              <p className="mt-2 text-[11px] text-subtle">
-                No bounding box recorded: this sighting was labeled manually for the whole frame.
-              </p>
-            )}
-          </div>
-          <div className="flex flex-col gap-5 p-5">
-            <div className="space-y-2">
-              <div className="flex items-center gap-2">
-                <h2 className="text-lg font-semibold tracking-tight">{titleCase(result.object_name ?? "")}</h2>
-                {result.source && <SourceBadge source={result.source} />}
-                {result.matched_by === "meaning" && <Badge tone="accent">Matched by meaning</Badge>}
-                {result.time_range && (
-                  <Badge>{timeLabel(result.time_range)}</Badge>
-                )}
-                {result.object_name && (
-                  <span className="ml-auto">
-                    <AlertToggle name={result.object_name} />
-                  </span>
-                )}
-              </div>
-              <p className="text-sm leading-relaxed text-muted">{result.answer}</p>
+    <div className="animate-fade-in space-y-8">
+      <Card className="overflow-hidden lg:grid lg:grid-cols-[1.25fr_1fr]">
+        {/* The whole picture, but never so tall that the answer is off the screen. */}
+        <div className="flex items-center justify-center bg-fill">
+          <AnnotatedImage
+            src={result.image_url}
+            alt={result.object_name ?? "Result"}
+            className="max-h-[46dvh] w-fit rounded-none! lg:max-h-[70dvh] [&>img]:max-h-[46dvh] [&>img]:w-auto lg:[&>img]:max-h-[70dvh]"
+            annotations={
+              result.bounding_box
+                ? [
+                    {
+                      id: "result",
+                      label: result.object_name ?? "object",
+                      box: result.bounding_box,
+                      highlight: true,
+                      demo: result.source === "mock_demo",
+                    },
+                  ]
+                : []
+            }
+          />
+        </div>
+        <div className="flex flex-col gap-5 p-5 sm:p-6">
+          <div>
+            <div className="flex items-start justify-between gap-3">
+              <h2 className="text-[1.75rem] leading-tight font-bold tracking-tight">{name}</h2>
+              {result.object_name && <AlertToggle name={result.object_name} />}
             </div>
-            {result.camera && <CameraStatus camera={result.camera} />}
-            <dl className="grid grid-cols-2 gap-4 border-t border-border pt-4">
-              {result.last_seen && (
-                <Fact icon={<Clock className="size-3" />} label="Last seen" value={formatFull(result.last_seen)} />
-              )}
-              <Fact
-                icon={<MapPin className="size-3" />}
-                label="Location"
-                value={result.location ?? "Not recorded"}
-              />
-              {result.confidence !== null && (
-                <Fact
-                  icon={<Gauge className="size-3" />}
-                  label="Confidence"
-                  value={formatConfidence(result.confidence)}
-                />
-              )}
-            </dl>
+            <p className="mt-2 text-base text-muted">{result.answer}</p>
+            <div className="mt-3 flex flex-wrap gap-2 empty:hidden">
+              {result.source && result.source !== "vision" && <SourceBadge source={result.source} />}
+              {result.matched_by === "meaning" && <Badge tone="accent">Closest match</Badge>}
+              {result.time_range && <Badge>{timeLabel(result.time_range)}</Badge>}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2.5 sm:flex-row lg:flex-col xl:flex-row">
             {/* The 3D space shows the present, so not for "where was it yesterday". */}
             {result.object_name && !result.time_range && (
               <Link
+                className="flex-1"
                 href={`/space?find=${encodeURIComponent(result.object_name)}${result.camera ? `&camera=${encodeURIComponent(result.camera.device_id)}` : ""}`}
               >
-                <Button variant="primary" size="sm" icon={<Box className="size-3.5" />}>
+                <Button variant="primary" className="w-full" tabIndex={-1} icon={<Box className="size-4" />}>
                   Show me where
                 </Button>
               </Link>
             )}
             {result.object_id && (
-              <Link
-                href={`/journey?item=${result.object_id}`}
-                className="flex items-center gap-1.5 self-start text-xs text-muted transition-colors hover:text-fg"
-              >
-                <Route className="size-3.5" /> See its journey
+              <Link className="flex-1" href={`/journey?item=${result.object_id}`}>
+                <Button className="w-full" tabIndex={-1} icon={<Route className="size-4" />}>
+                  See its journey
+                </Button>
               </Link>
             )}
           </div>
+
+          {result.camera && <CameraStatus camera={result.camera} />}
+
+          <dl className="mt-auto divide-y divide-border border-t border-border text-sm">
+            {result.last_seen && <Fact label="Last seen" value={formatFull(result.last_seen)} />}
+            <Fact label="Place" value={result.location ?? "Not recorded"} />
+            {result.confidence !== null && <Fact label="How sure" value={formatConfidence(result.confidence)} />}
+          </dl>
         </div>
       </Card>
 
-      <Card>
-        <CardHeader
-          title="Previous sightings"
-          description={
-            result.related_observations.length
-              ? `${result.related_observations.length} earlier observation${result.related_observations.length === 1 ? "" : "s"}`
-              : undefined
-          }
-        />
-        <div className="p-3">
-          {result.related_observations.length ? (
+      {result.related_observations.length > 0 && (
+        <section>
+          <SectionTitle title="Seen before" />
+          <Card className="p-3">
             <ObservationList observations={result.related_observations} />
-          ) : (
-            <p className="px-2 py-4 text-xs text-subtle">This is the only sighting so far.</p>
-          )}
-        </div>
-      </Card>
+          </Card>
+        </section>
+      )}
     </div>
   );
 }

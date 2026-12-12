@@ -54,7 +54,9 @@ class Settings(BaseSettings):
     #   name=prompt one|prompt two
     # "person" is always detected too (occlusion handling, blurring) but never stored.
     vision_classes: str = (
-        "wallet=wallet|leather wallet,keys=keys|keychain|car key,"
+        "wallet=wallet|leather wallet,"
+        # Keys are small and shiny; with fewer descriptions they are nearly always missed.
+        "keys=keys|keychain|car key|bunch of keys|key ring|house key|metal key|set of keys on a ring,"
         "phone=phone|cell phone|smartphone,"
         "airpods=airpods|airpods case|white airpods case|earbuds case|wireless earbuds,"
         "headphones,laptop,laptop charger=laptop charger|power adapter,"

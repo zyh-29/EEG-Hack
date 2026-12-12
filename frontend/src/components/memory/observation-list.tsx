@@ -27,16 +27,16 @@ export function ObservationList({
             <Comp
               {...(onSelect ? { onClick: () => onSelect(o), type: "button" as const } : {})}
               className={`w-full rounded-lg px-3 py-2 text-left transition-colors ${
-                onSelect ? "hover:bg-white/[0.04]" : ""
-              } ${o.id === selectedId ? "bg-white/[0.05]" : ""}`}
+                onSelect ? "hover:bg-fill" : ""
+              } ${o.id === selectedId ? "bg-fill" : ""}`}
             >
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm text-fg">{o.object_name ?? "Unknown object"}</span>
-                <SourceBadge source={o.source} />
-                <span className="ml-auto font-mono text-[11px] text-subtle">{formatConfidence(o.confidence)}</span>
+                {o.source !== "vision" && <SourceBadge source={o.source} />}
+                <span className="ml-auto text-[12px] text-subtle">{formatConfidence(o.confidence)}</span>
               </div>
               <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-subtle">
-                <span className="font-mono">{formatFull(o.observed_at)}</span>
+                <span >{formatFull(o.observed_at)}</span>
                 {o.location_description && (
                   <span className="flex items-center gap-1">
                     <MapPin className="size-3" />

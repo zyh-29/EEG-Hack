@@ -2,26 +2,32 @@ import type { HTMLAttributes, ReactNode } from "react";
 import { cn } from "@/lib/cn";
 
 export function Card({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("rounded-xl border border-border bg-surface", className)} {...props} />;
+  return <div className={cn("rounded-2xl bg-surface shadow-card", className)} {...props} />;
 }
 
 interface CardHeaderProps {
   title: string;
   description?: string;
   action?: ReactNode;
-  icon?: ReactNode;
 }
 
-export function CardHeader({ title, description, action, icon }: CardHeaderProps) {
+export function CardHeader({ title, description, action }: CardHeaderProps) {
   return (
-    <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
-      <div className="flex min-w-0 items-center gap-2.5">
-        {icon && <span className="text-subtle">{icon}</span>}
-        <div className="min-w-0">
-          <h2 className="text-sm font-medium text-fg">{title}</h2>
-          {description && <p className="mt-0.5 text-xs text-subtle">{description}</p>}
-        </div>
+    <div className="flex items-start justify-between gap-4 px-5 pt-4 pb-2">
+      <div className="min-w-0">
+        <h2 className="text-base font-semibold text-fg">{title}</h2>
+        {description && <p className="mt-0.5 text-xs text-subtle">{description}</p>}
       </div>
+      {action}
+    </div>
+  );
+}
+
+/** Title above a group of cards or a list. */
+export function SectionTitle({ title, action }: { title: string; action?: ReactNode }) {
+  return (
+    <div className="mb-3 flex items-baseline justify-between gap-4 px-1">
+      <h2 className="text-[1.25rem] leading-tight font-semibold tracking-tight text-fg">{title}</h2>
       {action}
     </div>
   );

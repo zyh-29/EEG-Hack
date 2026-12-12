@@ -105,9 +105,9 @@ export function MemoryDetail({
   };
 
   return (
-    <Dialog open={frame !== null} onClose={close} title="Memory" className="max-w-3xl">
+    <Dialog open={frame !== null} onClose={close} title="Memory" className="md:max-w-3xl!">
       {frame && (
-        <div className="max-h-[80dvh] space-y-5 overflow-y-auto p-5">
+        <div className="space-y-6 px-5 pb-6">
           <AnnotatedImage
             src={frame.image_url}
             alt="Captured frame"
@@ -116,25 +116,22 @@ export function MemoryDetail({
           />
 
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-subtle">
-            <span className="font-mono">{formatFull(frame.captured_at)}</span>
+            <span >{formatFull(frame.captured_at)}</span>
             {frame.location_name && (
               <span className="flex items-center gap-1">
                 <MapPin className="size-3" /> {frame.location_name}
               </span>
             )}
-            <span className="font-mono">
-              {frame.width}×{frame.height}
-            </span>
             {frameChanges(frame).peopleBlurred > 0 && (
               <span className="flex items-center gap-1">
-                <EyeOff className="size-3" /> {frameChanges(frame).peopleBlurred} person(s) blurred
+                <EyeOff className="size-3" /> {frameChanges(frame).peopleBlurred} {frameChanges(frame).peopleBlurred === 1 ? "person" : "people"} blurred
               </span>
             )}
           </div>
 
           {frameChanges(frame).changes.length > 0 && (
             <section className="space-y-2">
-              <h3 className="text-xs font-medium tracking-wide text-muted uppercase">What changed</h3>
+              <h3 className="text-sm font-semibold text-fg">What changed</h3>
               <ul className="space-y-2">
                 {frameChanges(frame).changes.map((c, i) => (
                   <ChangeRow key={`${c.object_name}-${i}`} change={c} />
@@ -144,7 +141,7 @@ export function MemoryDetail({
           )}
 
           <section className="space-y-2">
-            <h3 className="text-xs font-medium tracking-wide text-muted uppercase">Observations</h3>
+            <h3 className="text-sm font-semibold text-fg">In this picture</h3>
             {frame.observations.length ? (
               <ObservationList
                 observations={frame.observations}
@@ -153,7 +150,7 @@ export function MemoryDetail({
               />
             ) : (
               <p className="text-xs text-subtle">
-                No objects were recorded for this frame. In mock mode, only manual labels are stored.
+                Nothing was recognized here.
               </p>
             )}
           </section>
@@ -173,7 +170,7 @@ export function MemoryDetail({
 
           {selectedObject && (
             <section className="space-y-2 border-t border-border pt-4">
-              <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted uppercase">
+              <h3 className="flex items-center gap-1.5 text-sm font-semibold text-fg">
                 <History className="size-3.5" /> Object history
               </h3>
               <HistoryPanel objectId={selectedObject} />
@@ -186,7 +183,7 @@ export function MemoryDetail({
             {confirming ? (
               <>
                 <span className="mr-auto text-xs text-muted">
-                  Delete this image and its observations permanently?
+                  Delete this picture for good?
                 </span>
                 <Button size="sm" variant="ghost" onClick={() => setConfirming(false)} disabled={deleting}>
                   Cancel

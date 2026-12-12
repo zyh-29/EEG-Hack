@@ -11,8 +11,8 @@ export function Input({ label, hint, id, className, ...props }: InputProps) {
     <input
       id={id}
       className={cn(
-        "h-9 w-full rounded-lg border border-border bg-bg px-3 text-sm text-fg placeholder:text-subtle",
-        "transition-colors focus:border-border-strong focus:outline-none",
+        "h-11 w-full rounded-xl border border-transparent bg-fill px-3.5 text-sm text-fg placeholder:text-subtle",
+        "transition-colors focus:border-accent focus:outline-none",
         "disabled:opacity-50",
         className,
       )}
@@ -22,9 +22,9 @@ export function Input({ label, hint, id, className, ...props }: InputProps) {
   if (!label) return input;
   return (
     <label htmlFor={id} className="block space-y-1.5">
-      <span className="text-xs font-medium text-muted">{label}</span>
+      <span className="text-xs text-muted">{label}</span>
       {input}
-      {hint && <span className="block text-[11px] text-subtle">{hint}</span>}
+      {hint && <span className="block text-[12px] text-subtle">{hint}</span>}
     </label>
   );
 }

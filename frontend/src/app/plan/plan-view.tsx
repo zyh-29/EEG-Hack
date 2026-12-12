@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { Check, Download, ExternalLink, Eye, Plus, X } from "lucide-react";
+import { Check, Download, ExternalLink, Plus, X } from "lucide-react";
 import { api } from "@/services/api";
 import { usePlan } from "@/hooks/use-plan";
 import { cn } from "@/lib/cn";
@@ -11,6 +11,7 @@ import { PlanBadge } from "@/components/billing/plan-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Segmented } from "@/components/ui/segmented";
 import { ErrorState, LoadingState } from "@/components/ui/state";
 import type { BillingPeriod, BillingStatus, Plan, Watchlist } from "@/types";
 
@@ -20,9 +21,9 @@ function Meter({ label, used, limit }: { label: string; used: number; limit: num
     <div className="space-y-1.5">
       <div className="flex justify-between text-xs">
         <span className="text-muted">{label}</span>
-        <span className="font-mono text-fg">{limit === null ? `${used} · unlimited` : `${used} / ${limit}`}</span>
+        <span className="text-fg">{limit === null ? `${used} · unlimited` : `${used} / ${limit}`}</span>
       </div>
-      <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
+      <div className="h-1.5 overflow-hidden rounded-full bg-fill">
         <div
           className={cn("h-full rounded-full", pct >= 100 ? "bg-danger" : "bg-accent")}
           style={{ width: limit === null ? "100%" : `${pct}%`, opacity: limit === null ? 0.25 : 1 }}
@@ -75,8 +76,8 @@ function CurrentPlan({ status }: { status: BillingStatus }) {
         </div>
       )}
       {!status.enforced && (
-        <p className="border-t border-border px-5 py-3 text-xs text-warning">
-          Plan limits are turned off on this backend (BILLING_ENFORCED=false).
+        <p className="border-t border-border px-5 py-3 text-xs text-subtle">
+          Limits are off, so everything is unlocked.
         </p>
       )}
     </Card>
@@ -219,7 +220,6 @@ function WatchlistCard({ status, onChanged }: { status: BillingStatus; onChanged
   return (
     <Card>
       <CardHeader
-        icon={<Eye className="size-4" />}
         title="Objects to watch"
         description={
           list.manual
@@ -389,20 +389,16 @@ export function PlanView() {
 
       <section className="space-y-4">
         {hasYearly && (
-          <div className="inline-flex rounded-lg border border-border p-0.5 text-xs">
-            {(["monthly", "yearly"] as const).map((p) => (
-              <button
-                key={p}
-                onClick={() => setPeriod(p)}
-                className={cn(
-                  "rounded-md px-3 py-1.5 capitalize transition-colors",
-                  period === p ? "bg-white/[0.08] text-fg" : "text-muted hover:text-fg",
-                )}
-              >
-                {p}
-              </button>
-            ))}
-          </div>
+          <Segmented
+            label="Billing period"
+            className="w-fit"
+            options={[
+              { value: "monthly", label: "Monthly" },
+              { value: "yearly", label: "Yearly" },
+            ]}
+            value={period}
+            onChange={setPeriod}
+          />
         )}
         <div className="grid gap-4 lg:grid-cols-3">
           {plans.map((p) => (

@@ -42,7 +42,7 @@ export function JourneyStopRow({
           latest && !stop.left_at ? "border-accent bg-accent" : "border-border-strong bg-surface",
         )}
       />
-      <div className="grid grid-cols-[112px_1fr] gap-3 rounded-xl border border-border bg-surface p-3 sm:grid-cols-[180px_1fr] sm:gap-4">
+      <div className="grid grid-cols-[112px_1fr] gap-3 rounded-2xl bg-surface p-3 shadow-card sm:grid-cols-[180px_1fr] sm:gap-4">
         <button
           type="button"
           onClick={onOpen}
@@ -70,13 +70,13 @@ export function JourneyStopRow({
         </button>
         <div className="min-w-0 space-y-2 py-1">
           <div className="flex flex-wrap items-center gap-2">
-            <p className="text-sm font-medium text-fg">{stop.location ?? "Location not recorded"}</p>
+            <p className="text-sm font-semibold text-fg">{stop.location ?? "Location not recorded"}</p>
             {latest && (
               <Badge tone={stop.left_at ? "neutral" : "accent"}>{stop.left_at ? "Last place" : "Last seen here"}</Badge>
             )}
             {observation.source !== "vision" && <SourceBadge source={observation.source} />}
           </div>
-          <p className="font-mono text-xs text-muted">
+          <p className="text-xs text-muted">
             <time dateTime={stop.first_seen}>{clock.format(start)}</time>
             {stayed && (
               <>

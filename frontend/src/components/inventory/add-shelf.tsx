@@ -58,7 +58,7 @@ export function AddShelf({ shelves, onClose, onAdded }: { shelves: Shelf[]; onCl
   };
 
   return (
-    <Dialog open onClose={onClose} title="Add shelf" className="max-w-2xl">
+    <Dialog open onClose={onClose} title="Add shelf" className="md:max-w-2xl!">
       {!cameras && !error && <LoadingState label="Loading cameras" />}
       {cameras?.length === 0 && (
         <EmptyState
@@ -73,7 +73,7 @@ export function AddShelf({ shelves, onClose, onAdded }: { shelves: Shelf[]; onCl
       )}
       {error && <ErrorState message={error} className="m-5" />}
       {deviceId && cameras && (
-        <form onSubmit={save} className="space-y-4 p-5">
+        <form onSubmit={save} className="space-y-5 px-5 pb-6">
           {cameras.length > 1 && (
             <div className="flex flex-wrap gap-2" role="group" aria-label="Camera">
               {cameras.map((c) => (

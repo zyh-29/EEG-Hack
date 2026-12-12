@@ -52,6 +52,10 @@ scripts/demo.sh
 
 It starts the backend and the HTTPS website, waits for the models, compiles every page, keeps the Mac awake and prints the address for the phones. Ctrl+C stops everything. Run it again if the network changes, because the certificate is tied to the Mac's address.
 
+Run through [docs/demo-checklist.md](docs/demo-checklist.md) beforehand.
+
+**On a phone** Recall works like an app: tabs at the bottom, and it opens full screen from the home screen (Safari: Share → Add to Home Screen; Chrome: menu → Add to home screen). It follows the device's light or dark setting.
+
 ## Using it
 
 1. Open **Camera → Watch**, type where the camera is ("Desk", "Hallway shelf"), and press **Start watching**.

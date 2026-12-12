@@ -3,48 +3,52 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowUpRight, Box, Camera, Cctv, Images, Server } from "lucide-react";
+import { Cctv, ChevronRight, Package } from "lucide-react";
 import { api } from "@/services/api";
-import { useHealth } from "@/hooks/use-health";
 import { PageHeader } from "@/components/layout/page-header";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardHeader } from "@/components/ui/card";
+import { Card, SectionTitle } from "@/components/ui/card";
 import { EmptyState, ErrorState, Skeleton } from "@/components/ui/state";
 import { StatusDot } from "@/components/ui/status-dot";
 import { SearchBar } from "@/components/search/search-bar";
 import { MemoryCard } from "@/components/memory/memory-card";
 import { MemoryDetail } from "@/components/memory/memory-detail";
 import { RecentObjects } from "@/components/dashboard/recent-objects";
-import { StatTile } from "@/components/dashboard/stat-tile";
-import type { CameraInfo, Frame, RecallObject, Stats } from "@/types";
+import type { CameraInfo, Frame, RecallObject, Shelf } from "@/types";
 
-interface DashboardData {
-  stats: Stats;
+interface HomeData {
   cameras: CameraInfo[];
   frames: Frame[];
   objects: RecallObject[];
+  shelves: Shelf[];
 }
 
-export default function DashboardPage() {
+const SHOWN_OBJECTS = 8;
+
+export default function HomePage() {
   const router = useRouter();
-  const { health, error: healthError, loading: healthLoading } = useHealth();
-  const [data, setData] = useState<DashboardData | null>(null);
+  const [data, setData] = useState<HomeData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Frame | null>(null);
+  const [all, setAll] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const [stats, memories, objects, cameras] = await Promise.all([
-        api.stats(),
+      const [memories, objects, cameras, stock] = await Promise.all([
         api.listMemories(6),
         api.listObjects(),
-        api.listCameras().catch(() => ({ cameras: [] as CameraInfo[], online_seconds: 15 })),
+        api.listCameras().catch(() => null),
+        api.inventory().catch(() => null),
       ]);
-      setData({ stats, cameras: cameras.cameras, frames: memories.items, objects: objects.items.slice(0, 8) });
+      setData({
+        cameras: cameras?.cameras ?? [],
+        frames: memories.items,
+        objects: objects.items,
+        shelves: stock?.shelves ?? [],
+      });
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not load dashboard");
+      setError(e instanceof Error ? e.message : "Could not reach Recall");
     }
   }, []);
 
@@ -56,147 +60,115 @@ export default function DashboardPage() {
       clearInterval(poll);
     };
   }, [load]);
-  const camerasOnline = data?.cameras.filter((c) => c.online).length ?? 0;
 
-  const backendTone = healthLoading ? "neutral" : !health ? "danger" : health.status === "healthy" ? "success" : "warning";
   const loading = !data && !error;
+  const objects = data?.objects ?? [];
 
   return (
     <>
-      <PageHeader title="Dashboard" description="Everything Recall remembers about your surroundings." />
+      <PageHeader title="Find your things" />
 
-      <div className="mb-8">
-        <SearchBar size="lg" onSearch={(q) => router.push(`/search?q=${encodeURIComponent(q)}`)} />
-      </div>
+      <SearchBar size="lg" onSearch={(q) => router.push(`/search?q=${encodeURIComponent(q)}`)} />
 
-      {error && <ErrorState message={error} onRetry={load} className="mb-6" />}
+      {error && <ErrorState message={error} onRetry={load} className="mt-6" />}
+      {data && <Status cameras={data.cameras} shelves={data.shelves} />}
 
-      <div className="mb-8 grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <StatTile label="Objects" icon={<Box className="size-3.5" />} value={data?.stats.objects ?? "–"} loading={loading} detail="Distinct labeled objects" />
-        <StatTile label="Frames" icon={<Images className="size-3.5" />} value={data?.stats.frames ?? "–"} loading={loading} detail="Captured memories" />
-        <StatTile
-          label="Backend"
-          icon={<Server className="size-3.5" />}
-          value={
-            <span className="flex items-center gap-2 text-base font-medium">
-              <StatusDot tone={backendTone} />
-              {healthLoading ? "Checking" : !health ? "Offline" : health.status === "healthy" ? "Connected" : "Degraded"}
-            </span>
+      <section className="mt-10">
+        <SectionTitle
+          title="Recently seen"
+          action={
+            objects.length > SHOWN_OBJECTS && (
+              <button type="button" onClick={() => setAll((v) => !v)} className="text-sm text-accent">
+                {all ? "Show less" : "Show all"}
+              </button>
+            )
           }
-          detail={health ? `db ${health.database} · storage ${health.storage}` : healthError ?? undefined}
         />
-        <Link href="/cameras" className="block h-full rounded-xl transition-opacity hover:opacity-90">
-          <StatTile
-            label="Cameras"
-            icon={<Cctv className="size-3.5" />}
-            loading={loading}
-            value={
-              <span className="flex items-center gap-2 text-base font-medium">
-                <StatusDot tone={camerasOnline > 0 ? "success" : "neutral"} pulse={camerasOnline > 0} />
-                {camerasOnline} online
-              </span>
-            }
-            detail={
-              data?.cameras.length
-                ? `${data.cameras.length} connected since start · view all`
-                : "No cameras watching yet · add one"
-            }
-          />
-        </Link>
-      </div>
-
-      <div className="grid gap-6 lg:grid-cols-[1.6fr_1fr]">
-        <Card>
-          <CardHeader
-            title="Recent memories"
-            icon={<Images className="size-4" />}
-            action={
-              <Link href="/memories" className="flex items-center gap-1 text-xs text-subtle transition-colors hover:text-fg">
-                View all <ArrowUpRight className="size-3" />
-              </Link>
-            }
-          />
-          <div className="p-4">
-            {loading ? (
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                {Array.from({ length: 3 }, (_, i) => (
-                  <Skeleton key={i} className="aspect-[4/5] rounded-xl" />
-                ))}
-              </div>
-            ) : data?.frames.length ? (
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                {data.frames.map((f) => (
-                  <MemoryCard key={f.id} frame={f} onOpen={setSelected} />
-                ))}
-              </div>
-            ) : (
+        {loading ? (
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
+            {Array.from({ length: 4 }, (_, i) => (
+              <Skeleton key={i} className="aspect-square rounded-2xl" />
+            ))}
+          </div>
+        ) : objects.length ? (
+          <RecentObjects objects={all ? objects : objects.slice(0, SHOWN_OBJECTS)} />
+        ) : (
+          !error && (
+            <Card>
               <EmptyState
-                icon={<Camera className="size-4" />}
-                title="Nothing captured yet"
-                description="Capture your first frame to start building memory."
+                icon={<Cctv />}
+                title="Nothing seen yet"
+                description="Start a camera and the things it sees appear here."
                 action={
-                  <Link href="/camera">
-                    <Button size="sm" variant="primary">Open camera</Button>
+                  <Link href="/cameras">
+                    <Button variant="primary">Add a camera</Button>
                   </Link>
                 }
               />
-            )}
-          </div>
-        </Card>
+            </Card>
+          )
+        )}
+      </section>
 
-        <div className="space-y-6">
-          <Card>
-            <CardHeader title="Recently observed" icon={<Box className="size-4" />} />
-            {loading ? (
-              <div className="space-y-3 p-5">
-                {Array.from({ length: 3 }, (_, i) => (
-                  <Skeleton key={i} className="h-9" />
-                ))}
+      {!!data?.frames.length && (
+        <section className="mt-10">
+          <SectionTitle
+            title="Latest memories"
+            action={
+              <Link href="/memories" className="text-sm text-accent">
+                See all
+              </Link>
+            }
+          />
+          {/* Swipes sideways on phones. */}
+          <div className="no-scrollbar -mx-4 flex snap-x snap-mandatory scroll-px-4 gap-3 overflow-x-auto px-4 pb-2 sm:mx-0 sm:grid sm:grid-cols-3 sm:gap-4 sm:overflow-visible sm:px-0">
+            {data.frames.map((f) => (
+              <div key={f.id} className="w-[68vw] max-w-72 shrink-0 snap-start sm:w-auto sm:max-w-none">
+                <MemoryCard frame={f} onOpen={setSelected} />
               </div>
-            ) : (
-              <RecentObjects objects={data?.objects ?? []} />
-            )}
-          </Card>
-
-          <Card>
-            <CardHeader title="Environment" icon={<Server className="size-4" />} />
-            {health ? (
-              <dl className="grid grid-cols-2 gap-y-2.5 px-5 py-4 text-xs">
-                <dt className="text-subtle">Mode</dt>
-                <dd className="text-right">
-                  <Badge tone={health.environment === "production" ? "success" : "warning"}>{health.environment}</Badge>
-                </dd>
-                <dt className="text-subtle">Storage</dt>
-                <dd className="text-right font-mono text-muted">{health.storage_mode}</dd>
-                <dt className="text-subtle">Vision</dt>
-                <dd className="text-right font-mono text-muted">{health.vision_mode}</dd>
-                <dt className="text-subtle">LLM</dt>
-                <dd className="text-right font-mono text-muted">{health.llm_mode}</dd>
-                <dt className="text-subtle">Auth</dt>
-                <dd className="text-right font-mono text-muted">{health.dev_auth ? "dev user" : "required"}</dd>
-                {health.errors.length > 0 && (
-                  <dd className="col-span-2 mt-1 rounded-md bg-danger/[0.06] p-2 text-danger/90">{health.errors.join(" · ")}</dd>
-                )}
-              </dl>
-            ) : (
-              <p className="px-5 py-4 text-xs text-subtle">{healthError ?? "Checking backend"}</p>
-            )}
-          </Card>
-        </div>
-      </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       <MemoryDetail
         frame={selected}
         onClose={() => setSelected(null)}
         onDeleted={() => {
           setSelected(null);
-          load();
+          void load();
         }}
         onUpdated={(f) => {
           setSelected(f);
-          load();
+          void load();
         }}
       />
     </>
+  );
+}
+
+/** Is anything watching, and does a shelf need attention? */
+function Status({ cameras, shelves }: { cameras: CameraInfo[]; shelves: Shelf[] }) {
+  const online = cameras.filter((c) => c.online).length;
+  const restock = shelves.filter((s) => s.status === "low" || s.status === "empty");
+  const row = "pressable flex min-h-14 flex-1 items-center gap-3 rounded-2xl bg-surface px-4 py-3 text-sm shadow-card";
+  return (
+    <div className="mt-4 flex flex-col gap-3 sm:flex-row">
+      <Link href="/cameras" className={row}>
+        <Cctv className="size-5 shrink-0 text-subtle" strokeWidth={1.75} />
+        <span className="flex-1">
+          {online ? `${online} camera${online === 1 ? "" : "s"} watching` : "No camera is watching"}
+        </span>
+        {online ? <StatusDot tone="success" pulse /> : <span className="text-accent">Start one</span>}
+        <ChevronRight className="size-4 shrink-0 text-subtle" />
+      </Link>
+      {restock.length > 0 && (
+        <Link href="/inventory" className={row}>
+          <Package className="size-5 shrink-0 text-warning" strokeWidth={1.75} />
+          <span className="min-w-0 flex-1 truncate">Restock {restock.map((s) => s.product).join(", ")}</span>
+          <ChevronRight className="size-4 shrink-0 text-subtle" />
+        </Link>
+      )}
+    </div>
   );
 }

@@ -33,7 +33,7 @@ export function ZonePicker({
   return (
     <div className="space-y-2">
       <div
-        className="relative cursor-crosshair touch-none overflow-hidden rounded-lg border border-border bg-bg select-none"
+        className="relative cursor-crosshair touch-none overflow-hidden rounded-xl bg-fill select-none"
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture(e.pointerId);
           start.current = at(e);
@@ -71,7 +71,7 @@ export function ZonePicker({
         {zone && <Box zone={zone} className="border-accent bg-accent/15" />}
       </div>
       <div className="flex items-center justify-between gap-3">
-        <p className="text-[11px] text-subtle">Drag a box around one product&apos;s place on the shelf, from its left end to its right end.</p>
+        <p className="text-xs text-subtle">Drag a box around one product&apos;s place on the shelf, from its left end to its right end.</p>
         <Button
           size="sm"
           variant="ghost"
@@ -94,7 +94,7 @@ function Box({ zone, label, className }: { zone: Zone; label?: string; className
       className={`pointer-events-none absolute border-2 ${className}`}
       style={{ left: `${zone.x * 100}%`, top: `${zone.y * 100}%`, width: `${zone.width * 100}%`, height: `${zone.height * 100}%` }}
     >
-      {label && <span className="absolute top-0 left-0 max-w-full truncate bg-black/70 px-1 text-[10px] text-white">{label}</span>}
+      {label && <span className="absolute top-0 left-0 max-w-full truncate bg-black/70 px-1 text-[11px] text-white">{label}</span>}
     </div>
   );
 }

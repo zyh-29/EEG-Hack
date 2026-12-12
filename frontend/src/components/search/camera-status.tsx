@@ -23,11 +23,11 @@ export function CameraStatus({ camera }: { camera: SightingCamera }) {
           : { tone: "neutral" as const, text: "Camera offline" };
 
   return (
-    <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-bg/50 px-3 py-2.5">
+    <div className="flex flex-wrap items-center gap-3 rounded-xl bg-fill px-4 py-2.5">
       <Cctv className="size-4 shrink-0 text-subtle" />
       <div className="min-w-0 flex-1">
         <p className="truncate text-xs font-medium text-fg">Seen by {name}</p>
-        <p className="flex items-center gap-1.5 text-[11px] text-muted">
+        <p className="flex items-center gap-1.5 text-[12px] text-muted">
           <StatusDot tone={status.tone} pulse={camera.still_in_view === true} />
           {status.text}
         </p>

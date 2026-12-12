@@ -1,23 +1,30 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
-import { Geist, Geist_Mono } from "next/font/google";
 import { HealthProvider } from "@/hooks/use-health";
 import { AuthProvider } from "@/hooks/use-auth";
 import { AlertsProvider } from "@/hooks/use-alerts";
 import { PlanProvider } from "@/hooks/use-plan";
 import { ModeBanner } from "@/components/layout/mode-banner";
 import { Sidebar } from "@/components/layout/sidebar";
+import { TabBar } from "@/components/layout/tab-bar";
 import "./globals.css";
-
-const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
 
 export const metadata: Metadata = {
   title: { default: "Recall", template: "%s · Recall" },
-  description: "A search engine for the physical world.",
+  description: "Find your things. Your cameras remember where they are.",
+  // Added to an iPhone's home screen, Recall opens full screen like an app.
+  appleWebApp: { capable: true, title: "Recall", statusBarStyle: "default" },
+  formatDetection: { telephone: false },
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover", // pages keep clear of the notch and home indicator themselves
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#f2f2f7" },
+    { media: "(prefers-color-scheme: dark)", color: "#000000" },
+  ],
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
@@ -25,11 +32,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     // Phone browsers and their extensions (dark mode, translation, content
     // blockers) add attributes to <html> and <body> before React loads; that
     // isn't a bug in the page. Only these two elements' own attributes are exempt.
-    <html
-      lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
-      suppressHydrationWarning
-    >
+    <html lang="en" className="h-full" suppressHydrationWarning>
       <body className="min-h-full" suppressHydrationWarning>
         <AuthProvider>
           <HealthProvider>
@@ -39,11 +42,12 @@ export default function RootLayout({ children }: { children: ReactNode }) {
                   <Sidebar />
                   <div className="flex min-w-0 flex-1 flex-col">
                     <ModeBanner />
-                    <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-8 sm:py-10">
+                    <main className="mx-auto w-full max-w-6xl flex-1 px-4 pt-[max(env(safe-area-inset-top),1.5rem)] pb-[calc(var(--tabbar)+2rem)] sm:px-8 md:pt-10">
                       {children}
                     </main>
                   </div>
                 </div>
+                <TabBar />
               </AlertsProvider>
             </PlanProvider>
           </HealthProvider>

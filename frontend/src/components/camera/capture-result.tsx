@@ -28,7 +28,7 @@ export function CaptureResult({ result }: { result: CaptureResponse }) {
           }))}
       />
 
-      <div className="flex gap-2 rounded-lg border border-border bg-bg/60 px-3 py-2.5 text-[11px] leading-relaxed text-subtle">
+      <div className="flex gap-2 rounded-lg border border-border bg-bg/60 px-3 py-2.5 text-[12px] leading-relaxed text-subtle">
         <Info className="mt-px size-3.5 shrink-0" />
         <span>
           {result.analysis_note}
@@ -37,7 +37,7 @@ export function CaptureResult({ result }: { result: CaptureResponse }) {
       </div>
 
       <div className="space-y-1.5">
-        <h3 className="text-xs font-medium tracking-wide text-muted uppercase">Detected objects</h3>
+        <h3 className="text-xs font-medium text-muted">Detected objects</h3>
         {frame.observations.length ? (
           <ul className="divide-y divide-border rounded-lg border border-border">
             {frame.observations.map((o) => (
@@ -45,7 +45,7 @@ export function CaptureResult({ result }: { result: CaptureResponse }) {
                 <span className="text-fg">{o.object_name}</span>
                 <SourceBadge source={o.source} />
                 <span className="ml-auto truncate text-xs text-subtle">{o.location_description}</span>
-                <span className="font-mono text-[11px] text-subtle">{formatConfidence(o.confidence)}</span>
+                <span className="text-[12px] text-subtle">{formatConfidence(o.confidence)}</span>
               </li>
             ))}
           </ul>

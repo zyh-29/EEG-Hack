@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { Camera, Check, Pencil, Trash2 } from "lucide-react";
 import { api } from "@/services/api";
 import { cn } from "@/lib/cn";
@@ -26,7 +27,18 @@ const NOTES: Partial<Record<Shelf["state"], string>> = {
   unavailable: "The recognition model isn't available, so levels aren't updated.",
 };
 
-export function ShelfCard({ shelf, now, onChanged }: { shelf: Shelf; now: number; onChanged: () => Promise<void> }) {
+export function ShelfCard({
+  shelf,
+  now,
+  online,
+  onChanged,
+}: {
+  shelf: Shelf;
+  now: number;
+  /** Its camera is sending pictures. */
+  online: boolean;
+  onChanged: () => Promise<void>;
+}) {
   const [busy, setBusy] = useState<PhotoKind | "save" | "delete" | null>(null);
   const [editing, setEditing] = useState(false);
   const [retake, setRetake] = useState(false);
@@ -52,11 +64,11 @@ export function ShelfCard({ shelf, now, onChanged }: { shelf: Shelf; now: number
   const note = NOTES[shelf.state];
 
   return (
-    <Card className="space-y-4 p-4">
+    <Card className="space-y-4 p-5">
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
-          <h2 className="truncate text-sm font-medium">{shelf.product}</h2>
-          <p className="mt-0.5 truncate text-[11px] text-subtle">
+          <h2 className="truncate text-base font-semibold">{shelf.product}</h2>
+          <p className="mt-0.5 truncate text-xs text-subtle">
             {shelf.camera_name ?? shelf.device_id}
             {shelf.checked_at && now > 0 && ` · checked ${formatRelative(shelf.checked_at, now)}`}
           </p>
@@ -67,14 +79,14 @@ export function ShelfCard({ shelf, now, onChanged }: { shelf: Shelf; now: number
 
       {!setup && (
         <div className="space-y-1.5">
-          <div className="flex items-baseline justify-between text-[11px] text-subtle">
-            <span className={cn("text-2xl font-semibold tabular-nums", shelf.state === "live" ? "text-fg" : "text-muted")}>
+          <div className="flex items-baseline justify-between text-xs text-subtle">
+            <span className={cn("text-[2rem] leading-none font-bold tracking-tight tabular-nums", shelf.state === "live" ? "text-fg" : "text-muted")}>
               {shelf.level === null ? "–" : `${shelf.level}%`}
             </span>
             <span>low at {shelf.low_at}%</span>
           </div>
           <div
-            className="relative h-2 rounded-full bg-white/[0.06]"
+            className="relative h-2 rounded-full bg-fill"
             role="meter"
             aria-label={`${shelf.product} stock level`}
             aria-valuemin={0}
@@ -87,7 +99,7 @@ export function ShelfCard({ shelf, now, onChanged }: { shelf: Shelf; now: number
             />
             <span className="absolute -top-0.5 h-3 w-px bg-fg/60" style={{ left: `${shelf.low_at}%` }} aria-hidden />
           </div>
-          {note && <p className={cn("text-[11px]", shelf.state === "view_changed" ? "text-warning" : "text-subtle")}>{note}</p>}
+          {note && <p className={cn("text-xs", shelf.state === "view_changed" ? "text-warning" : "text-subtle")}>{note}</p>}
         </div>
       )}
 
@@ -95,9 +107,14 @@ export function ShelfCard({ shelf, now, onChanged }: { shelf: Shelf; now: number
         <div className="space-y-2">
           <p className="text-xs text-muted">
             {setup
-              ? "Recall learns this shelf from two photos, taken by its own camera. Do them in any order."
+              ? "Two photos teach Recall this shelf: one full, one empty. Its own camera takes them."
               : "Arrange the shelf, then take the photo again."}
           </p>
+          {!online ? (
+            <p className="rounded-xl bg-fill px-3.5 py-2.5 text-xs text-muted">
+              {shelf.camera_name ?? "Its camera"} is off. <Link href="/cameras" className="text-accent">Start it</Link> to take these photos.
+            </p>
+          ) : null}
           <div className="grid grid-cols-2 gap-3">
             {(["full", "empty"] as const).map((kind) => (
               <PhotoStep
@@ -105,7 +122,7 @@ export function ShelfCard({ shelf, now, onChanged }: { shelf: Shelf; now: number
                 shelf={shelf}
                 kind={kind}
                 busy={busy === kind}
-                disabled={busy !== null || shelf.state === "offline"}
+                disabled={busy !== null || !online}
                 onTake={() => act(kind, () => api.takeShelfPhoto(shelf.id, kind))}
               />
             ))}
@@ -170,7 +187,7 @@ function PhotoStep({
   const [version, setVersion] = useState(0);
   return (
     <div className="flex flex-col gap-2">
-      <div className="relative flex aspect-[5/2] items-center justify-center overflow-hidden rounded-md border border-border bg-bg text-[11px] text-subtle">
+      <div className="relative flex aspect-[5/2] items-center justify-center overflow-hidden rounded-xl bg-fill text-xs text-subtle">
         {done ? (
           // eslint-disable-next-line @next/next/no-img-element -- served by the API
           <img src={api.shelfPhotoUrl(shelf.id, kind, version)} alt={`${shelf.product}, ${kind}`} className="size-full object-cover" />
@@ -188,7 +205,7 @@ function PhotoStep({
           if (await onTake()) setVersion((v) => v + 1); // show the new photo, not the cached one
         }}
       >
-        {kind === "full" ? "Shelf is full now" : "Shelf is empty now"}
+        {kind === "full" ? "It’s full now" : "It’s empty now"}
       </Button>
     </div>
   );

@@ -3,12 +3,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Box, Eye, Link2, RotateCcw, Search, Smartphone, Unlink, X } from "lucide-react";
+import { Box, Eye, Link2, List, RotateCcw, Search, Smartphone, Unlink, X } from "lucide-react";
 import { useSpace } from "@/hooks/use-space";
 import { cn } from "@/lib/cn";
+import { titleCase } from "@/lib/format";
 import { CAMERA_COLORS, SpaceScene, type SurfaceStyle, type Viewpoint } from "@/lib/space/scene";
 import { shelfColor, shelfStatus } from "@/lib/space/shelves";
 import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
+import { Segmented } from "@/components/ui/segmented";
 import { Spinner } from "@/components/ui/spinner";
 import { EmptyState, ErrorState } from "@/components/ui/state";
 import { StatusDot } from "@/components/ui/status-dot";
@@ -43,6 +46,7 @@ export function SpaceView() {
   const [style, setStyle] = useState<SurfaceStyle>("model");
   const [viewpoint, setViewpoint] = useState<Viewpoint>("orbit");
   const [selected, setSelected] = useState<number | null>(null);
+  const [listing, setListing] = useState(false); // phones: the list is a sheet
 
   const onSurface = useCallback((data: ArrayBuffer) => scene.current?.setSurface(data), []);
   const { state, error, reset } = useSpace(onSurface);
@@ -97,12 +101,12 @@ export function SpaceView() {
   const empty = !state?.objects.length && !placed.length;
 
   return (
-    <div className="relative h-[calc(100dvh-7rem)] min-h-96 overflow-hidden bg-bg md:fixed md:inset-y-0 md:right-0 md:left-60 md:h-auto">
+    <div className="always-dark fixed inset-x-0 top-0 bottom-[var(--tabbar)] overflow-hidden bg-bg md:left-60">
       <div ref={host} className="absolute inset-0" role="img" aria-label="3D model of the surroundings seen by your cameras" />
 
-      <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-wrap items-start justify-between gap-3 bg-linear-to-b from-bg/90 to-transparent p-4 pb-8">
+      <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-wrap items-start justify-between gap-x-4 gap-y-3 bg-linear-to-b from-bg/90 to-transparent px-4 pt-[max(env(safe-area-inset-top),1.25rem)] pb-8 md:px-6">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight">3D space</h1>
+          <h1 className="text-[1.75rem] leading-tight font-bold tracking-tight">3D space</h1>
           <StatusLine state={state} />
           {style === "model" && <ScanHint state={state} />}
           {find && (
@@ -122,9 +126,10 @@ export function SpaceView() {
             />
           )}
         </div>
-        <div className="pointer-events-auto flex flex-wrap items-center gap-2">
-          <Segmented label="Show" options={STYLES} value={style} onChange={setStyle} />
+        <div className="no-scrollbar pointer-events-auto -mx-4 flex max-w-[100vw] items-center gap-2 overflow-x-auto px-4 md:mx-0 md:px-0">
+          <Segmented className="shrink-0 bg-bar! ring-1 ring-border backdrop-blur-xl" label="Show" options={STYLES} value={style} onChange={setStyle} />
           <Segmented
+            className="shrink-0 bg-bar! ring-1 ring-border backdrop-blur-xl"
             label="Viewpoint"
             options={[
               { value: "orbit", label: "Orbit" },
@@ -136,18 +141,18 @@ export function SpaceView() {
           />
           <Button
             size="sm"
-            icon={<RotateCcw className="size-3.5" />}
+            className="bg-bar! px-2.5! ring-1 ring-border backdrop-blur-xl"
+            aria-label="Rebuild the model"
             title="Throw this model away and rebuild it from what the cameras see now"
+            icon={<RotateCcw className="size-4" />}
             onClick={() => void reset().catch(() => undefined)}
-          >
-            Rebuild
-          </Button>
+          />
         </div>
       </div>
 
       {(error || state?.status === "error" || unsupported) && (
         <ErrorState
-          className="absolute inset-x-4 top-28 mx-auto max-w-lg bg-surface"
+          className="absolute inset-x-4 top-44 mx-auto max-w-lg bg-surface md:top-28"
           message={unsupported ? "This browser can't show 3D graphics (WebGL is off)." : (error ?? state?.message ?? "Something went wrong")}
         />
       )}
@@ -155,11 +160,35 @@ export function SpaceView() {
       {!error && !unsupported && empty && <Waiting state={state} />}
 
       {state && state.cameras.length > 0 && (
-        <aside className="absolute bottom-4 left-4 w-60 space-y-3 rounded-lg border border-border bg-surface/85 p-3 backdrop-blur max-sm:hidden">
-          <CameraList cameras={state.cameras} names={names} />
-          <ShelfList shelves={state.shelves ?? []} />
-          <ObjectList objects={state.objects} selected={selected} onSelect={setSelected} />
-        </aside>
+        <>
+          <aside className="absolute bottom-6 left-6 w-64 space-y-4 rounded-2xl bg-bar p-4 ring-1 ring-border backdrop-blur-xl max-md:hidden">
+            <Contents state={state} names={names} selected={selected} onSelect={setSelected} />
+          </aside>
+          {!picked && (
+            <Button
+              className="absolute bottom-5 left-1/2 -translate-x-1/2 bg-bar! ring-1 ring-border backdrop-blur-xl md:hidden"
+              icon={<List className="size-5" />}
+              onClick={() => setListing(true)}
+            >
+              {state.objects.length ? `${state.objects.length} things` : "Cameras"}
+            </Button>
+          )}
+          <Dialog open={listing} onClose={() => setListing(false)} title="In this space">
+            <div className="space-y-6 px-5 pb-6">
+              <Contents
+                state={state}
+                names={names}
+                selected={selected}
+                onSelect={(id) => {
+                  setSelected(id);
+                  setListing(false);
+                  const o = state.objects.find((x) => x.id === id);
+                  if (o) scene.current?.focus(o);
+                }}
+              />
+            </div>
+          </Dialog>
+        </>
       )}
 
       {picked && <Details object={picked} names={names} onClose={() => setSelected(null)} />}
@@ -197,7 +226,7 @@ function Finding({
   return (
     <div
       role="status"
-      className="pointer-events-auto mt-2 flex max-w-sm items-center gap-2 rounded-lg border border-accent/40 bg-surface/90 py-1.5 pr-1.5 pl-3 text-xs backdrop-blur"
+      className="pointer-events-auto mt-2 flex max-w-sm items-center gap-2 rounded-full bg-bar py-1.5 pr-2 pl-4 text-xs ring-1 ring-border backdrop-blur-xl"
     >
       <Search className="size-3.5 shrink-0 text-accent" />
       <span className="min-w-0 flex-1">{text}</span>
@@ -213,6 +242,26 @@ function Finding({
   );
 }
 
+function Contents({
+  state,
+  names,
+  selected,
+  onSelect,
+}: {
+  state: SpaceState;
+  names: Map<string, string>;
+  selected: number | null;
+  onSelect: (id: number | null) => void;
+}) {
+  return (
+    <>
+      <CameraList cameras={state.cameras} names={names} />
+      <ShelfList shelves={state.shelves ?? []} />
+      <ObjectList objects={state.objects} selected={selected} onSelect={onSelect} />
+    </>
+  );
+}
+
 function StatusLine({ state }: { state: SpaceState | null }) {
   if (!state) return <p className="mt-1 text-xs text-subtle">Connecting…</p>;
   const live = state.status === "live";
@@ -223,7 +272,7 @@ function StatusLine({ state }: { state: SpaceState | null }) {
       {live ? "Live" : state.message}
       {live && (
         <span
-          className="text-subtle"
+          className="text-subtle max-md:hidden"
           title={
             state.scale_source === "objects"
               ? `Sizes are estimated from ${state.scale_references} sightings of things with a known size, like laptops and mugs.`
@@ -291,42 +340,10 @@ function Waiting({ state }: { state: SpaceState | null }) {
   return null;
 }
 
-function Segmented<T extends string>({
-  label,
-  options,
-  value,
-  onChange,
-}: {
-  label: string;
-  options: { value: T; label: string; icon?: React.ReactNode }[];
-  value: T;
-  onChange: (v: T) => void;
-}) {
-  return (
-    <div role="group" aria-label={label} className="flex rounded-lg border border-border bg-surface/85 p-0.5 backdrop-blur">
-      {options.map((o) => (
-        <button
-          key={o.value}
-          type="button"
-          aria-pressed={o.value === value}
-          onClick={() => onChange(o.value)}
-          className={cn(
-            "flex max-w-32 items-center gap-1 rounded-md px-2.5 py-1 text-xs transition-colors",
-            o.value === value ? "bg-white/10 text-fg" : "text-muted hover:text-fg",
-          )}
-        >
-          {o.icon}
-          <span className="truncate">{o.label}</span>
-        </button>
-      ))}
-    </div>
-  );
-}
-
 function CameraList({ cameras, names }: { cameras: SpaceCamera[]; names: Map<string, string> }) {
   return (
     <section>
-      <h2 className="mb-1.5 text-[11px] text-subtle">Cameras</h2>
+      <h2 className="mb-1.5 text-xs font-semibold text-muted">Cameras</h2>
       <ul className="space-y-1.5">
         {cameras.map((c, i) => {
           const partners = c.matched_with.map((id) => names.get(id) ?? id).join(", ");
@@ -339,7 +356,7 @@ function CameraList({ cameras, names }: { cameras: SpaceCamera[]; names: Map<str
                 />
                 <span className="truncate">{cameraName(c)}</span>
               </p>
-              <p className="mt-0.5 flex items-start gap-1 pl-4 text-[11px] leading-snug text-subtle">
+              <p className="mt-0.5 flex items-start gap-1 pl-4 text-[12px] leading-snug text-subtle">
                 {!c.placed ? (
                   <>
                     <Unlink className="mt-0.5 size-3 shrink-0" /> Not matched.{" "}
@@ -367,14 +384,14 @@ function ShelfList({ shelves }: { shelves: SpaceShelf[] }) {
   if (!shelves.length) return null;
   return (
     <section>
-      <h2 className="mb-1 text-[11px] text-subtle">Shelves</h2>
+      <h2 className="mb-1.5 text-xs font-semibold text-muted">Shelves</h2>
       <ul className="-mx-1">
         {shelves.map((s) => (
           <li key={s.id}>
-            <Link href="/inventory" className="flex items-center gap-2 rounded px-1.5 py-1 text-xs hover:bg-white/5">
+            <Link href="/inventory" className="flex items-center gap-2 rounded px-1.5 py-2 text-sm hover:bg-white/5 md:py-1 md:text-xs">
               <span className="size-2 shrink-0 rounded-sm" style={{ background: shelfColor(s) }} />
               <span className="min-w-0 flex-1 truncate">{s.product}</span>
-              <span className="shrink-0 text-[11px] text-subtle">{shelfStatus(s)}</span>
+              <span className="shrink-0 text-[12px] text-subtle">{shelfStatus(s)}</span>
             </Link>
           </li>
         ))}
@@ -397,8 +414,8 @@ function ObjectList({
   const sorted = [...objects].sort((a, b) => order[a.kind] - order[b.kind] || a.name.localeCompare(b.name) || a.id - b.id);
   return (
     <section>
-      <h2 className="mb-1 text-[11px] text-subtle">In the model ({objects.length})</h2>
-      <ul className="-mx-1 max-h-[34dvh] overflow-y-auto">
+      <h2 className="mb-1.5 text-xs font-semibold text-muted">Things ({objects.length})</h2>
+      <ul className="-mx-1 md:max-h-[34dvh] md:overflow-y-auto">
         {sorted.map((o) => (
           <li key={o.id}>
             <button
@@ -406,13 +423,13 @@ function ObjectList({
               onClick={() => onSelect(o.id === selected ? null : o.id)}
               aria-pressed={o.id === selected}
               className={cn(
-                "flex w-full items-center justify-between gap-2 rounded px-1.5 py-1 text-left text-xs",
+                "flex w-full items-center justify-between gap-2 rounded px-1.5 py-2 text-left text-sm md:py-1 md:text-xs",
                 o.id === selected ? "bg-accent/20" : "hover:bg-white/5",
                 !o.visible && "text-subtle",
               )}
             >
               <span className="truncate">{o.name}</span>
-              <span className="shrink-0 text-[11px] text-subtle">
+              <span className="shrink-0 text-[12px] text-subtle">
                 {!o.visible ? "last seen here" : o.cameras.length > 1 ? `${o.cameras.length} cameras` : ""}
               </span>
             </button>
@@ -426,9 +443,9 @@ function ObjectList({
 function Details({ object: o, names, onClose }: { object: SpaceObject; names: Map<string, string>; onClose: () => void }) {
   const cm = (m: number) => Math.round(m * 100);
   return (
-    <div className="animate-fade-in absolute right-4 bottom-4 w-64 rounded-lg border border-border bg-surface/90 p-4 text-xs backdrop-blur">
+    <div className="animate-fade-in absolute inset-x-4 bottom-4 rounded-2xl bg-bar p-4 text-xs ring-1 ring-border backdrop-blur-xl md:left-auto md:right-6 md:bottom-6 md:w-72">
       <div className="flex items-start justify-between gap-2">
-        <p className="text-sm font-medium">{o.name}</p>
+        <p className="text-base font-semibold">{titleCase(o.name)}</p>
         <button type="button" onClick={onClose} aria-label="Close details" className="rounded p-1 text-muted hover:bg-white/10 hover:text-fg">
           <X className="size-3.5" />
         </button>

@@ -21,10 +21,16 @@ export default function InventoryPage() {
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(0); // set after mount (no clock reads during prerender)
   const [adding, setAdding] = useState(false);
+  const [online, setOnline] = useState<Set<string>>(new Set()); // cameras sending pictures
 
   const load = useCallback(async () => {
     try {
-      const [inventory, history] = await Promise.all([api.inventory(), api.stockEvents()]);
+      const [inventory, history, cameras] = await Promise.all([
+        api.inventory(),
+        api.stockEvents(),
+        api.listCameras().catch(() => null),
+      ]);
+      if (cameras) setOnline(new Set(cameras.cameras.filter((c) => c.online).map((c) => c.device_id)));
       setData(inventory);
       setEvents(history.events);
       setError(null);
@@ -55,7 +61,7 @@ export default function InventoryPage() {
     <>
       <PageHeader
         title="Inventory"
-        description="Cameras watch your shelves and tell you what to restock."
+        description="Your cameras watch the shelves and say what to restock."
         actions={shelves.length > 0 && addButton}
       />
 
@@ -102,7 +108,7 @@ export default function InventoryPage() {
 
           <div className="grid items-start gap-4 sm:grid-cols-2 xl:grid-cols-3">
             {shelves.map((s) => (
-              <ShelfCard key={s.id} shelf={s} now={now} onChanged={load} />
+              <ShelfCard key={s.id} shelf={s} now={now} online={online.has(s.device_id)} onChanged={load} />
             ))}
           </div>
           <p className="text-xs text-subtle">

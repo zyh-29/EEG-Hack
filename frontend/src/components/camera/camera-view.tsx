@@ -27,7 +27,7 @@ export function CameraView({
   const [aspect, setAspect] = useState(16 / 9);
   return (
     <div
-      className="relative overflow-hidden rounded-lg border border-border bg-bg"
+      className="relative overflow-hidden rounded-xl bg-fill"
       style={{ aspectRatio: aspect }}
     >
       {/* Always mounted so the stream can attach before it becomes visible. */}
@@ -46,7 +46,7 @@ export function CameraView({
 
       {status === "active" && (
         <div className="absolute top-3 left-3 flex items-center gap-2">
-          <span className="flex items-center gap-1.5 rounded-md bg-black/60 px-2 py-1 text-[11px] text-fg backdrop-blur-sm">
+          <span className="flex items-center gap-1.5 rounded-md bg-black/60 px-2 py-1 text-[12px] text-white backdrop-blur-sm">
             <StatusDot tone="danger" pulse />
             Live
           </span>
@@ -63,7 +63,7 @@ export function CameraView({
             </>
           ) : (
             <>
-              <div className="flex size-10 items-center justify-center rounded-xl border border-border bg-elevated text-subtle">
+              <div className="flex size-10 items-center justify-center rounded-2xl border border-border bg-elevated text-subtle">
                 {status === "error" ? <CameraOff className="size-4" /> : <Video className="size-4" />}
               </div>
               <p className="max-w-sm text-xs leading-relaxed text-subtle">

@@ -1,8 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import Link from "next/link";
-import { ArrowLeft, Eye, Moon, Power, RefreshCw, SwitchCamera, Video } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { ChevronRight, Eye, Moon, RefreshCw, Square, SwitchCamera, Video } from "lucide-react";
 import { useCamera } from "@/hooks/use-camera";
 import { useHealth } from "@/hooks/use-health";
 import { useWakeLock } from "@/hooks/use-wake-lock";
@@ -20,7 +19,9 @@ import { cn } from "@/lib/cn";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { StatusDot } from "@/components/ui/status-dot";
-import { PhaseBadge } from "@/components/camera/watch-status";
+import { PageHeader } from "@/components/layout/page-header";
+import { Card } from "@/components/ui/card";
+import { Segmented } from "@/components/ui/segmented";
 
 const RECOVER_MS = 5000; // retry the camera this often after it drops
 const STALE_MS = 15000; // no answer from the backend for this long = offline
@@ -155,7 +156,7 @@ export default function StationPage() {
   const lastChange = watch.log[0];
 
   return (
-    <div className="fixed inset-0 z-50 bg-black text-fg">
+    <div className="always-dark fixed inset-0 z-50 bg-black">
       {/* Video + boxes share one box with the camera's aspect ratio, so boxes line up
           (and mirror together for the front camera). */}
       <div className="absolute inset-0 flex items-center justify-center">
@@ -178,73 +179,59 @@ export default function StationPage() {
       </div>
 
       {/* Top bar */}
-      <div className="absolute inset-x-0 top-0 flex items-center gap-3 bg-gradient-to-b from-black/80 to-transparent px-4 pt-[max(env(safe-area-inset-top),12px)] pb-6 text-xs">
+      <div className="absolute inset-x-0 top-0 flex items-center gap-3 bg-gradient-to-b from-black/75 to-transparent px-5 pt-[max(env(safe-area-inset-top),16px)] pb-10">
         <StatusDot tone={status.tone} pulse={status.tone === "success"} />
         <div className="min-w-0 flex-1">
-          <p className="truncate font-medium">{identity.name || identity.id}</p>
-          <p className="text-muted">
+          <p className="truncate text-sm font-semibold">{identity.name || "This phone"}</p>
+          <p className="truncate text-xs text-muted">
             {status.text}
             {identity.location && ` · ${identity.location}`}
           </p>
         </div>
-        <PhaseBadge phase={watch.phase} />
+        {watch.liveViewer && (
+          <span className="flex shrink-0 items-center gap-1.5 rounded-full bg-danger/25 px-2.5 py-1 text-xs text-fg">
+            <Eye className="size-3.5" /> Viewed live
+          </span>
+        )}
       </div>
 
       {/* Bottom bar */}
-      <div className="absolute inset-x-0 bottom-0 space-y-3 bg-gradient-to-t from-black/85 to-transparent px-4 pt-8 pb-[max(env(safe-area-inset-bottom),12px)]">
-        <div className="flex flex-wrap gap-1.5 text-[11px]">
-          {watch.scene.length ? (
-            watch.scene.map((o, i) => (
-              <span key={`${o.name}-${i}`} className="rounded-md border border-white/15 bg-black/40 px-2 py-0.5">
-                {o.name}
+      <div className="absolute inset-x-0 bottom-0 space-y-5 bg-gradient-to-t from-black/85 to-transparent px-5 pt-14 pb-[max(env(safe-area-inset-bottom),20px)]">
+        <div className="space-y-2.5 text-center">
+          <div className="flex flex-wrap justify-center gap-1.5 text-xs">
+            {[...new Set(watch.scene.map((o) => o.name))].map((name) => (
+              <span key={name} className="rounded-full bg-white/15 px-3 py-1 font-medium backdrop-blur-md">
+                {name}
               </span>
-            ))
-          ) : (
-            <span className="text-muted">No tracked items in view</span>
-          )}
-        </div>
-        <div className="flex items-center gap-2 text-[11px] text-muted">
-          <span className="flex-1 truncate">
+            ))}
+          </div>
+          <p className="truncate text-xs text-muted">
             {lastChange
-              ? `Last: ${lastChange.object_name} ${lastChange.kind} ${formatRelative(lastChange.at, now)}`
-              : "No changes yet"}
-            {" · "}
-            {watch.stats.framesSent} frames · {watch.stats.stored} saved
+              ? `${lastChange.object_name} ${lastChange.kind} ${formatRelative(lastChange.at, now)}`
+              : watch.scene.length
+                ? "No changes yet"
+                : "Nothing recognized in view yet"}
             {!wakeActive && " · screen may sleep"}
-          </span>
-          {watch.liveViewer && (
-            <span className="flex shrink-0 items-center gap-1 rounded-md bg-red-500/15 px-1.5 py-0.5 text-red-300">
-              <Eye className="size-3" /> Viewed live
-            </span>
-          )}
+          </p>
         </div>
         {/* Four equal columns: fits a 320px-wide phone. */}
-        <div className="grid grid-cols-4 gap-2">
-          <Button size="sm" className="px-1" icon={<Moon className="size-3.5 shrink-0" />} onClick={() => setDim(true)}>
-            Dim
-          </Button>
-          <Button size="sm" className="px-1" icon={<SwitchCamera className="size-3.5 shrink-0" />} onClick={() => void flip()}>
-            Flip
-          </Button>
-          <Button
-            size="sm"
-            className="px-1"
-            title="Forget the current scene; the next frame becomes a new baseline"
-            icon={<RefreshCw className="size-3.5 shrink-0" />}
+        <div className="mx-auto grid max-w-sm grid-cols-4 gap-2">
+          <Control icon={<Moon />} label="Dim" onClick={() => setDim(true)} />
+          <Control icon={<SwitchCamera />} label="Flip" onClick={() => void flip()} />
+          <Control
+            icon={<RefreshCw />}
+            label="Start over"
+            title="Forget what is in view; the next picture becomes the new starting point"
             onClick={() => void watchReset()}
-          >
-            Reset
-          </Button>
-          <Button size="sm" variant="danger" className="px-1" icon={<Power className="size-3.5 shrink-0" />} onClick={shutdown}>
-            Stop
-          </Button>
+          />
+          <Control icon={<Square className="fill-current" />} label="Stop" danger onClick={shutdown} />
         </div>
       </div>
 
       {/* Dim mode: black screen (saves battery/OLED), capture continues. */}
       {dim && (
         <button
-          className="absolute inset-0 flex flex-col items-center justify-end bg-black pb-10 text-[11px] text-subtle"
+          className="absolute inset-0 flex flex-col items-center justify-end bg-black pb-10 text-[12px] text-subtle"
           onClick={() => setDim(false)}
           aria-label="Wake display"
         >
@@ -256,12 +243,40 @@ export default function StationPage() {
       )}
 
       {hidden && (
-        <div className="absolute inset-x-4 top-20 rounded-lg border border-warning/30 bg-warning/15 p-3 text-xs text-warning">
+        <div className="absolute inset-x-4 top-24 rounded-2xl bg-elevated p-4 text-xs text-warning">
           This page is in the background. Phones pause the camera for background pages, so keep it open
           and on screen.
         </div>
       )}
     </div>
+  );
+}
+
+function Control({
+  icon,
+  label,
+  title,
+  danger = false,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  title?: string;
+  danger?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button type="button" onClick={onClick} title={title} className="pressable flex flex-col items-center gap-1.5 text-[12px] font-medium">
+      <span
+        className={cn(
+          "flex size-14 items-center justify-center rounded-full backdrop-blur-xl [&>svg]:size-6",
+          danger ? "bg-[#ff453a] text-white" : "bg-white/18",
+        )}
+      >
+        {icon}
+      </span>
+      {label}
+    </button>
   );
 }
 
@@ -283,83 +298,93 @@ function Setup({
     onStart();
   };
   return (
-    <div className="mx-auto max-w-md space-y-6">
-      <Link href="/cameras" className="inline-flex items-center gap-1.5 text-xs text-muted hover:text-fg">
-        <ArrowLeft className="size-3.5" /> All cameras
-      </Link>
-      <div className="space-y-1.5">
-        <h1 className="text-xl font-semibold tracking-tight">Use this device as a camera</h1>
-        <p className="text-sm text-muted">
-          Prop this phone up facing the area to watch and plug it in. It sends a frame each second to Recall,
-          which saves a memory only when something appears, moves or disappears.
-        </p>
-      </div>
+    <div className="mx-auto max-w-md">
+      <PageHeader
+        back={{ href: "/cameras", label: "Cameras" }}
+        title="Use as a camera"
+        description="Prop it up facing what you want to watch, and plug it in."
+      />
+      <form onSubmit={submit} className="space-y-6">
+        <Card className="space-y-4 p-5">
+          <Input
+            id="camera-name"
+            label="Name"
+            placeholder="Kitchen phone"
+            value={identity.name}
+            maxLength={60}
+            onChange={(e) => onChange({ ...identity, name: e.target.value })}
+          />
+          <Input
+            id="camera-place"
+            label="Place"
+            placeholder="Kitchen counter"
+            hint="Used in answers, like “last seen at Kitchen counter”."
+            value={identity.location}
+            maxLength={120}
+            onChange={(e) => onChange({ ...identity, location: e.target.value })}
+          />
+          <Segmented
+            label="Camera"
+            options={[
+              { value: "environment", label: "Back camera" },
+              { value: "user", label: "Front camera" },
+            ]}
+            value={identity.facing}
+            onChange={(facing) => onChange({ ...identity, facing })}
+          />
+        </Card>
 
-      <form onSubmit={submit} className="space-y-4 rounded-xl border border-border bg-surface p-5">
-        <Input
-          label="Camera name"
-          placeholder="Kitchen phone"
-          value={identity.name}
-          maxLength={60}
-          onChange={(e) => onChange({ ...identity, name: e.target.value })}
-        />
-        <Input
-          label="What it's watching"
-          placeholder="Kitchen counter"
-          hint="Used in answers, e.g. “last seen at Kitchen counter · left side”."
-          value={identity.location}
-          maxLength={120}
-          onChange={(e) => onChange({ ...identity, location: e.target.value })}
-        />
-        <Input label="Shared environment ID" value={identity.environmentId} required
-          pattern="[A-Za-z0-9_\-]{1,64}" maxLength={64} hint="Use the same ID on the three phones."
-          onChange={(e) => onChange({ ...identity, environmentId: e.target.value })} />
-        <label className="block space-y-1 text-xs text-muted">
-          <span>Camera role</span>
-          <select className="block w-full rounded-md border border-border bg-bg p-2 text-fg"
-            value={identity.cameraRole}
-            onChange={(e) => onChange({ ...identity, cameraRole: e.target.value as CameraIdentity["cameraRole"] })}>
-            <option value="">Unassigned</option>
-            {(["camera_a", "camera_b", "camera_c"] as const).map(role => <option key={role}>{role}</option>)}
-          </select>
-        </label>
-        <Input label="Calibration reference (optional)" value={identity.calibrationRef} maxLength={120}
-          onChange={(e) => onChange({ ...identity, calibrationRef: e.target.value })} />
-        <div className="space-y-1.5">
-          <span className="text-xs text-muted">Camera</span>
-          <div className="flex rounded-lg border border-border bg-bg p-0.5">
-            {(["environment", "user"] as const).map((f) => (
-              <button
-                key={f}
-                type="button"
-                onClick={() => onChange({ ...identity, facing: f })}
-                className={cn(
-                  "flex-1 rounded-md py-1.5 text-xs transition-colors",
-                  identity.facing === f ? "bg-white/[0.08] text-fg" : "text-muted hover:text-fg",
-                )}
-              >
-                {f === "environment" ? "Back camera" : "Front camera"}
-              </button>
-            ))}
-          </div>
-        </div>
-        <Button type="submit" variant="primary" className="w-full" icon={<Video className="size-4" />}>
-          {resumable ? "Resume watching" : "Start watching"}
-        </Button>
-        {!detectorReady && (
-          <p className="text-xs text-warning">
-            The detector isn&apos;t ready on the Recall computer yet. You can start anyway; frames are analyzed
-            once it is.
+        <div className="space-y-3">
+          <Button type="submit" variant="primary" className="w-full" icon={<Video className="size-5" />}>
+            {resumable ? "Resume watching" : "Start watching"}
+          </Button>
+          <p className="px-2 text-center text-xs text-subtle">
+            {detectorReady
+              ? "Keep this page open. Dim turns the screen black while it keeps watching."
+              : "Recall is still getting ready. You can start now; pictures are checked as soon as it is."}
           </p>
-        )}
-        <p className="font-mono text-[11px] text-subtle">Camera ID: {identity.id}</p>
-      </form>
+        </div>
 
-      <ul className="space-y-1.5 text-xs text-subtle">
-        <li>Keep this page open and on screen. Use “Dim” to black out the screen; it keeps watching.</li>
-        <li>Plug the phone in. Turn off auto-lock if the screen still sleeps.</li>
-        <li>Several phones can run this at once; each shows up on the Cameras page.</li>
-      </ul>
+        <details className="group/advanced rounded-2xl bg-surface px-5 py-4 shadow-card">
+          <summary className="flex list-none items-center text-sm [&::-webkit-details-marker]:hidden">
+            <span className="flex-1">Advanced</span>
+            <ChevronRight className="size-4 text-subtle transition-transform group-open/advanced:rotate-90" />
+          </summary>
+          <div className="mt-4 space-y-4">
+            <Input
+              id="camera-environment"
+              label="Environment ID"
+              value={identity.environmentId}
+              required
+              pattern="[A-Za-z0-9_\-]{1,64}"
+              maxLength={64}
+              hint="The same on every phone in one room."
+              onChange={(e) => onChange({ ...identity, environmentId: e.target.value })}
+            />
+            <label className="block space-y-1.5 text-xs text-muted">
+              <span>Role</span>
+              <select
+                className="block h-11 w-full rounded-xl bg-fill px-3 text-sm text-fg"
+                value={identity.cameraRole}
+                onChange={(e) => onChange({ ...identity, cameraRole: e.target.value as CameraIdentity["cameraRole"] })}
+              >
+                <option value="">None</option>
+                {(["camera_a", "camera_b", "camera_c"] as const).map((role) => (
+                  <option key={role}>{role}</option>
+                ))}
+              </select>
+            </label>
+            <Input
+              id="camera-calibration"
+              label="Calibration reference (optional)"
+              value={identity.calibrationRef}
+              maxLength={120}
+              onChange={(e) => onChange({ ...identity, calibrationRef: e.target.value })}
+            />
+            <p className="text-xs text-subtle">Camera ID: {identity.id}</p>
+          </div>
+        </details>
+      </form>
     </div>
   );
 }

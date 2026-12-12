@@ -57,7 +57,7 @@ export function AnnotatedImage({
 
   return (
     <div
-      className={cn("relative overflow-hidden rounded-lg border border-border bg-bg", className)}
+      className={cn("relative overflow-hidden rounded-xl bg-fill", className)}
       style={aspect ? { aspectRatio: aspect } : undefined}
     >
       {url && !failed ? (
@@ -86,8 +86,8 @@ export function AnnotatedImage({
           >
             <span
               className={cn(
-                "absolute left-[-2px] rounded-sm px-1.5 py-0.5 text-[10.5px] font-medium whitespace-nowrap",
-                a.highlight ? "bg-accent text-bg" : "bg-white/85 text-bg",
+                "absolute left-[-2px] rounded-sm px-1.5 py-0.5 text-[12px] font-medium whitespace-nowrap",
+                a.highlight ? "bg-accent text-white" : "bg-white/85 text-black",
               )}
               style={{ top: offsets.get(a.id) }}
             >

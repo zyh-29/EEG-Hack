@@ -61,7 +61,7 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 [ -n "$up" ] || fail "the website did not start." "$LOGS/frontend.log"
-for page in "" station cameras inventory space memories items search journey plan; do # compile now, not on stage
+for page in "" station cameras inventory space memories items search journey plan more; do # compile now, not on stage
   code="$(curl -sk -m 60 -o /dev/null -w '%{http_code}' "https://127.0.0.1:3000/$page")"
   [ "$code" = 200 ] || fail "page /$page answered $code." "$LOGS/frontend.log"
 done
@@ -74,6 +74,7 @@ cat <<MSG
 
     This Mac:  https://localhost:3000
     Phones:    https://$IP:3000/station   (accept the certificate warning once)
+               or scan the code at https://localhost:3000/cameras
 
   If a phone can't open it, the Wi-Fi is blocking devices from each other:
   use a hotspot, then run this again.

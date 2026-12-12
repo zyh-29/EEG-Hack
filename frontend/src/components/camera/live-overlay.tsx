@@ -1,29 +1,27 @@
 import type { SpatialObservation } from "@/types";
 
-/** Measurements from exactly the frame displayed beneath this overlay. */
+const SURE = 0.25; // weaker guesses only clutter the picture
+
+/** What was found in exactly the picture beneath: outlines only, the names are
+ * listed next to it. */
 export function LiveOverlay({ observations }: { observations: SpatialObservation[] }) {
   return (
     <div className="pointer-events-none absolute inset-0">
-      {observations.map((o, i) => {
-        return (
+      {observations
+        .filter((o) => o.confidence >= SURE)
+        .map((o, i) => (
           <div
             key={`${o.label}-${i}`}
-            className="absolute rounded-[3px] border-2 border-white/60"
+            title={o.label}
+            className="absolute rounded-md border-[1.5px] border-white/80 shadow-[0_0_0_0.5px_rgb(0_0_0/0.35)]"
             style={{
               left: `${o.bounding_box.x * 100}%`,
               top: `${o.bounding_box.y * 100}%`,
               width: `${o.bounding_box.width * 100}%`,
               height: `${o.bounding_box.height * 100}%`,
             }}
-          >
-            <span
-              className="absolute -left-[2px] top-0 rounded-sm bg-black/70 px-1.5 py-px text-[10.5px] font-medium whitespace-nowrap text-white"
-            >
-              {o.label} {Math.round(o.confidence * 100)}%
-            </span>
-          </div>
-        );
-      })}
+          />
+        ))}
     </div>
   );
 }

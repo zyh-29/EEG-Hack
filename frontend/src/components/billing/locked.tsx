@@ -14,7 +14,7 @@ export function Locked({ title, message, tier }: { title: string; message: strin
         action={
           <Link
             href={`/plan${tier ? `?highlight=${tier}` : ""}`}
-            className="inline-flex h-9 items-center rounded-lg bg-fg px-4 text-sm font-medium text-bg hover:bg-white/85"
+            className="inline-flex min-h-11 items-center rounded-full bg-accent px-5 text-sm font-medium text-white"
           >
             See plans
           </Link>

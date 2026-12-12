@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { ArrowLeft, Route } from "lucide-react";
+import { Route } from "lucide-react";
 import { api } from "@/services/api";
 import { cn } from "@/lib/cn";
 import { titleCase } from "@/lib/format";
@@ -24,7 +24,7 @@ export function JourneyView() {
       <EmptyState
         icon={<Route className="size-4" />}
         title="No item chosen"
-        description="Pick an item on the dashboard, or search for it and choose See its journey."
+        description="Search for an item, then choose See its journey."
       />
     );
   }
@@ -72,15 +72,10 @@ function Journey({ id }: { id: string }) {
 
   return (
     <div className="mx-auto max-w-3xl">
-      <Link
-        href="/"
-        className="mb-4 inline-flex items-center gap-1.5 text-xs text-subtle transition-colors hover:text-fg"
-      >
-        <ArrowLeft className="size-3.5" /> Dashboard
-      </Link>
       <PageHeader
-        title={name ? `${titleCase(name)}: journey` : "Journey"}
-        description="Where your cameras saw it, in order."
+        back={name ? { href: `/search?q=${encodeURIComponent(name)}`, label: titleCase(name) } : { href: "/", label: "Home" }}
+        title="Journey"
+        description={name ? `Everywhere your ${name} has been, in order.` : undefined}
         actions={name && <AlertToggle name={name} />}
       />
 
@@ -96,7 +91,7 @@ function Journey({ id }: { id: string }) {
       )}
 
       {days.length > 1 && (
-        <div role="group" aria-label="Day" className="mb-6 flex gap-1.5 overflow-x-auto pb-1">
+        <div role="group" aria-label="Day" className="mb-6 no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4">
           {days.map((d) => (
             <button
               key={d}
@@ -104,10 +99,10 @@ function Journey({ id }: { id: string }) {
               aria-pressed={d === day}
               onClick={() => setPickedDay(d)}
               className={cn(
-                "shrink-0 rounded-lg border px-3 py-1.5 text-xs transition-colors",
+                "pressable min-h-9 shrink-0 rounded-full px-4 text-xs font-medium",
                 d === day
-                  ? "border-border-strong bg-white/[0.08] text-fg"
-                  : "border-border text-muted hover:border-border-strong hover:text-fg",
+                  ? "bg-fg text-bg"
+                  : "bg-fill text-muted hover:text-fg",
               )}
             >
               {dayLabel(d)}

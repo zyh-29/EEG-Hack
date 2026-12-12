@@ -77,25 +77,23 @@ export default function MemoriesPage() {
     <>
       <PageHeader
         title="Memories"
-        description={loading ? "Captured frames, newest first" : `${total} captured frame${total === 1 ? "" : "s"}, newest first`}
+        description={loading ? undefined : `${total} picture${total === 1 ? "" : "s"}, newest first`}
         actions={
-          <Button size="sm" variant="ghost" icon={<RefreshCw className="size-3.5" />} onClick={load} disabled={loading}>
-            Refresh
-          </Button>
+          <Button size="sm" aria-label="Refresh" title="Refresh" className="px-2.5!" icon={<RefreshCw className="size-4" />} onClick={load} disabled={loading} />
         }
       />
 
       {sources.length > 1 && (
-        <div className="mb-6 flex flex-wrap gap-2" role="group" aria-label="Filter by camera">
+        <div className="no-scrollbar -mx-4 mb-6 flex gap-2 overflow-x-auto px-4 sm:mx-0 sm:flex-wrap sm:px-0" role="group" aria-label="Filter by camera">
           <FilterChip active={device === undefined} onClick={() => setDevice(undefined)}>
             All
           </FilterChip>
           {sources.map((s) => {
             const key = s.device_id ?? "manual";
-            const label = s.device_id ? (s.name ?? names[s.device_id] ?? s.device_id) : "Manual captures";
+            const label = s.device_id ? (s.name ?? names[s.device_id] ?? s.device_id) : "Saved by you";
             return (
               <FilterChip key={key} active={device === key} onClick={() => setDevice(key)}>
-                {label} <span className="text-subtle">{s.frames}</span>
+                {label} <span className="opacity-60">{s.frames}</span>
               </FilterChip>
             );
           })}
@@ -105,9 +103,9 @@ export default function MemoriesPage() {
       {error && <ErrorState message={error} onRetry={load} className="mb-6" />}
 
       {loading ? (
-        <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 xl:grid-cols-4">
           {Array.from({ length: 8 }, (_, i) => (
-            <Skeleton key={i} className="aspect-[4/5] rounded-xl" />
+            <Skeleton key={i} className="aspect-[4/5] rounded-2xl" />
           ))}
         </div>
       ) : frames.length === 0 && !error ? (
@@ -115,11 +113,11 @@ export default function MemoriesPage() {
           <EmptyState
             icon={<Images className="size-4" />}
             title="No memories yet"
-            description="Frames you capture with the camera appear here with their labels and locations."
+            description="Recall saves a picture when something appears, moves or disappears."
             action={
-              <Link href="/camera">
+              <Link href="/cameras">
                 <Button size="sm" variant="primary" icon={<Camera className="size-3.5" />}>
-                  Open camera
+                  Add a camera
                 </Button>
               </Link>
             }
@@ -127,7 +125,7 @@ export default function MemoriesPage() {
         </Card>
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 xl:grid-cols-4">
             {frames.map((f) => (
               <MemoryCard key={f.id} frame={f} onOpen={setSelected} />
             ))}
@@ -170,10 +168,10 @@ function FilterChip({
       aria-pressed={active}
       onClick={onClick}
       className={cn(
-        "flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition-colors",
+        "pressable flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-4 text-xs font-medium",
         active
-          ? "border-fg bg-fg text-bg"
-          : "border-border text-muted hover:border-border-strong hover:text-fg",
+          ? "bg-fg text-bg"
+          : "bg-fill text-muted hover:text-fg",
       )}
     >
       {children}

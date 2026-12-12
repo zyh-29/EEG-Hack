@@ -21,11 +21,11 @@ export function MotionMeter({ value, threshold = 6 }: { value: number; threshold
   const pct = Math.min(100, (value / (threshold * 3)) * 100);
   return (
     <div className="space-y-1">
-      <div className="flex justify-between text-[11px] text-subtle">
+      <div className="flex justify-between text-[12px] text-subtle">
         <span>Motion</span>
-        <span className="font-mono">{value.toFixed(1)}</span>
+        <span >{value.toFixed(1)}</span>
       </div>
-      <div className="relative h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
+      <div className="relative h-1.5 overflow-hidden rounded-full bg-fill">
         <div
           className={`h-full rounded-full transition-all duration-300 ${value > threshold ? "bg-warning" : "bg-muted/50"}`}
           style={{ width: `${pct}%` }}

@@ -15,7 +15,10 @@ function lanAddresses(): string[] {
 
 const nextConfig: NextConfig = {
   cacheComponents: true,
+  devIndicators: false, // the demo runs the dev server; its badge would cover the phone tab bar
   partialPrefetching: true,
+  // Shown as a QR code, so a phone can join without typing (local demo only).
+  env: process.env.VERCEL ? {} : { NEXT_PUBLIC_LAN_ADDRESS: lanAddresses()[0] ?? "" },
   allowedDevOrigins: lanAddresses(),
   async rewrites() {
     return [{ source: "/api/:path*", destination: `${BACKEND_URL}/api/:path*` }];

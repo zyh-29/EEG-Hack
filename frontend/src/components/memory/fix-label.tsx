@@ -47,7 +47,7 @@ export function FixLabel({ observation, onFixed }: { observation: Observation; o
   };
 
   return (
-    <form onSubmit={submit} className="space-y-2 rounded-lg border border-border bg-bg/40 p-3">
+    <form onSubmit={submit} className="space-y-2 rounded-xl bg-fill p-4">
       <p className="flex items-center gap-1.5 text-xs text-muted">
         <Tag className="size-3.5" />
         Wrong label? This &ldquo;{observation.object_name}&rdquo; is actually my…
@@ -60,7 +60,7 @@ export function FixLabel({ observation, onFixed }: { observation: Observation; o
           onChange={(e) => setName(e.target.value)}
           placeholder="e.g. airpods"
           aria-label="Correct item name"
-          className="h-8 min-w-0 flex-1 rounded-md border border-border bg-bg px-2.5 text-sm text-fg outline-none placeholder:text-subtle focus:border-border-strong"
+          className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-surface px-2.5 text-sm text-fg outline-none placeholder:text-subtle focus:border-border-strong"
         />
         <datalist id={`items-${observation.id}`}>
           {known.map((k) => (
@@ -72,11 +72,11 @@ export function FixLabel({ observation, onFixed }: { observation: Observation; o
         </Button>
       </div>
       {done && (
-        <p className="flex items-center gap-1 text-[11px] text-emerald-400">
+        <p className="flex items-center gap-1 text-[12px] text-success">
           <Check className="size-3" /> Saved as {done}. Recall will recognize it next time.
         </p>
       )}
-      {error && <p className="text-[11px] text-red-400">{error}</p>}
+      {error && <p className="text-[12px] text-danger">{error}</p>}
     </form>
   );
 }

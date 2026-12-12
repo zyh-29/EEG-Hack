@@ -51,8 +51,8 @@ export function SearchView() {
   };
 
   return (
-    <div className="space-y-8">
-      <SearchBar key={`${initial}-${barKey}`} size="lg" initialQuery={initial} onSearch={submit} loading={loading} autoFocus />
+    <div className="space-y-6">
+      <SearchBar key={`${initial}-${barKey}`} size="lg" initialQuery={initial} onSearch={submit} loading={loading} autoFocus={!initial} />
 
       {error && <ErrorState message={error} onRetry={() => lastRun.current && run(lastRun.current)} />}
 
@@ -67,8 +67,8 @@ export function SearchView() {
           <Card>
             <EmptyState
               icon={<Search className="size-4" />}
-              title="Ask about anything you've captured"
-              description="Search matches your question against stored object labels and returns the most recent sighting with its image."
+              title="Ask where something is"
+              description="In your own words. You can add a time, like “this morning” or “2 hours ago”."
               action={
                 <div className="flex flex-wrap justify-center gap-2">
                   {EXAMPLES.map((q) => (
@@ -78,7 +78,7 @@ export function SearchView() {
                         router.replace(`${pathname}?q=${encodeURIComponent(q)}`, { scroll: false });
                         setBarKey((k) => k + 1);
                       }}
-                      className="rounded-full border border-border px-3 py-1.5 text-xs text-muted transition-colors hover:border-border-strong hover:text-fg"
+                      className="pressable min-h-9 rounded-full bg-fill px-4 text-xs text-fg"
                     >
                       {q}
                     </button>

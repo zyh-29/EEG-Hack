@@ -20,13 +20,13 @@ export function EmptyState({
   return (
     <div className={cn("flex flex-col items-center justify-center px-6 py-12 text-center", className)}>
       {icon && (
-        <div className="mb-3 flex size-10 items-center justify-center rounded-xl border border-border bg-elevated text-subtle">
+        <div className="mb-4 flex size-14 items-center justify-center rounded-full bg-fill text-subtle [&>svg]:size-6">
           {icon}
         </div>
       )}
-      <p className="text-sm font-medium text-fg">{title}</p>
-      {description && <p className="mt-1 max-w-sm text-xs leading-relaxed text-subtle">{description}</p>}
-      {action && <div className="mt-4">{action}</div>}
+      <p className="text-base font-semibold text-fg">{title}</p>
+      {description && <p className="mt-1.5 max-w-sm text-sm text-subtle">{description}</p>}
+      {action && <div className="mt-5">{action}</div>}
     </div>
   );
 }
@@ -44,7 +44,7 @@ export function ErrorState({
     <div
       role="alert"
       className={cn(
-        "flex items-start gap-3 rounded-lg border border-danger/25 bg-danger/[0.06] px-4 py-3 text-sm",
+        "flex items-start gap-3 rounded-2xl bg-danger/10 px-4 py-3 text-sm",
         className,
       )}
     >
@@ -69,5 +69,5 @@ export function LoadingState({ label = "Loading", className }: { label?: string;
 }
 
 export function Skeleton({ className }: { className?: string }) {
-  return <div className={cn("animate-pulse rounded-md bg-white/[0.04]", className)} />;
+  return <div className={cn("animate-pulse rounded-xl bg-fill", className)} />;
 }
