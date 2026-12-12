@@ -27,7 +27,7 @@ import io
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
 import numpy as np
@@ -57,6 +57,7 @@ logger = logging.getLogger(__name__)
 
 MAX_DEVICES = 100  # cameras kept in memory per user; the longest-silent one is dropped first
 DETECTION_RETRY_SECONDS = 30.0
+RELABEL_IOU = 0.6  # a differently-labeled box overlapping this much is the same object
 LIVE_VIEWER_SECONDS = 5.0  # a live viewer counts as present this long after its last fetch
 LIVE_MAX_WIDTH = 960  # after a detector error, wait before auto-retrying small changes
 ONLINE_SECONDS = 15  # a camera that sent a frame this recently counts as online
@@ -69,6 +70,7 @@ class Tracked:
     box: BoundingBox
     confidence: float
     location: str
+    missed: int = 0  # consecutive analyses that didn't see it (disappearance pending)
 
 
 @dataclass
@@ -146,19 +148,49 @@ def diff_scene(
     min_confidence: Callable[[str], float],
     move_threshold: float,
     person_present: bool,
+    confirm_misses: int = 1,
 ) -> SceneDiff:
-    """Match detections to tracked objects by name, then by nearest position."""
+    """Match detections to tracked objects by name, then by nearest position.
+
+    Noise guards (both matter once alerts are on):
+    * A detection with a different label on (nearly) the same box as a tracked
+      object is the same object seen under another name ("phone" vs "remote
+      control"): it is relabeled silently instead of "X disappeared, Y appeared".
+    * A tracked object must be missed in `confirm_misses` consecutive analyses
+      before it is reported as disappeared; until then it stays tracked.
+    """
     remaining = list(scene)
     new_scene: list[Tracked] = []
     changed: list[tuple[DetectedObject, ChangeEvent]] = []
+    ordered = [d for d in sorted(detections, key=lambda d: d.confidence, reverse=True) if d.bounding_box]
 
-    for det in sorted(detections, key=lambda d: d.confidence, reverse=True):
-        box = det.bounding_box
-        if box is None:
-            continue
-        location = det.location or describe_position(box)
+    # Pass 1: same name. Pass 2 (below): same place, different name.
+    matches: dict[int, Tracked] = {}
+    for det in ordered:
         candidates = [t for t in remaining if t.name == det.name]
-        match = min(candidates, key=lambda t: center_distance(t.box, box), default=None)
+        match = min(candidates, key=lambda t: center_distance(t.box, det.bounding_box), default=None)
+        if match is not None:
+            matches[id(det)] = match
+            remaining.remove(match)
+    relabeled: set[int] = set()
+    for det in ordered:
+        if id(det) in matches:
+            continue
+        overlap = max(remaining, key=lambda t: iou(t.box, det.bounding_box), default=None)
+        if overlap is not None and iou(overlap.box, det.bounding_box) >= RELABEL_IOU:
+            matches[id(det)] = overlap
+            relabeled.add(id(det))
+            remaining.remove(overlap)
+
+    for det in ordered:
+        box = det.bounding_box
+        location = det.location or describe_position(box)
+        match = matches.get(id(det))
+        if id(det) in relabeled:
+            # Same object, new label: follow the more confident name, no event.
+            name = det.name if det.confidence >= match.confidence else match.name
+            new_scene.append(Tracked(name, box, max(det.confidence, match.confidence * 0.9), location))
+            continue
 
         if match is None:
             if det.confidence < min_confidence(det.name):
@@ -170,7 +202,6 @@ def diff_scene(
             )
             continue
 
-        remaining.remove(match)
         moved = (
             center_distance(match.box, box) > move_threshold
             and iou(match.box, box) < 0.5
@@ -188,6 +219,9 @@ def diff_scene(
     for lost in remaining:
         if person_present:
             new_scene.append(lost)  # probably hidden behind someone; keep tracking
+        elif lost.missed + 1 < confirm_misses:
+            # Not seen this time: keep it and look again before calling it gone.
+            new_scene.append(replace(lost, missed=lost.missed + 1))
         else:
             disappeared.append(
                 ChangeEvent(kind="disappeared", object_name=lost.name,
@@ -402,7 +436,12 @@ class WatchService:
                 state.last_motion_at = now
                 return self._response(device_id, state, "settling", motion, message="Small change detected")
             heartbeat_due = now - (state.last_analysis_at or 0) >= cfg.watch_heartbeat_seconds
-            if not heartbeat_due:
+            # An item went missing in the last analysis: look again (after the
+            # settle time) to confirm before reporting it gone.
+            confirm_due = any(t.missed for t in state.scene) and (
+                now - (state.last_analysis_at or 0) >= cfg.watch_settle_seconds
+            )
+            if not heartbeat_due and not confirm_due:
                 state.phase = "idle"
                 return self._response(device_id, state, "idle", motion)
 
@@ -475,6 +514,7 @@ class WatchService:
             min_confidence=self.vision.min_confidence,
             move_threshold=self.settings.watch_move_threshold,
             person_present=person_present,
+            confirm_misses=self.settings.watch_confirm_misses,
         )
         state.scene = diff.scene
         events = [e for _, e in diff.changed] + diff.disappeared

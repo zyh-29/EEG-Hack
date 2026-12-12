@@ -346,7 +346,8 @@ def test_search_says_item_is_gone_after_camera_looked_again(watch_env, make_imag
     send(client, make_image(box=(20, 140)))
     vision.detections = [det("laptop", 0.5, 0.3)]  # wallet taken away
     send(client, make_image(box=(230, 30)))
-    send(client, make_image(box=(230, 30)))
+    send(client, make_image(box=(230, 30)))  # first miss
+    send(client, make_image(box=(230, 30)))  # confirmed gone
     body = _ask(client, "where is my wallet")
     assert body["found"] is True  # last sighting is still reported...
     assert body["camera"]["still_in_view"] is False  # ...with the honest caveat
@@ -406,7 +407,8 @@ def test_alerts_for_watched_item_disappearing(watch_env, make_image: Img) -> Non
 
     vision.detections = [det("laptop", 0.5, 0.3)]  # wallet taken
     send(client, make_image(box=(230, 30)))
-    send(client, make_image(box=(230, 30)))
+    send(client, make_image(box=(230, 30)))  # first miss
+    send(client, make_image(box=(230, 30)))  # confirmed gone
     feed = client.get("/api/alerts/events", params={"since": cursor}).json()
     assert [(e["object_name"], e["kind"]) for e in feed["events"]] == [("wallet", "disappeared")]
     assert feed["events"][0]["location_name"] == "Desk"
@@ -415,3 +417,28 @@ def test_alerts_for_watched_item_disappearing(watch_env, make_image: Img) -> Non
 
     assert client.delete("/api/alerts/rules/wallet").status_code == 204
     assert client.get("/api/alerts/rules").json() == []
+
+
+
+def test_one_missed_detection_is_not_a_disappearance(watch_env, make_image: Img) -> None:
+    client, vision = watch_env
+    vision.detections = [det("wallet", 0.1, 0.6), det("laptop", 0.5, 0.3)]
+    send(client, make_image(box=(20, 140)))
+    vision.detections = [det("laptop", 0.5, 0.3)]  # detector misses the wallet once
+    send(client, make_image(box=(230, 30)))
+    r = send(client, make_image(box=(230, 30)))
+    assert r["analyzed"] and not any(c["kind"] == "disappeared" for c in r["changes"])
+    assert "wallet" in {o["name"] for o in r["scene"]}  # still tracked, pending
+    vision.detections = [det("wallet", 0.1, 0.6), det("laptop", 0.5, 0.3)]  # seen again
+    r = send(client, make_image(box=(230, 30)))
+    assert r["analyzed"] and r["changes"] == []  # no "disappeared" and no "appeared"
+
+
+def test_label_flip_on_same_box_is_not_a_change() -> None:
+    scene = [Tracked("phone", BoundingBox(x=0.3, y=0.3, width=0.2, height=0.3), 0.6, "center")]
+    flipped = [DetectedObject(name="remote control", confidence=0.5,
+                              bounding_box=BoundingBox(x=0.31, y=0.3, width=0.2, height=0.3))]
+    d = diff_scene(scene, flipped, min_confidence=lambda n: 0.3, move_threshold=0.1,
+                   person_present=False, confirm_misses=2)
+    assert d.changed == [] and d.disappeared == []
+    assert [t.name for t in d.scene] == ["phone"]  # keeps the more confident name

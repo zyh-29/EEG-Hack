@@ -90,6 +90,9 @@ class Settings(BaseSettings):
     # watch mode. Off (0) by default: it also discarded items held up to the
     # camera (wallet, ID, phone score ~0.3-0.4 when held).
     watch_held_min_confidence: float = Field(default=0.0, ge=0, le=1)
+    # Analyses in a row that must miss an item before it is reported "disappeared"
+    # (1 = immediately). 2 avoids false disappear alerts from one bad detection.
+    watch_confirm_misses: int = Field(default=2, ge=1, le=5)
     # Delete Watch-mode frames older than this many days (0 = keep forever).
     # Manual captures and the latest sighting of every item are always kept.
     watch_retention_days: int = Field(default=0, ge=0, le=3650)
