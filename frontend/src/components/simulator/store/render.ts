@@ -4,6 +4,7 @@
  */
 import type { Camera, Shelf, StoreLayout } from "./layout";
 import type { Shopper, StoreSim } from "./engine";
+import { darkQuery } from "@/lib/theme";
 
 export interface Theme {
   dark: boolean;
@@ -26,7 +27,7 @@ export interface Theme {
 export function readTheme(el: Element): Theme {
   const css = getComputedStyle(el);
   const v = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
-  const dark = typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const dark = typeof window !== "undefined" && darkQuery().matches;
   return {
     dark,
     bg: v("--bg", "#f2f2f7"),

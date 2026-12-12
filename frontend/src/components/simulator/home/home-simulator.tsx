@@ -25,6 +25,7 @@ import { matchItems } from "./search";
 import { drawFloor, readPalette, viewTransform, type Palette } from "./draw";
 import { House3D } from "./house-3d";
 import type { HouseScene } from "./scene3d";
+import { darkQuery } from "@/lib/theme";
 
 type View = "1" | "2" | "both";
 type Mode = "3d" | "2d";
@@ -93,7 +94,7 @@ export function HomeSimulator() {
     let lastUi = 0;
     let lastSnapKey = "";
     let palette: Palette | null = null;
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const mq = darkQuery();
     const resetPalette = () => {
       palette = null;
       lastSnapKey = "";

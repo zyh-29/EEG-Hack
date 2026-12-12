@@ -21,6 +21,7 @@ import {
   type LogEntry,
   type SimState,
 } from "./sim";
+import { darkQuery } from "@/lib/theme";
 
 const STORAGE_KEY = "recall.simulator.warehouse.layout.v2";
 const SNAPSHOT_MS = 250;
@@ -161,7 +162,7 @@ export class WarehouseEngine {
       else this.loop();
     };
     document.addEventListener("visibilitychange", onVisible);
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const mq = darkQuery();
     const onScheme = () => {
       this.palette = null;
     };

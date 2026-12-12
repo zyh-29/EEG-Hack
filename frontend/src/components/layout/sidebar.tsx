@@ -10,6 +10,7 @@ import { PlanBadge } from "@/components/billing/plan-badge";
 import { cn } from "@/lib/cn";
 import { StatusDot, type DotTone } from "@/components/ui/status-dot";
 import { Logo } from "./logo";
+import { ThemeSwitch } from "./theme-switch";
 import { useAppMode } from "@/hooks/use-app-mode";
 import { isActive, navFor, type NavItem } from "./nav";
 
@@ -108,6 +109,7 @@ export function Sidebar() {
         <PlanSummary />
         <Account />
         <Connection />
+        <ThemeSwitch />
       </div>
     </aside>
   );

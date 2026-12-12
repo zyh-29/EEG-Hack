@@ -1,5 +1,6 @@
 import { CAMERAS, DOORS, FURNITURE, PLAN_H, PLAN_W, ROOMS, ROOM_BY_ID, type FloorId, type Rect } from "./house";
 import type { Point, SimState } from "./sim";
+import { darkQuery } from "@/lib/theme";
 
 export interface Palette {
   bg: string;
@@ -27,7 +28,7 @@ export function readPalette(el: Element): Palette {
     accent: v("--accent", "#0071e3"),
     warning: v("--warning", "#a34a00"),
     danger: v("--danger", "#d70015"),
-    dark: window.matchMedia("(prefers-color-scheme: dark)").matches,
+    dark: darkQuery().matches,
   };
 }
 
