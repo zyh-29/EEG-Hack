@@ -154,6 +154,8 @@ export class WarehouseEngine {
       // Unreadable saved plan: use the default one.
     }
     this.sim = createSim(clone(this.layout));
+    // Dev only: lets headless screenshot scripts drive the camera.
+    if (process.env.NODE_ENV === "development") (window as unknown as { __whEngine?: unknown }).__whEngine = this;
     this.emit();
     const onVisible = () => {
       this.last = 0; // don't jump ahead for the time the tab was hidden
