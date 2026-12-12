@@ -4,7 +4,7 @@
 
 - Stores can use the same cameras for **inventory**: mark shelves on a camera's view and Recall tells you what is running low.
 - Detection runs on your own machine with YOLO-World, an open-vocabulary object detector. No cloud AI is used and nothing is sent anywhere.
-- People are detected so they aren't counted as objects, and they are **blurred in saved memories**. Opt-in local reconstruction debugging records unblurred inputs.
+- People are detected so they aren't counted as objects, and Recall never recognizes who they are. Saved pictures can show people who were in view.
 - Storage is local SQLite plus image files by default, or Supabase.
 
 ```
@@ -182,7 +182,7 @@ Click the bell (**Alert me**) on a search result or a My items card. While Recal
 ```
 camera ──1 frame/s──▶ motion check ──still 2 s──▶ YOLO-World ──▶ compare with last scene
        (tiny grayscale    (only when the                  appeared / moved / disappeared
-        thumbnail diff)    scene changed)                  ──▶ blur people ──▶ save frame + sightings
+        thumbnail diff)    scene changed)                  ──▶ save frame + sightings
 ```
 
 - **Motion gate:** a 160×120 grayscale thumbnail, corrected for overall brightness, is compared with the previous frame and with the last analyzed frame. This costs almost nothing.
@@ -192,7 +192,6 @@ camera ──1 frame/s──▶ motion check ──still 2 s──▶ YOLO-World
 - **Change detection:** detections are matched to the tracked scene by name and position. "Moved" needs a shift over 8% of the frame that also doesn't overlap the old box.
 - **People:**
   - While someone is in view, hidden objects are not marked as gone.
-  - People are blurred in saved images, but detected items stay sharp, except in front of the upper half of a person, so a face never shows through.
 - **Locations:** described from the box position ("Desk · lower left of the frame") plus the nearest other items. They are never invented.
 - **Search:**
   - First by name and by each item's detector aliases ("earbuds" finds AirPods).
@@ -207,8 +206,7 @@ camera ──1 frame/s──▶ motion check ──still 2 s──▶ YOLO-World
 | `VISION_CLASSES` | 24 household items | What to track. `name=prompt one\|prompt two` gives one item several prompts |
 | `VISION_CONFIDENCE` | `0.25` | Minimum confidence to record something |
 | `VISION_CLASS_THRESHOLDS` | `airpods=0.2,keys=0.18,...` | Per-item overrides for small or hard objects |
-| `PERSON_CONFIDENCE` | `0.3` | When something counts as a person (for blurring and occlusion) |
-| `PRIVACY_BLUR_PEOPLE` | `true` | Blur people in saved images |
+| `PERSON_CONFIDENCE` | `0.3` | When something counts as a person (for occlusion) |
 | `SEMANTIC_SEARCH` | `true` | CLIP meaning-based search fallback |
 | `WATCH_MOTION_THRESHOLD` | `6` | Average pixel change (0–255) that counts as motion |
 | `WATCH_CHANGE_PIXELS` | `15` | Strongly changed pixels (on a 160×120 thumbnail) that count as "the scene changed". This is what catches small items |
@@ -229,8 +227,6 @@ Set `VISION_MODE=mock` to run without the detector and its 1 GB install. Only ma
   2. Set `SUPABASE_URL` and `SUPABASE_SECRET_KEY` in `backend/.env` (dashboard → Project Settings → API Keys → secret key), then `STORAGE_MODE=supabase`.
 
   The secret key is used **only by the backend**; never put it in the frontend. Images stay private, and the browser gets short-lived signed URLs. The migrations were checked against Postgres 17 (re-runnable; cross-user links and other users' rows rejected). `user_id` isn't tied to `auth.users` yet; the first migration explains how to add that.
-
-**Frames saved before blurring existed:** `cd backend && .venv/bin/python scripts/blur_existing_frames.py` lists the frames that still show people. Add `--apply` to blur them; originals are backed up to `data/originals-backup/` first. This works with local storage only.
 
 ## Login (Supabase)
 

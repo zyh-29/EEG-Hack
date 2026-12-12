@@ -134,7 +134,6 @@ def build_tiers(s: Settings) -> dict[TierId, Tier]:
         ]
         order = [f for f in FEATURES if f not in {"station", "auto_watch", "semantic_search", "ip_cameras", "export"}]
         lines += [FEATURES[f][0] + ("" if FEATURES[f][1] else " (coming soon)") for f in order if t.has(f)]
-        lines.append("People blurred in photos")
         out[tid] = Tier(**{**t.__dict__, "highlights": tuple(lines)})
     return out
 

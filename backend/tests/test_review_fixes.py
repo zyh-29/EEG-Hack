@@ -6,12 +6,10 @@ import io
 
 from PIL import Image
 
-from app.schemas.observations import BoundingBox
-from app.schemas.vision import DetectedObject
 from app.services.memory_service import MemoryService
 from app.services.text_matcher import TextMatcher
 from app.utils.image_processing import validate_image
-from tests.test_watch import ScriptedVision, det, send, watch_env  # noqa: F401
+from tests.test_watch import det, send, watch_env  # noqa: F401
 
 
 def _jpeg_with_orientation(w: int, h: int, orientation: int) -> bytes:
@@ -28,23 +26,12 @@ def test_exif_rotation_is_baked_in_before_detection() -> None:
     assert (v.width, v.height) == (200, 400)  # now upright portrait
     with Image.open(io.BytesIO(v.data)) as img:
         assert img.size == (200, 400)
-        assert img.getexif().get(0x0112, 1) in (None, 1)  # detector and blur agree
+        assert img.getexif().get(0x0112, 1) in (None, 1)  # detector and stored file agree
 
 
 def test_unrotated_images_are_untouched() -> None:
     data = _jpeg_with_orientation(400, 200, 1)
     assert validate_image(data, 10_000_000).data == data
-
-
-def test_only_confident_non_wearable_items_stay_sharp() -> None:
-    vision = ScriptedVision()
-    box = BoundingBox(x=0.1, y=0.1, width=0.2, height=0.2)
-    objects = [
-        DetectedObject(name="wallet", confidence=0.8, bounding_box=box),
-        DetectedObject(name="phone", confidence=0.05, bounding_box=box),  # too weak
-        DetectedObject(name="glasses", confidence=0.9, bounding_box=box),  # worn on the face
-    ]
-    assert vision.sharp_boxes(objects) == [box]
 
 
 def test_registry_cap_never_evicts_other_users(watch_env, monkeypatch) -> None:  # noqa: F811
@@ -122,30 +109,3 @@ def _memory_kwargs():
     kwargs = {n: None for n, p in params.items() if n != "self" and p.default is inspect.Parameter.empty}
     kwargs["aliases"] = {"airpods": ["white airpods case", "wireless earbuds"]}
     return kwargs
-
-
-
-def test_half_hidden_people_are_blurred_and_own_glasses_are_not_sharp() -> None:
-    vision = ScriptedVision()
-    box = BoundingBox(x=0.1, y=0.1, width=0.2, height=0.2)
-    behind = DetectedObject(name="person", confidence=0.22, bounding_box=box)
-    assert vision.people([behind]) == [] and vision.blur_boxes([behind]) == [box]
-    assert vision.sharp_boxes([DetectedObject(name="my glasses", confidence=0.9, bounding_box=box)]) == []
-
-
-def test_manual_picture_is_not_kept_when_people_cannot_be_checked(tmp_path, make_image) -> None:
-    from fastapi.testclient import TestClient
-
-    from app.factory import create_app
-    from tests.conftest import make_settings
-
-    app = create_app(make_settings(tmp_path, privacy_blur_people=True))
-    with TestClient(app) as client:
-
-        async def broken(*a, **k):
-            raise RuntimeError("detector crashed")
-
-        app.state.container.vision.analyze_frame = broken
-        r = client.post("/api/camera/capture", files={"image": ("f.jpg", make_image(), "image/jpeg")})
-        assert r.status_code >= 400 and "not saved" in r.json()["detail"]
-        assert client.get("/api/memories").json()["total"] == 0

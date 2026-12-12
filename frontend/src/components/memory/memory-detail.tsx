@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { EyeOff, History, MapPin, Route, Trash2 } from "lucide-react";
+import { History, MapPin, Route, Trash2 } from "lucide-react";
 import { api } from "@/services/api";
 import { formatFull } from "@/lib/format";
 import { frameChanges } from "@/lib/frame-changes";
@@ -120,11 +120,6 @@ export function MemoryDetail({
             {frame.location_name && (
               <span className="flex items-center gap-1">
                 <MapPin className="size-3" /> {frame.location_name}
-              </span>
-            )}
-            {frameChanges(frame).peopleBlurred > 0 && (
-              <span className="flex items-center gap-1">
-                <EyeOff className="size-3" /> {frameChanges(frame).peopleBlurred} {frameChanges(frame).peopleBlurred === 1 ? "person" : "people"} blurred
               </span>
             )}
           </div>

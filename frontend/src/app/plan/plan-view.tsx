@@ -413,8 +413,7 @@ export function PlanView() {
           ))}
         </div>
         <p className="text-xs text-subtle">
-          &quot;Coming soon&quot; features are included in the plan and unlock as they ship. People are blurred
-          in stored photos on every plan.
+          &quot;Coming soon&quot; features are included in the plan and unlock as they ship.
         </p>
       </section>
 

@@ -102,7 +102,7 @@ async def camera_stream(
     device_id: Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{1,64}$")],
 ) -> StreamingResponse:
     """Live view as an MJPEG stream: every new frame is pushed as soon as it
-    arrives (an <img> plays it directly). People blurred if enabled; nothing stored."""
+    arrives (an <img> plays it directly). Nothing is stored."""
     if watch.live_state(user_id, device_id) is None:
         raise NotFoundError("This camera isn't sending frames.")
 
@@ -164,7 +164,7 @@ async def camera_live(
     watch: Watch,
     device_id: Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{1,64}$")],
 ) -> Response:
-    """Newest frame from this camera (people blurred). Memory only, never stored.
+    """Newest frame from this camera. Memory only, never stored.
     Polling this also asks the camera to send frames faster while you watch."""
     data = await watch.live(user_id, device_id)
     if data is None:

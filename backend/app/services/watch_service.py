@@ -58,7 +58,7 @@ from app.services.memory_service import MemoryService
 if TYPE_CHECKING:
     from app.services.billing_service import BillingService
 from app.services.vision_service import IGNORED_CLASSES, VisionService, annotate_locations
-from app.utils.image_processing import ValidatedImage, blur_regions, preview_jpeg
+from app.utils.image_processing import ValidatedImage, preview_jpeg
 from app.utils.spatial import center_distance, containment, describe_position, iou
 
 logger = logging.getLogger(__name__)
@@ -110,7 +110,7 @@ class DeviceState:
     changes_stored: int = 0
     person_present: bool = False
     preview: bytes | None = None
-    # Live view: the newest frame (memory only, never stored) and its blurred JPEG.
+    # Live view: the newest frame (memory only, never stored) and its JPEG.
     latest: ValidatedImage | None = None
     latest_seq: int = 0
     live_source: FrameSource | None = None
@@ -471,11 +471,7 @@ class WatchService:
                 pass  # no frame for a while; loop to refresh viewer_until
 
     async def live(self, user_id: str, device_id: str) -> bytes | None:
-        """Newest frame as a JPEG for the live view, people blurred.
-
-        Memory only, never stored. Person detection runs here, so it costs
-        nothing unless someone is watching. If blurring is on and detection
-        fails, nothing is returned rather than an unblurred frame."""
+        """Newest frame as a JPEG for the live view. Memory only, never stored."""
         state = self._devices.get((user_id, device_id))
         if state is None or state.latest is None:
             return None
@@ -484,25 +480,11 @@ class WatchService:
             seq, image = state.latest_seq, state.latest
             if state.live_jpeg and state.live_jpeg[0] == seq:
                 return state.live_jpeg[1]
-            if (
-                not self.settings.privacy_blur_people
-                and image.format == "JPEG"
-                and image.width <= LIVE_MAX_WIDTH
-            ):
-                # Nothing to blur and already small: forward the camera's JPEG as is.
+            if image.format == "JPEG" and image.width <= LIVE_MAX_WIDTH:
+                # Already small: forward the camera's JPEG as is.
                 state.live_jpeg = (seq, image.data)
                 return image.data
-            people: list = []
-            keep: list = []
-            if self.settings.privacy_blur_people:
-                try:
-                    detections = await self.vision.detect_objects(image.data)
-                except Exception:
-                    logger.warning("Live view: person detection failed for %s", device_id, exc_info=True)
-                    return None
-                people = self.vision.blur_boxes(detections)
-                keep = self.vision.sharp_boxes([d for d in detections if d.name != "person"])
-            data = await asyncio.to_thread(preview_jpeg, image, people, LIVE_MAX_WIDTH, keep)
+            data = await asyncio.to_thread(preview_jpeg, image, LIVE_MAX_WIDTH)
             state.live_jpeg = (seq, data)
             return data
 
@@ -692,13 +674,8 @@ class WatchService:
 
         people = self.vision.people(detections)
         person_present = bool(people)
-        blur_boxes = self.vision.blur_boxes(detections)
         try:
-            preview = await asyncio.to_thread(
-                preview_jpeg,
-                image,
-                blur_boxes if self.settings.privacy_blur_people else [],
-            )
+            preview = await asyncio.to_thread(preview_jpeg, image)
         except Exception:
             preview = None
             logger.warning("Could not build preview for device %s", device_id, exc_info=True)
@@ -757,19 +734,10 @@ class WatchService:
                 message=self._quiet_message(user_id, first),
             )
 
-        blurred = 0
-        if self.settings.privacy_blur_people and blur_boxes:
-            image = await asyncio.to_thread(
-                blur_regions,
-                image,
-                blur_boxes,
-                keep=self.vision.sharp_boxes(objects),
-            )
-            blurred = len(blur_boxes)
         if state.generation != generation:
             return self._response(device_id, state, "baseline", motion, message="Reset before storage")
         frame = await self._store(
-            user_id, device_id, image, location_name, diff, first, source, blurred, camera_name=state.name
+            user_id, device_id, image, location_name, diff, first, source, camera_name=state.name
         )
         state.latest_stored = source
         state.changes_stored += len(events)
@@ -790,7 +758,6 @@ class WatchService:
         diff: SceneDiff,
         first: bool,
         source: FrameSource,
-        people_blurred: int = 0,
         camera_name: str | None = None,
     ) -> Row:
         def location_text(event: ChangeEvent) -> str | None:
@@ -810,7 +777,6 @@ class WatchService:
             "changes": [e.model_dump(mode="json") for _, e in diff.changed],
             "disappeared": [e.model_dump(mode="json") for e in diff.disappeared],
             "visible": sorted({t.name for t in diff.scene}),
-            "people_blurred": people_blurred,
         }
 
         frame = await asyncio.to_thread(

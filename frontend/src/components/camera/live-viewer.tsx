@@ -14,7 +14,7 @@ const RECONNECT_MS = 9 * 60 * 1000; // the backend ends a stream after 10 min
  * Full-screen live view of one camera, played as an MJPEG stream: the backend
  * pushes each frame the moment the camera sends it (no polling). While open,
  * the camera sends extra small frames (~10/s) just for this view. Nothing is
- * stored; people are blurred by the backend if blurring is on.
+ * stored.
  */
 type ViewerCamera = Pick<CameraInfo, "device_id" | "name" | "location_name" | "online">;
 

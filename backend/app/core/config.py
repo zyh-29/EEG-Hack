@@ -56,7 +56,7 @@ class Settings(BaseSettings):
     # Comma-separated items to track. Each item may list several prompts the
     # detector should try, merged under the first name:
     #   name=prompt one|prompt two
-    # "person" is always detected too (occlusion handling, blurring) but never stored.
+    # "person" is always detected too (occlusion handling) but never stored.
     vision_classes: str = (
         "wallet=wallet|leather wallet,"
         # Keys are small and shiny; with fewer descriptions they are nearly always missed.
@@ -71,9 +71,8 @@ class Settings(BaseSettings):
     )
     vision_confidence: float = Field(default=0.25, ge=0.01, le=0.99)
     # People: confidence needed to count as "someone is in view" (pauses
-    # disappearance) and to be blurred in stored frames.
+    # disappearance).
     person_confidence: float = Field(default=0.3, ge=0.01, le=0.99)
-    privacy_blur_people: bool = True
     # Recognize the user's own items (My items) with DINOv2 image matching.
     item_recognition: bool = True
     # Meaning-based search fallback with the local CLIP text model (yolo_world only).

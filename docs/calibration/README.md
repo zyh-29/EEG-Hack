@@ -51,7 +51,7 @@ Fixed mode undistorts both model inputs and detector inputs together. Calibrated
 
 ## Private debugging and replay
 
-Recording defaults to zero. Only local development supports it. Get consent and clear the test area of people and private content. **Debug inputs are unblurred**, separate from Watch's saved memories. Set SPACE_RECORD_ROUNDS=20 and SPACE_RECORD_MODE=fixed (or handheld) in backend/.env and restart. Only the first session records, with a 60-round and 512 MiB cap per process. Stop the backend and restore zero afterwards. Recordings stay under ignored backend/data/space-recordings. Keep them private and remove them after analysis. Never publish them.
+Recording defaults to zero. Only local development supports it. Get consent and clear the test area of people and private content. **Debug inputs show everything in view**, separate from Watch's saved memories. Set SPACE_RECORD_ROUNDS=20 and SPACE_RECORD_MODE=fixed (or handheld) in backend/.env and restart. Only the first session records, with a 60-round and 512 MiB cap per process. Stop the backend and restore zero afterwards. Recordings stay under ignored backend/data/space-recordings. Keep them private and remove them after analysis. Never publish them.
 
 From backend with the same thresholds and cached DA3 weights run
 

@@ -22,8 +22,8 @@ export function Privacy() {
           Supabase, stores them along with the time, IP address and browser of each sign-in.
         </Item>
         <Item title="Pictures from your cameras">
-          Recall saves a picture when something in view changes, with the items it found, where and when. People are found so
-          they can be blurred in saved pictures. Recall doesn’t recognize faces or identify anyone.
+          Recall saves a picture when something in view changes, with the items it found, where and when. People who are
+          in view can appear in them. Recall doesn’t recognize faces or identify anyone.
         </Item>
         <Item title="What you add">
           Photos and names of your items, shelves and their stock levels, camera positions, alerts, and the questions you ask.

@@ -288,7 +288,7 @@ export const api = {
   cameraPreviewUrl: (deviceId: string, version: string | number, sourceTime?: string) =>
     withToken(`${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/preview?v=${encodeURIComponent(String(version))}${sourceTime ? `&source_received_at=${encodeURIComponent(sourceTime)}` : ""}`),
 
-  /** One current frame (people blurred). */
+  /** One current frame. */
   cameraLiveUrl: (deviceId: string, version: string | number) =>
     withToken(`${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/live?v=${encodeURIComponent(String(version))}`),
 

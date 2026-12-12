@@ -4,7 +4,6 @@ export interface FrameChanges {
   /** "baseline" | "change" for watch-mode frames, null for manual captures. */
   trigger: "baseline" | "change" | null;
   changes: ChangeEvent[];
-  peopleBlurred: number;
 }
 
 function isChange(value: unknown): value is ChangeEvent {
@@ -18,8 +17,7 @@ export function frameChanges(frame: Frame): FrameChanges {
   const m = frame.metadata ?? {};
   const list = (key: string) => (Array.isArray(m[key]) ? (m[key] as unknown[]).filter(isChange) : []);
   const trigger = m.trigger === "baseline" || m.trigger === "change" ? m.trigger : null;
-  const blurred = typeof m.people_blurred === "number" ? m.people_blurred : 0;
-  return { trigger, changes: [...list("changes"), ...list("disappeared")], peopleBlurred: blurred };
+  return { trigger, changes: [...list("changes"), ...list("disappeared")] };
 }
 
 export function changeSummary(change: ChangeEvent): string {

@@ -287,43 +287,17 @@ def test_camera_registry_is_bounded(watch_env, make_image: Img, monkeypatch) -> 
     assert ids == {"cam-2", "cam-3", "cam-4"}  # the oldest two were dropped
 
 
-def test_live_view_blurs_people_and_flags_viewer(watch_env, make_image: Img) -> None:
+def test_live_view_forwards_the_picture_and_flags_viewer(watch_env, make_image: Img) -> None:
     client, vision = watch_env
     vision.detections = [det("wallet", 0.1, 0.6)]
     assert client.get("/api/watch/cameras/phone-1/live").status_code == 404  # nothing yet
-    first = send(client, make_image(box=(20, 140)))
-    assert first["live_viewer"] is False
-
+    picture = make_image(box=(20, 140))
+    assert send(client, picture)["live_viewer"] is False
     calls = vision.calls
-    vision.detections = [DetectedObject(name="person", confidence=0.9,
-                                        bounding_box=BoundingBox(x=0.0, y=0.0, width=0.5, height=1.0))]
     res = client.get("/api/watch/cameras/phone-1/live")
     assert res.status_code == 200 and res.headers["content-type"] == "image/jpeg"
-    assert vision.calls == calls + 1  # person detection ran for the live frame
-    client.get("/api/watch/cameras/phone-1/live")
-    assert vision.calls == calls + 1  # same frame: cached, no second detection
-
-    import io
-
-    from PIL import Image
-
-    with Image.open(io.BytesIO(res.content)) as img:
-        left = img.crop((0, 0, img.width // 2, img.height)).convert("L")
-        assert left.getextrema()[1] - left.getextrema()[0] < 200  # person half is blurred, not crisp
-
-    vision.detections = [det("wallet", 0.1, 0.6)]
-    assert send(client, make_image(box=(20, 140)))["live_viewer"] is True  # phone is told to speed up
-
-
-def test_live_view_fails_closed_when_detection_breaks(watch_env, make_image: Img) -> None:
-    client, vision = watch_env
-    send(client, make_image(box=(20, 140)))
-
-    async def boom(image: bytes):
-        raise RuntimeError("no detector")
-
-    vision.detect_objects = boom
-    assert client.get("/api/watch/cameras/phone-1/live").status_code == 404  # never unblurred
+    assert res.content == picture and vision.calls == calls  # as it came, without detection
+    assert send(client, picture)["live_viewer"] is True  # phone is told to speed up
 
 
 def _ask(client: TestClient, q: str) -> dict:

@@ -83,6 +83,6 @@ One 30-second A viewer consumed 300 extra frames through the stream generator. A
 - [ ] Assign one shared environment and three distinct roles. Record the displayed device IDs, orientation and mount for A/B/C. Choose **Back camera**, grant access and start all three.
 - [ ] Open `/cameras`. Confirm all three online, distinct analyzed previews and independent scenes. Check received timestamps advance. A quiet scene may wait for the five-minute default heartbeat.
 - [ ] Move an object through the overlap, then let it settle. Inspect each camera's observations, source sequence, dimensions and preview. Confirm Search and Memories can find a stored change.
-- [ ] Open just A live, verify only A shows **Viewed live**, then close it. Test Dim and return. Verify privacy blurring in the configured demo scene.
+- [ ] Open just A live, verify only A shows **Viewed live**, then close it. Test Dim and return.
 - [ ] Disconnect C for longer than 15 seconds. A/B should keep advancing. Reconnect C at the same origin, resume if prompted, and verify its old ID/role and advancing counts. Stop/restart starts a fresh capture session. Test background/foreground and interrupted tracks on each actual OS.
 - [ ] Run for at least 10 minutes. Record per-phone count deltas divided by elapsed seconds, analyzed source changes, preview age, upload latency, contention/errors and host CPU/GPU/RSS with and without one viewer. Record OS/browser and actual rear-camera choice. Leave this checklist pending until observed on hardware.

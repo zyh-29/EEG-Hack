@@ -10,10 +10,10 @@ from typing import Annotated
 from fastapi import APIRouter, File, Form, UploadFile, status
 
 from app.api.deps import AppContainer, Memory, UserId, Vision
-from app.core.errors import ConfigurationError, InvalidImageError
+from app.core.errors import InvalidImageError
 from app.schemas.observations import CaptureResponse
 from app.schemas.vision import DetectedObject, VisionResult
-from app.utils.image_processing import blur_regions, validate_image
+from app.utils.image_processing import validate_image
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/camera", tags=["camera"])
@@ -54,7 +54,7 @@ async def capture(
     location = _clean(location_name)
     label = _clean(object_label)
 
-    # 1. Vision analysis first, so people can be blurred before anything is stored.
+    # 1. Vision analysis (people are never stored as objects).
     #    (mock does not analyze; see VisionResult.analyzed)
     result: VisionResult | None
     try:
@@ -68,18 +68,6 @@ async def capture(
     except Exception:
         logger.exception("Vision analysis failed for uploaded frame")
         result = None
-        if settings.privacy_blur_people:
-            # Nobody checked the picture for people, so it must not be kept.
-            raise ConfigurationError("The picture could not be checked for people, so it was not saved. Try again.") from None
-    people_blurred = 0
-    if result and result.people and settings.privacy_blur_people:
-        validated = await asyncio.to_thread(
-            blur_regions,
-            validated,
-            result.people,
-            keep=vision.sharp_boxes(result.objects),
-        )
-        people_blurred = len(result.people)
 
     # 2. Save image + frame record (file is removed if the insert fails).
     frame = await asyncio.to_thread(
@@ -94,7 +82,6 @@ async def capture(
             "size_bytes": len(validated.data),
             "vision_mode": vision.name,
             "manual_label": label,
-            "people_blurred": people_blurred,
         },
     )
 

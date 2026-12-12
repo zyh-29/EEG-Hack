@@ -15,7 +15,7 @@ backend listens to Whop webhooks and unlocks features per plan.
 | 3D room view | – | Yes (coming soon) | Yes (coming soon) |
 | Theft check, multiple rooms, real AI answers, priority, team seats | – | – | Yes (coming soon) |
 
-People are blurred in stored photos on every plan. Every number is a setting
+Every number is a setting
 (`TIER_FREE_*`, `TIER_HOME_*`, `TIER_PRO_*` in `backend/.env`; 0 = unlimited).
 
 ## How it works
