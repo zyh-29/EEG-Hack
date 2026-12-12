@@ -475,3 +475,46 @@ export function drawRoute(ctx: CanvasRenderingContext2D, pts: { x: number; y: nu
   ctx.fillStyle = "#fff";
   ctx.fill();
 }
+
+/**
+ * A 240 x 180 "camera still" of an alert: the floor plan and shoppers around the spot,
+ * drawn fresh (so it works whichever view is on screen). Returns null if drawing fails.
+ */
+export function alertSnapshot(
+  layout: StoreLayout,
+  shoppers: Shopper[],
+  theme: Theme,
+  e: { x: number; y: number; cameraName: string; label: string },
+  flagged: Set<number>,
+): HTMLCanvasElement | null {
+  try {
+    const snap = document.createElement("canvas");
+    snap.width = 240;
+    snap.height = 180;
+    const ctx = snap.getContext("2d");
+    if (!ctx) return null;
+    const cell = 30;
+    const ox = Math.max(0, Math.min(layout.w * cell - 240, e.x * cell - 120));
+    const oy = Math.max(0, Math.min(layout.h * cell - 180, e.y * cell - 90));
+    ctx.save();
+    ctx.translate(-ox, -oy);
+    drawFloor(ctx, layout, { cell, theme, showCameras: false });
+    drawShoppers(ctx, shoppers, { cell, theme, detections: false, flagged, time: 0 });
+    ctx.restore();
+    const px = e.x * cell - ox;
+    const py = e.y * cell - oy;
+    ctx.strokeStyle = "#ff3b30";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(px - 22, py - 24, 44, 50);
+    ctx.fillStyle = "rgba(0,0,0,0.65)";
+    ctx.fillRect(0, 160, 240, 20);
+    ctx.fillStyle = "#fff";
+    ctx.font = "600 11px ui-monospace, Menlo, monospace";
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    ctx.fillText(`${e.cameraName.toUpperCase()} · ${e.label}`, 6, 170);
+    return snap;
+  } catch {
+    return null;
+  }
+}

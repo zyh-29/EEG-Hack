@@ -4,8 +4,12 @@ import { use, useCallback, useEffect, useMemo, useRef, useState, type PointerEve
 import { browser } from "react-dom";
 import Link from "next/link";
 import {
+  Box,
   Cctv,
   Flame,
+  Footprints,
+  Map as MapIcon,
+  Mountain,
   MousePointer2,
   Pause,
   PenLine,
@@ -43,6 +47,7 @@ import {
   type StoreLayout,
 } from "./layout";
 import {
+  alertSnapshot,
   drawAlertMarker,
   drawFloor,
   drawRoute,
@@ -64,12 +69,14 @@ import {
   type Alert,
   type Stats,
 } from "./panels";
+import { StoreScene3D, type Preset } from "./render3d";
 import { searchProducts } from "./search";
 import { Siren } from "./siren";
 
 type Mode = "run" | "draw";
 type Tool = "select" | "shelf" | "camera";
 type Speed = "1" | "4" | "16";
+type ViewKind = "3d" | "2d";
 
 interface Hover {
   /** Pointer position in the canvas box, and the box width (to keep the tooltip inside). */
@@ -90,6 +97,7 @@ type Drag =
 interface View {
   layout: StoreLayout;
   mode: Mode;
+  view3d: boolean;
   paused: boolean;
   speed: number;
   heat: boolean;
@@ -122,6 +130,8 @@ export function StoreSimulator() {
 
   const [layout, setLayout] = useState<StoreLayout>(() => loadLayout());
   const [mode, setMode] = useState<Mode>("run");
+  const [viewKind, setViewKind] = useState<ViewKind>("3d");
+  const [no3d, setNo3d] = useState(false);
   const [paused, setPaused] = useState(false);
   const [speed, setSpeed] = useState<Speed>("1");
   const [target, setTarget] = useState(14);
@@ -143,6 +153,8 @@ export function StoreSimulator() {
 
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const host3dRef = useRef<HTMLDivElement>(null);
+  const sceneRef = useRef<StoreScene3D | null>(null);
   const simRef = useRef<StoreSim | null>(null);
   const sirenRef = useRef<Siren | null>(null);
   const dragRef = useRef<Drag | null>(null);
@@ -178,9 +190,11 @@ export function StoreSimulator() {
     [query, layout],
   );
 
+  const show3d = viewKind === "3d" && mode === "run" && !no3d;
   const viewRef = useRef<View>({
     layout,
     mode,
+    view3d: show3d,
     paused,
     speed: 1,
     heat,
@@ -195,6 +209,7 @@ export function StoreSimulator() {
     viewRef.current = {
       layout,
       mode,
+      view3d: show3d,
       paused,
       speed: Number(speed),
       heat,
@@ -299,6 +314,26 @@ export function StoreSimulator() {
     return () => clearInterval(t);
   }, []);
 
+  // The 3D view: made once, fed by the same loop and simulation as the plan.
+  useEffect(() => {
+    const host = host3dRef.current;
+    if (!host) return;
+    let scene: StoreScene3D | null = null;
+    try {
+      scene = new StoreScene3D(host);
+    } catch {
+      // No WebGL here: the 2D plan still works.
+      queueMicrotask(() => setNo3d(true));
+      return;
+    }
+    scene.onPick = (id) => setSelected(id);
+    sceneRef.current = scene;
+    return () => {
+      sceneRef.current = null;
+      scene?.dispose();
+    };
+  }, []);
+
   // The animation loop.
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -326,10 +361,37 @@ export function StoreSimulator() {
       const running = v.mode === "run" && sim && sim.layout === v.layout;
       if (running && !v.paused) sim.tick(dt * v.speed);
       const events = running ? sim.drainEvents() : [];
-
-      // Size the canvas to its box.
       const L = v.layout;
+
+      // Alert snapshots: a close-up of the plan at that moment, whichever view is on.
+      for (const e of events) {
+        if (e.type !== "concealment") continue;
+        const snap = alertSnapshot(L, sim ? sim.shoppers : [], theme, { x: e.x, y: e.y, cameraName: e.cameraName, label: clockLabel(e.time) }, v.flagged);
+        onAlertRef.current(e, snap);
+      }
+
+      const scene3d = sceneRef.current;
+      if (v.view3d && scene3d) {
+        scene3d.frame({
+          layout: L,
+          sim: running ? sim : null,
+          theme,
+          now,
+          dt,
+          heat: v.heat,
+          cones: v.cones,
+          detections: v.detections,
+          flagged: v.flagged,
+          focus: v.mode === "run" ? v.focus : null,
+          selected: v.selected,
+          found: v.found,
+        });
+        return;
+      }
+
+      // Size the canvas to its box (nothing to draw while it's hidden).
       const w = wrap.clientWidth;
+      if (w === 0) return;
       if (w !== cssW || window.devicePixelRatio !== dpr) {
         cssW = w;
         dpr = window.devicePixelRatio || 1;
@@ -379,36 +441,6 @@ export function StoreSimulator() {
         ctx.lineWidth = 2;
         ctx.fillRect(r.x * cell, r.y * cell, r.w * cell, r.h * cell);
         ctx.strokeRect(r.x * cell, r.y * cell, r.w * cell, r.h * cell);
-      }
-
-      // Snapshot of a new alert: a zoomed crop of this very frame.
-      for (const e of events) {
-        if (e.type !== "concealment") continue;
-        let snap: HTMLCanvasElement | null = document.createElement("canvas");
-        try {
-          snap.width = 240;
-          snap.height = 180;
-          const sctx = snap.getContext("2d")!;
-          const sw = 8 * cell * dpr;
-          const sh = 6 * cell * dpr;
-          const sx = Math.max(0, Math.min(canvas.width - sw, e.x * cell * dpr - sw / 2));
-          const sy = Math.max(0, Math.min(canvas.height - sh, e.y * cell * dpr - sh / 2));
-          sctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, 240, 180);
-          sctx.strokeStyle = "#ff3b30";
-          sctx.lineWidth = 3;
-          const px = ((e.x * cell * dpr - sx) / sw) * 240;
-          const py = ((e.y * cell * dpr - sy) / sh) * 180;
-          sctx.strokeRect(px - 22, py - 24, 44, 50);
-          sctx.fillStyle = "rgba(0,0,0,0.65)";
-          sctx.fillRect(0, 160, 240, 20);
-          sctx.fillStyle = "#fff";
-          sctx.font = "600 11px ui-monospace, Menlo, monospace";
-          sctx.textBaseline = "middle";
-          sctx.fillText(`${e.cameraName.toUpperCase()} · ${clockLabel(e.time)}`, 6, 170);
-        } catch {
-          snap = null;
-        }
-        onAlertRef.current(e, snap);
       }
 
       // The open (or chosen) alert: a pulsing marker and the snapshot inset.
@@ -680,6 +712,17 @@ export function StoreSimulator() {
         back={{ href: "/simulator", label: "Simulator" }}
         actions={
           <>
+            {mode === "run" && !no3d && (
+              <Segmented
+                label="View"
+                value={viewKind}
+                onChange={setViewKind}
+                options={[
+                  { value: "3d", label: "3D", icon: <Box className="size-3.5" /> },
+                  { value: "2d", label: "2D", icon: <MapIcon className="size-3.5" /> },
+                ]}
+              />
+            )}
             <Segmented
               label="Mode"
               value={mode}
@@ -793,7 +836,37 @@ export function StoreSimulator() {
             </p>
           )}
 
-          <div ref={wrapRef} className="relative w-full overflow-hidden rounded-2xl bg-surface shadow-card">
+          <div
+            className={cn(
+              "relative h-[min(64vh,680px)] min-h-[340px] w-full overflow-hidden rounded-2xl bg-surface shadow-card",
+              !show3d && "hidden",
+            )}
+          >
+            <div ref={host3dRef} className="absolute inset-0" role="img" aria-label="3D view of the simulated store with shoppers and camera views" />
+            <div className="absolute top-2 left-2 z-10 flex flex-wrap gap-1.5">
+              {(
+                [
+                  { p: "overview", label: "Overview", icon: <MapIcon className="size-3.5" /> },
+                  { p: "iso", label: "Isometric", icon: <Mountain className="size-3.5" /> },
+                  { p: "follow", label: "Follow a shopper", icon: <Footprints className="size-3.5" /> },
+                ] as { p: Preset; label: string; icon: ReactNode }[]
+              ).map((b) => (
+                <button
+                  key={b.p}
+                  type="button"
+                  onClick={() => sceneRef.current?.preset(b.p, simRef.current, flagged)}
+                  className="pressable inline-flex min-h-8 items-center gap-1.5 rounded-full bg-elevated/90 px-3 text-xs font-medium text-fg shadow-sm ring-1 ring-border backdrop-blur"
+                >
+                  {b.icon}
+                  {b.label}
+                </button>
+              ))}
+            </div>
+            <p className="pointer-events-none absolute bottom-2 left-3 z-10 text-[11px] text-subtle">
+              Drag to turn · pinch or scroll to zoom · two fingers or right-drag to pan · tap a shelf for details
+            </p>
+          </div>
+          <div ref={wrapRef} className={cn("relative w-full overflow-hidden rounded-2xl bg-surface shadow-card", show3d && "hidden")}>
             <canvas
               ref={canvasRef}
               className={cn("block w-full touch-none", mode === "draw" && (tool === "select" ? "cursor-default" : "cursor-crosshair"))}
