@@ -7,6 +7,7 @@ import { Box, Eye, Link2, List, RotateCcw, Search, SlidersHorizontal, Smartphone
 import { RigSetup } from "./rig-setup";
 import { Diagnostics } from "./diagnostics";
 import { useSpace } from "@/hooks/use-space";
+import { api } from "@/services/api";
 import { cn } from "@/lib/cn";
 import { titleCase } from "@/lib/format";
 import { CAMERA_COLORS, defaultLayers, SpaceScene, type SurfaceStyle, type Viewpoint } from "@/lib/space/scene";
@@ -66,6 +67,7 @@ export function SpaceView() {
       return;
     }
     scene.current.onSelect = setSelected;
+    scene.current.loadPaint = api.spacePaint;
     scene.current.onSteer = () => {
       if (flown.current) flown.current.released = true;
     };
@@ -180,7 +182,16 @@ export function SpaceView() {
       {state && state.cameras.length > 0 && (
         <>
           <aside className="absolute bottom-6 left-6 w-64 space-y-4 rounded-2xl bg-bar p-4 ring-1 ring-border backdrop-blur-xl max-md:hidden">
-            <Contents state={state} names={names} selected={selected} onSelect={setSelected} />
+            <Contents
+              state={state}
+              names={names}
+              selected={selected}
+              onSelect={(id) => {
+                setSelected(id);
+                const o = state.objects.find((x) => x.id === id);
+                if (o && activeView === "orbit") scene.current?.focus(o);
+              }}
+            />
           </aside>
           {!picked && (
             <Button

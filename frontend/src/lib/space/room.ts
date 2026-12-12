@@ -1,9 +1,10 @@
 import * as THREE from "three";
-import { buildModel, disposeTree } from "./models";
+import { buildModel, disposeTree, fade, outgrown, type Model } from "./models";
 import type { SpaceLayout } from "@/types";
 
 const WALL_HEIGHT = 1.7; // m; walls fade out upward so they never hide the room
 const CELL = 0.5; // m
+const FLOOR = 0x2b2d36;
 
 interface WallMark {
   root: THREE.Group;
@@ -18,7 +19,7 @@ interface WallMark {
 
 interface TableMark {
   root: THREE.Group;
-  materials: THREE.MeshStandardMaterial[];
+  model: Model;
   position: THREE.Vector3;
   size: THREE.Vector3;
   yaw: number;
@@ -45,7 +46,7 @@ export class Room {
   constructor() {
     this.floor = new THREE.Mesh(
       new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
-      new THREE.MeshStandardMaterial({ color: 0x24262f, roughness: 0.95 }),
+      new THREE.MeshStandardMaterial({ color: FLOOR, roughness: 0.9 }),
     );
     this.floor.position.y = -0.02;
     this.floor.receiveShadow = true;
@@ -65,6 +66,9 @@ export class Room {
   update(layout: SpaceLayout | null): void {
     this.layout = layout;
     if (!layout) this.settled = false;
+    // A hint of the real floor: enough to recognize the room, calm enough for things to stand out.
+    this.floor.material.color.set(FLOOR);
+    if (layout?.floor_color) this.floor.material.color.lerp(new THREE.Color(layout.floor_color), 0.3);
     for (const w of this.walls.values()) w.leaving = true;
     for (const t of this.tables.values()) t.leaving = true;
     for (const w of layout?.walls ?? []) {
@@ -77,7 +81,15 @@ export class Room {
       mark.leaving = false;
     }
     for (const t of layout?.tables ?? []) {
-      const mark = this.tables.get(t.id) ?? this.addTable(t.id);
+      let mark = this.tables.get(t.id);
+      if (!mark || outgrown(mark.model, t.size)) {
+        const before = mark;
+        if (before) this.drop(this.tables, t.id, before.root);
+        mark = this.addTable(t.id, t.size, before?.opacity ?? 0);
+        if (before) mark.root.position.copy(before.root.position);
+        if (before) mark.root.rotation.copy(before.root.rotation);
+      }
+      mark.model.setColor(t.color);
       mark.position.set(...t.position);
       mark.size.set(...t.size);
       mark.yaw = t.yaw;
@@ -113,10 +125,10 @@ export class Room {
     for (const [id, t] of this.tables) {
       const rate = t.opacity === 0 ? 1 : ease(4);
       t.root.position.lerp(t.position, rate);
-      t.root.scale.lerp(t.size, rate);
+      t.root.scale.lerp(t.size.clone().divide(t.model.size), rate);
       t.root.rotation.y += turnTo(t.root.rotation.y, t.yaw, Math.PI) * rate;
       t.opacity = Math.max(0.001, t.opacity + ((t.leaving ? 0 : 1) - t.opacity) * ease(4));
-      for (const m of t.materials) m.opacity = t.opacity;
+      fade(t.model.materials, t.opacity);
       if (t.leaving && t.opacity < 0.02) this.drop(this.tables, id, t.root);
     }
   }
@@ -148,15 +160,16 @@ export class Room {
     return mark;
   }
 
-  private addTable(id: number): TableMark {
-    const { group: root, materials } = buildModel("table", "furniture");
+  private addTable(id: number, size: [number, number, number], opacity: number): TableMark {
+    const model = buildModel("table", "furniture", size);
+    const root = model.group;
     const mark = {
       root,
-      materials,
+      model,
       position: new THREE.Vector3(),
-      size: new THREE.Vector3(1, 1, 1),
+      size: new THREE.Vector3(...size),
       yaw: 0,
-      opacity: 0,
+      opacity,
       leaving: false,
     };
     this.solid.add(root);

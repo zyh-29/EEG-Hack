@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import count
 from typing import Literal
 
@@ -17,6 +17,7 @@ import numpy as np
 from app.schemas.vision import DetectedObject
 from app.services.space.geometry import Similarity, in_frame, project, sample
 from app.services.space.geometry_model import View
+from app.services.space.look import Paint
 from app.utils.spatial import containment, iou
 
 Kind = Literal["person", "furniture", "item"]
@@ -41,6 +42,14 @@ MEASURED = {"table": 0.45, "couch": 0.75, "bed": 1.2, "cabinet": 0.35, "bookshel
 FURNITURE = {*MEASURED, "chair", "potted plant", "trash can", "lamp", "monitor"}
 STANDS_ON_FLOOR = {"chair", "trash can"}
 ELONGATED = {*MEASURED, "laptop", "keyboard", "monitor", "book", "notebook", "phone", "tablet", "pen", "remote control", "umbrella"}
+
+# Lie on their largest side: their outline on the tabletop is their footprint.
+FLAT = {
+    "book", "notebook", "phone", "tablet", "keyboard", "remote control", "pen", "id card", "passport", "wallet",
+    "glasses", "sunglasses", "keys", "computer mouse", "airpods", "watch", "charging cable", "laptop charger",
+}  # fmt: skip
+GRAZING = 0.3  # sine of the view angle below which a footprint is too foreshortened
+SIZE_RANGE = (0.5, 1.9)  # believable sizes, relative to the typical one
 
 MIN_POINTS = 12
 PERSON_GONE_SECONDS = 1.2
@@ -74,6 +83,8 @@ class Sighting:
     distance: float  # from the camera
     cameras: set[str]
     ray: np.ndarray | None = None  # unit vector from the camera to it
+    color: np.ndarray | None = None  # RGB 0-255
+    paint: Paint | None = None  # a picture of it, straightened
 
     @property
     def spread(self) -> np.ndarray:
@@ -162,9 +173,17 @@ def _lift(det: DetectedObject, view: View, camera: str) -> Sighting | None:
     """`view` must be in the space frame (y up, meters)."""
     h, w = view.depth.shape
     z = object_depth(det, view)
-    region = box_pixels(det, view.depth.shape, 0.04)
+    outline = fit_mask(det.mask, view.depth.shape)
+    if outline is None:
+        region = box_pixels(det, view.depth.shape, 0.04)
+        wide, tall = det.bounding_box.width * w / view.k[0, 0] * z, det.bounding_box.height * h / view.k[1, 1] * z
+    else:
+        region = outline
+        z = float(np.median(view.depth[outline]))
+        rows, cols = np.flatnonzero(outline.any(1)), np.flatnonzero(outline.any(0))
+        wide, tall = np.ptp(cols) + 1, np.ptp(rows) + 1
+        wide, tall = wide / view.k[0, 0] * z, tall / view.k[1, 1] * z
     depth, pts = view.depth[region], view.points()[region]
-    wide, tall = det.bounding_box.width * w / view.k[0, 0] * z, det.bounding_box.height * h / view.k[1, 1] * z
     reach = max(0.12 * z, 0.6 * max(wide, tall))
     body = pts[np.abs(depth - z) < reach]
     if len(body) < MIN_POINTS:
@@ -203,6 +222,11 @@ def _lift(det: DetectedObject, view: View, camera: str) -> Sighting | None:
                 det.name, det.confidence, np.array([center[0], 0.0, center[2]]), size, yaw, distance, {camera}
             )
 
+    if det.name in FLAT and outline is not None:
+        print_ = footprint(outline, view, float(np.median(body[:, 1])), np.array(TYPICAL_SIZE[det.name]), -away)
+        if print_ is not None:
+            place, size, yaw = print_
+            return Sighting(det.name, det.confidence, place, size, yaw, distance, {camera})
     if det.name in TYPICAL_SIZE:
         typical = np.array(TYPICAL_SIZE[det.name])
         size = typical * float(np.clip(max(wide, tall) / typical.max(), 0.7, 1.4))
@@ -214,6 +238,50 @@ def _lift(det: DetectedObject, view: View, camera: str) -> Sighting | None:
     position = center - [0, size[1] / 2, 0]
     position[1] = max(position[1], 0.0)  # nothing sinks into the floor
     return Sighting(det.name, det.confidence, position, size, yaw, distance, {camera})
+
+
+def fit_mask(mask: np.ndarray | None, shape: tuple[int, ...]) -> np.ndarray | None:
+    """An outline from the camera picture, at the depth map's resolution."""
+    if mask is None:
+        return None
+    rows = ((np.arange(shape[0]) + 0.5) * mask.shape[0] / shape[0]).astype(int)
+    cols = ((np.arange(shape[1]) + 0.5) * mask.shape[1] / shape[1]).astype(int)
+    out = mask[rows[:, None], cols[None, :]]
+    return out if out.sum() >= MIN_POINTS else None
+
+
+def footprint(
+    outline: np.ndarray, view: View, top: float, typical: np.ndarray, toward_camera: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, float] | None:
+    """Place (center of the base), size and yaw of something lying flat. Its
+    outline is cast onto the level plane at its top, so only that one height is
+    taken from the depth map; width, length and angle come from the picture."""
+    import cv2
+
+    v, u = np.nonzero(outline)
+    rays = np.stack([(u + 0.5 - view.k[0, 2]) / view.k[0, 0], (v + 0.5 - view.k[1, 2]) / view.k[1, 1], np.ones(len(u))], -1)
+    rays = rays @ view.c2w[:3, :3].T
+    rays /= np.linalg.norm(rays, axis=1, keepdims=True)
+    eye = view.c2w[:3, 3]
+    if eye[1] - top < 0.05 or np.median(-rays[:, 1]) < GRAZING:
+        return None
+    rays = rays[rays[:, 1] < -0.5 * GRAZING]
+    spots = (eye + rays * ((top - eye[1]) / rays[:, 1])[:, None])[:, [0, 2]]
+    (x, z), (a, b), angle = cv2.minAreaRect(spots.astype(np.float32))
+    turn = np.radians(angle)
+    along = np.array([np.cos(turn), np.sin(turn)])  # direction of side a
+    if a < b:
+        a, b, along = b, a, np.array([-along[1], along[0]])
+    lo, hi = SIZE_RANGE
+    long_x = typical[0] >= typical[2]
+    width, depth = (a, b) if long_x else (b, a)
+    size = np.array([
+        np.clip(width, lo * typical[0], hi * typical[0]), typical[1], np.clip(depth, lo * typical[2], hi * typical[2]),
+    ])  # fmt: skip
+    front = np.array([-along[1], along[0]]) if long_x else along
+    if front @ toward_camera[[0, 2]] < 0:
+        front = -front
+    return np.array([x, max(top - size[1], 0.0), z]), size, float(np.arctan2(front[0], front[1]))
 
 
 def _person(
@@ -342,6 +410,9 @@ def _combine(group: list[Sighting]) -> Sighting:
         min(group, key=lambda s: s.distance).yaw,
         min(s.distance for s in group),
         set().union(*(s.cameras for s in group)),
+        min(group, key=lambda s: s.distance).ray,
+        next((s.color for s in sorted(group, key=lambda s: s.distance) if s.color is not None), None),
+        max((s.paint for s in group if s.paint is not None), key=lambda p: p.score, default=None),
     )
 
 
@@ -368,6 +439,9 @@ class Track:
     shown: bool = False  # has been seen often enough to appear in the model
     spread: np.ndarray | None = None  # covariance of the position (m2); landmarks only
     rivals: set[int] = field(default_factory=set)  # tracks seen in the same picture: other things
+    color: np.ndarray | None = None  # RGB 0-255, averaged over its sightings
+    paint: Paint | None = None  # the best picture of it so far
+    paint_version: int = 0
     surprise: float = 0.0  # running squared Mahalanobis distance of its sightings
 
     @property
@@ -377,6 +451,18 @@ class Track:
     @property
     def confirmed(self) -> bool:
         return self.hits >= 2
+
+
+def _remember_look(t: Track, s: Sighting) -> None:
+    if s.color is not None:
+        t.color = s.color if t.color is None else 0.85 * t.color + 0.15 * s.color
+    if s.paint is None or (t.paint is not None and s.paint.score < 1.3 * t.paint.score):
+        return  # only a clearly better look replaces the picture, so it doesn't flicker
+    paint = s.paint
+    if paint.face == "top" and np.cos(s.yaw - t.yaw) < 0:  # seen with the other end in front
+        paint = replace(paint, image=paint.image[::-1, ::-1])
+    t.paint = paint
+    t.paint_version += 1
 
 
 def drifted(t: Track, now: float) -> np.ndarray:
@@ -442,7 +528,8 @@ class Tracker:
                 self.tracks.append(
                     Track(next(self._ids), s.name, s.kind, s.position.copy(), s.size.copy(), s.yaw, s.confidence,
                           set(s.cameras), now, now, measured=s.position.copy(), names={s.name: s.confidence},
-                          seen_by=set(s.cameras), spread=None if s.kind == "person" else s.spread)
+                          seen_by=set(s.cameras), spread=None if s.kind == "person" else s.spread,
+                          color=s.color, paint=s.paint, paint_version=int(s.paint is not None))
                 )  # fmt: skip
         seen = [t for t in self.tracks if t.last_seen == now and t.kind != "person"]
         for t in seen:
@@ -468,9 +555,12 @@ class Tracker:
                 continue
             hits, names = old.hits + new.hits, {n: old.names.get(n, 0) + new.names.get(n, 0) for n in {*old.names, *new.names}}
             keep = (old.id, old.first_seen, old.shown or new.shown, old.rivals | new.rivals)
+            looks = [t for t in (new, old) if t.paint is not None]
+            paint = max((t.paint for t in looks), key=lambda p: p.score, default=None)
+            version = old.paint_version + new.paint_version
             old.__dict__.update(new.__dict__)
             old.id, old.first_seen, old.shown, old.rivals = keep
-            old.hits, old.names = hits, names
+            old.hits, old.names, old.paint, old.paint_version = hits, names, paint, version
             self.tracks = [t for t in self.tracks if t is not new]
 
     def _join_duplicates(self) -> None:
@@ -529,7 +619,10 @@ class Tracker:
             t.spread = (np.eye(3) - blend) @ before
         t.position = t.position + blend @ (s.position - t.position)
         t.size = 0.85 * t.size + 0.15 * s.size
-        turn = (s.yaw - t.yaw + np.pi) % (2 * np.pi) - np.pi
+        # A book looks the same turned half around: which end is "front" can flip.
+        _remember_look(t, s)
+        period = np.pi if t.name in FLAT else 2 * np.pi
+        turn = (s.yaw - t.yaw + period / 2) % period - period / 2
         t.yaw += 0.15 * turn
         for n in t.names:
             t.names[n] *= 0.95

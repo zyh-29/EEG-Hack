@@ -31,6 +31,16 @@ async def space_surface(user_id: UserId, space: Space) -> Response:
     )
 
 
+@router.get("/objects/{object_id}/paint")
+async def object_paint(object_id: int, user_id: UserId, space: Space) -> Response:
+    """A picture of one thing in the model, straightened (JPEG). Fetch again when
+    its `paint` version changes."""
+    data = await asyncio.to_thread(space.paint, user_id, object_id)
+    if data is None:
+        raise HTTPException(404, "No picture of this yet.")
+    return Response(content=data, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+
+
 @router.delete("", status_code=status.HTTP_204_NO_CONTENT)
 async def reset_space(user_id: UserId, space: Space) -> Response:
     """Throw the model away and rebuild it from what the cameras see now."""

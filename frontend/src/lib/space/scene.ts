@@ -1,7 +1,12 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { ContactShadows } from "./contact";
 import { CoverageRing } from "./coverage";
-import { buildModel, disposeTree } from "./models";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { buildModel, disposeTree, fade, outgrown, type Model } from "./models";
 import { Room } from "./room";
 import { ShelfPanels } from "./shelves";
 import type { SpaceCamera, SpaceObject, SpaceState } from "@/types";
@@ -16,6 +21,8 @@ const BACKGROUND = 0x08080a;
 export const CAMERA_COLORS = ["#7c8cff", "#4ade80", "#fbbf24", "#f472b6", "#38bdf8"];
 const WALKING_SPEED = 0.25; // m/s
 const PATH_SECONDS = 1.6;
+const TINY = new THREE.Vector3(0.004, 0.004, 0.004);
+const posture = (o: SpaceObject) => (o.size[1] < 1.35 ? "sits" : "stands");
 const CUTAWAY = 1.9; // m; ceilings and upper walls are left out of the scan, like a dollhouse
 
 interface Entity {
@@ -23,7 +30,9 @@ interface Entity {
   builtAs: string;
   root: THREE.Group;
   model: THREE.Group;
-  materials: THREE.MeshStandardMaterial[];
+  built: Model;
+  paint: number; // version of its picture that is shown or loading
+  stride: number; // radians; how far through a step a walking person is
   target: THREE.Vector3;
   receivedAt: number;
   opacity: number;
@@ -76,12 +85,17 @@ export class SpaceScene {
   onSelect: (id: number | null) => void = () => {};
   /** The user moved the view by hand. */
   onSteer: () => void = () => {};
+  /** Gets the picture of a thing. */
+  loadPaint: (id: number) => Promise<Blob | null> = async () => null;
 
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(45, 1, 0.02, 200);
   private controls: OrbitControls;
   private labels: HTMLDivElement;
+  private composer: EffectComposer | null = null; // soft contact shadows; null where too slow
+  private contact: ContactShadows | null = null;
+  private slow = 0; // frames in a row that took too long
   private shelves: ShelfPanels;
   private entities = new Map<number, Entity>();
   private cameras = new Map<string, CameraMark>();
@@ -96,7 +110,7 @@ export class SpaceScene {
   private scanning = false;
   private steered = false; // the user took over the view; stop re-framing it
   private flight: { position: THREE.Vector3; target: THREE.Vector3 } | null = null;
-  private sun = new THREE.DirectionalLight(0xffffff, 2.4);
+  private sun = new THREE.DirectionalLight(0xfff6ea, 2.1);
   private lastFrame = performance.now();
   private observer: ResizeObserver;
 
@@ -117,7 +131,12 @@ export class SpaceScene {
 
     this.scene.background = new THREE.Color(BACKGROUND);
     this.scene.fog = new THREE.Fog(BACKGROUND, 8, 22);
-    this.scene.add(new THREE.HemisphereLight(0xdfe4ff, 0x23232b, 1.5));
+    // Soft light from all around, so edges and curves read even in shadow.
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environmentIntensity = 0.36;
+    pmrem.dispose();
+    this.scene.add(new THREE.HemisphereLight(0xeaf0ff, 0x1a1b22, 0.6));
     this.sun.position.set(3, 7, 4);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
@@ -150,6 +169,7 @@ export class SpaceScene {
       this.onSteer();
     });
 
+    if (window.matchMedia("(min-width: 900px)").matches) this.addContactShadows();
     this.renderer.domElement.addEventListener("click", this.pick);
     this.observer = new ResizeObserver(this.resize);
     this.observer.observe(host);
@@ -158,6 +178,8 @@ export class SpaceScene {
   }
 
   dispose(): void {
+    this.dropContactShadows();
+    this.scene.environment?.dispose();
     this.renderer.setAnimationLoop(null);
     this.observer.disconnect();
     this.controls.dispose();
@@ -174,12 +196,14 @@ export class SpaceScene {
     for (const o of state.objects) {
       seen.add(o.id);
       let e = this.entities.get(o.id);
-      if (!e || e.builtAs !== o.name) {
+      if (!e || e.builtAs !== o.name || (o.kind !== "person" && outgrown(e.built, o.size)) || (o.kind === "person" && posture(e.data) !== posture(o))) {
         const previous = e;
         if (previous) this.removeEntity(previous);
         e = this.addEntity(o, previous);
       }
+      if (o.color !== e.data.color || !e.data) e.built.setColor(o.color);
       e.data = o;
+      if (o.paint && o.paint !== e.paint) this.paint(e, o);
       e.target.set(...o.position);
       e.receivedAt = now;
       e.leaving = false;
@@ -274,12 +298,12 @@ export class SpaceScene {
 
   // --- building ----------------------------------------------------------------
   private addEntity(o: SpaceObject, previous?: Entity): Entity {
-    const { group: model, materials } = buildModel(o.name, o.kind);
+    const built = buildModel(o.name, o.kind, o.size, o.color);
+    const model = built.group;
     const root = new THREE.Group();
     root.add(model);
     root.position.copy(previous?.root.position ?? new THREE.Vector3(...o.position));
-    model.rotation.y = o.yaw;
-    model.scale.set(...o.size);
+    model.rotation.y = previous?.model.rotation.y ?? o.yaw;
     root.userData.id = o.id;
     const label = document.createElement("button");
     label.type = "button";
@@ -293,7 +317,9 @@ export class SpaceScene {
       builtAs: o.name,
       root,
       model,
-      materials,
+      built,
+      paint: 0,
+      stride: 0,
       target: new THREE.Vector3(...o.position),
       receivedAt: performance.now(),
       opacity: previous?.opacity ?? 0,
@@ -311,6 +337,40 @@ export class SpaceScene {
     this.scene.add(root);
     this.entities.set(o.id, e);
     return e;
+  }
+
+  /** Fetch the picture of a thing and put it on its model. */
+  private paint(e: Entity, o: SpaceObject): void {
+    const version = (e.paint = o.paint ?? 0);
+    const face = o.paint_face ?? "top";
+    void this.loadPaint(o.id).then((blob) => {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      new THREE.TextureLoader().load(
+        url,
+        (texture) => {
+          URL.revokeObjectURL(url);
+          if (this.entities.get(o.id) === e && e.paint === version) e.built.setPaint(texture, face);
+          else texture.dispose();
+        },
+        undefined,
+        () => URL.revokeObjectURL(url),
+      );
+    });
+  }
+
+  private walk(e: Entity, speed: number, dt: number, ease: (rate: number) => number): void {
+    const { limbs } = e.built;
+    if (!limbs?.leg.length) return;
+    e.stride += dt * (2.5 + speed * 4.2);
+    const swing = speed ? Math.min(0.55, 0.25 + speed * 0.25) : 0;
+    limbs.leg.forEach((leg, i) => {
+      const phase = Math.sin(e.stride + i * Math.PI) * swing;
+      leg.rotation.x += (-phase - leg.rotation.x) * ease(10);
+      const shin = leg.children[1];
+      if (shin) shin.rotation.x += (Math.max(0, Math.sin(e.stride + i * Math.PI - 1.2)) * swing * 1.3 - shin.rotation.x) * ease(10);
+      limbs.arm[i].rotation.x += (phase * 0.8 - limbs.arm[i].rotation.x) * ease(10);
+    });
   }
 
   private removeEntity(e: Entity): void {
@@ -485,6 +545,7 @@ export class SpaceScene {
     const { clientWidth: w, clientHeight: h } = this.host;
     if (!w || !h) return;
     this.renderer.setSize(w, h, false);
+    this.composer?.setSize(w, h);
     this.camera.aspect = w / h;
     // Center the scene in the part the side panel doesn't cover.
     if (w > 900) this.camera.setViewOffset(w, h, -120, 0, w, h);
@@ -511,15 +572,16 @@ export class SpaceScene {
       const heading = walking ? Math.atan2(velocity[0], velocity[2]) : yaw;
       const turn = THREE.MathUtils.euclideanModulo(heading - e.model.rotation.y + Math.PI, Math.PI * 2) - Math.PI;
       e.model.rotation.y += turn * ease(5);
-      e.model.scale.lerp(new THREE.Vector3(...size), ease(5));
-      e.opacity += ((e.leaving ? 0 : visible || e.data.kind === "furniture" ? 1 : 0.35) - e.opacity) * ease(6);
-      for (const m of e.materials) {
-        m.opacity = e.opacity;
-        m.depthWrite = e.opacity > 0.6;
-      }
+      if (e.data.kind !== "person") e.model.scale.lerp(new THREE.Vector3(...size).max(TINY).divide(e.built.size), ease(5));
+      this.walk(e, walking ? speed : 0, dt, ease);
+      e.opacity += ((e.leaving ? 0 : visible || e.data.kind === "furniture" ? 1 : 0.45) - e.opacity) * ease(6);
+      fade(e.built.materials, e.opacity);
       const chosen = id === this.selected;
-      e.materials[0].emissive.setHex(chosen ? 0x7c8cff : 0x000000);
-      e.materials[0].emissiveIntensity = chosen ? 0.45 : 0;
+      const [body, shade] = e.built.materials;
+      for (const m of [body, shade]) {
+        m.emissive.setHex(chosen ? 0x3b82ff : 0x000000);
+        m.emissiveIntensity = chosen ? 0.35 + 0.15 * Math.sin(now / 320) : 0;
+      }
       if (e.path) {
         e.path.material.opacity += ((walking ? 0.4 : 0) * e.opacity - e.path.material.opacity) * ease(5);
         if (walking) {
@@ -538,8 +600,33 @@ export class SpaceScene {
     this.shelves.animate(ease, now);
     this.moveView(ease);
     this.placeLabels();
-    this.renderer.render(this.scene, this.camera);
+    if (this.composer) {
+      this.composer.render(dt);
+      // An older computer: smooth motion matters more than soft shadows.
+      this.slow = dt > 0.045 ? this.slow + 1 : Math.max(0, this.slow - 2);
+      if (this.slow > 90) this.dropContactShadows();
+    } else this.renderer.render(this.scene, this.camera);
   };
+
+  /** Things darken the surface right where they touch it, so they sit instead of float. */
+  private addContactShadows(): void {
+    const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+    const target = new THREE.WebGLRenderTarget(Math.max(1, size.x), Math.max(1, size.y), { type: THREE.HalfFloatType, samples: 4 });
+    this.composer = new EffectComposer(this.renderer, target);
+    this.contact = new ContactShadows(this.scene, this.camera, Math.max(1, size.x), Math.max(1, size.y));
+    this.contact.updateGtaoMaterial({ radius: 0.22, distanceExponent: 1.4, thickness: 0.6, scale: 1.15, samples: 12 });
+    this.contact.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 5, rings: 2, samples: 12 });
+    this.contact.blendIntensity = 0.9;
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.composer.addPass(this.contact);
+    this.composer.addPass(new OutputPass());
+  }
+
+  private dropContactShadows(): void {
+    this.contact?.dispose();
+    this.composer?.dispose();
+    this.composer = this.contact = null;
+  }
 
   private moveView(ease: (rate: number) => number): void {
     const through = this.cameras.get(this.viewpoint);
@@ -596,7 +683,7 @@ export class SpaceScene {
     for (const e of all) {
       const chosen = e.data.id === this.selected;
       const quiet = !chosen && (!e.data.visible || e.data.kind === "furniture");
-      const at = e.leaving || quiet ? null : spot(e.root.position.clone().setY(e.root.position.y + e.model.scale.y + 0.03));
+      const at = e.leaving || quiet ? null : spot(e.root.position.clone().setY(e.root.position.y + e.data.size[1] + 0.03));
       const text = e.data.name;
       if (e.label.textContent !== text) e.label.textContent = text;
       const lw = text.length * 6.4 + 14;

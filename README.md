@@ -136,6 +136,8 @@ newest image per camera ──▶ YOLO-World (items + furniture + people)
 
 For three mounted phones, see [Fixed rig setup, printable A3 boards, diagnostics, replay and acceptance tests](docs/calibration/README.md). This experimental mode needs the shared board visible throughout. Handheld remains the default.
 
+**What things look like:** each item is traced exactly (MobileSAM, 39 MB, downloaded on first use), not just boxed. That gives its true angle, size and main color. Books, keyboards, remotes, wallets and tablets also show a straightened picture of their own top, and monitors their screen. ID cards, passports and anything touching a person get no picture. It all stays in memory. `SPACE_OUTLINES=false` turns this off.
+
 Things that stay put are treated as landmarks. Each has one estimated place that every sighting refines (a Kalman filter), and close, clear sightings count more than distant ones. A sighting only updates a thing it could plausibly be, given how uncertain both are. If sightings keep landing elsewhere, the thing has been moved and its place follows.
 
 The first visit downloads the geometry model (Depth Anything 3 Small, Apache 2.0, 137 MB, checksum-verified). It all runs on your machine, only while the page is open. The mesh stays in memory. Validated rig calibration is stored, and local debug recording is off by default. People are cut out of the scanned surfaces. Turn the feature off with `SPACE_3D=false`.

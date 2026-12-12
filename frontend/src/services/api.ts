@@ -304,6 +304,11 @@ export const api = {
     if (!res.ok) throw new ApiError(UNREACHABLE, res.status);
     return { version: Number(res.headers.get("X-Map-Version") ?? 0), data: await res.arrayBuffer() };
   },
+  /** Picture of one thing in the 3D space. */
+  spacePaint: async (id: number): Promise<Blob | null> => {
+    const res = await authFetch(`/api/space/objects/${id}/paint`).catch(() => null);
+    return res?.ok ? res.blob() : null;
+  },
   resetSpace: () => request<void>("/api/space", { method: "DELETE" }),
 
   resetWatch: (deviceId: string) =>

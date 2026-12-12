@@ -437,6 +437,11 @@ export interface SpaceObject {
   visible: boolean;
   cameras: string[];
   seconds_since_seen: number;
+  /** Its main color, #rrggbb. */
+  color?: string | null;
+  /** Version of its picture; 0 or missing: none. */
+  paint?: number;
+  paint_face?: "top" | "front" | null;
 }
 
 /** The tidy room read out of the scan: what the "Model" view draws. */
@@ -444,10 +449,11 @@ export interface SpaceLayout {
   /** Heading of the room's walls, radians around y. */
   yaw: number;
   floor_center: [number, number];
+  floor_color?: string | null;
   floor_size: [number, number];
   walls: { id: number; start: [number, number]; end: [number, number] }[];
   /** Tabletops no detected table accounts for. */
-  tables: { id: number; position: Vec3; size: Vec3; yaw: number }[];
+  tables: { id: number; position: Vec3; size: Vec3; yaw: number; color?: string | null }[];
 }
 
 /** Which directions around the room's middle have been scanned. */

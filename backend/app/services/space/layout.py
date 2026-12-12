@@ -331,6 +331,7 @@ SHELVES = {"cabinet", "bookshelf"}
 SOFT = {"bed": 1.0, "couch": 1.0}  # stand on the floor; highest believable top, m
 HUNG = 1.2  # m: a cabinet starting above this hangs on the wall
 SAME_PLACE = 0.4  # share of a footprint inside another: both can't be there
+DESK_THINGS = {"monitor", "lamp"}  # furniture that stands on furniture
 EDGE_REACH = 0.35  # m: an item this far beside a tabletop, at its height, is on it
 SEAT_GAP = 0.22  # m from a table edge to where a seated person's middle is
 STUB_GAP = 0.3  # m
@@ -400,7 +401,7 @@ def arrange(tracks: list[Track], layout: Layout) -> tuple[list[Track], list[Slab
             if layout.fixed:
                 t.position[1] = supported_height(t, layout.patches, out)
             else:
-                if t.kind == "item":
+                if t.kind == "item" or t.name in DESK_THINGS:
                     onto_the_table(t, tops)
                 t.position[1] = resting_height(t, tops, [x for x in out if x.name in SHELVES])
     return out, loose
@@ -435,24 +436,50 @@ def settle_big_furniture(tracks: list[Track], slabs: list[Slab], layout: Layout)
             free.append(s)
         else:
             soft.size[1] = s.height  # the mattress; what was measured includes pillows
+    desks = [t for t in kept if t.name == "table"]
+    for s in free:
+        x, z = layout.to_space((s.lo + s.hi) / 2)
+        size = np.array([s.hi[0] - s.lo[0], s.height, s.hi[1] - s.lo[1]])
+        desks.append(Sighting("table", 1.0, np.array([x, 0.0, z]), size, -(layout.heading or 0.0), 1.0, set()))
     for t in (t for t in kept if t.name in SHELVES and t.position[1] == 0.0):
-        for table in (x for x in kept if x.name == "table"):
-            if _over(t.position, table.position, table.size, table.yaw, 0.0) and t.size[1] < table.size[1] + EDGE_REACH:
-                t.size[1] = min(t.size[1], table.size[1] - 0.03)
+        for table in desks:
+            if t.size[1] < table.size[1] - 0.02:
+                continue  # fits under it
+            inside = _over(t.position, table.position, table.size, table.yaw, 0.0)
+            if inside and t.size[1] < table.size[1] + EDGE_REACH:
+                t.size[1] = table.size[1] - 0.03
+            elif share_inside(t.size, t.position, t.yaw, table) > 0:
+                push_out(t, table)
     return kept, free
+
+
+def push_out(t: Track, table: Track) -> None:
+    """A cabinet cutting into a desk stands right beside it."""
+    local = _rotate(t.position - table.position, -table.yaw)
+    c, s = abs(np.cos(t.yaw - table.yaw)), abs(np.sin(t.yaw - table.yaw))
+    half = np.array([c * t.size[0] + s * t.size[2], s * t.size[0] + c * t.size[2]]) / 2
+    overlap = table.size[[0, 2]] / 2 + half - np.abs(local[[0, 2]])
+    axis = int(np.argmin(overlap))
+    local[2 * axis] += (np.sign(local[2 * axis]) or 1.0) * overlap[axis]
+    t.position[[0, 2]] = (table.position + _rotate(local, table.yaw))[[0, 2]]
 
 
 def onto_the_table(t: Track, tops: list) -> None:
     """Seen at desktop height just beside the desk: the desk is a bit bigger than
     the scan shows, or the item a bit off. It belongs on the desk, not in the air."""
-    if any(_over(t.position, p, size, yaw) for p, size, yaw in tops):
-        return
+    on = next(((p, size, yaw) for p, size, yaw in tops if _over(t.position, p, size, yaw, 0.0)), None)
+    if on is not None and t.position[1] < on[0][1] + on[1][1] - SNAP:
+        return  # under it
     best = None
     for p, size, yaw in tops:
         if abs(t.position[1] - (p[1] + size[1])) > SNAP:
             continue
+        if on is not None and p is not on[0]:
+            continue
         local = _rotate(t.position - p, -yaw)
-        room = np.maximum(size[[0, 2]] / 2 - t.size[[0, 2]].max() / 2, 0.0)
+        c, s = abs(np.cos(t.yaw - yaw)), abs(np.sin(t.yaw - yaw))
+        reach = np.array([c * t.size[0] + s * t.size[2], s * t.size[0] + c * t.size[2]]) / 2  # turned as it lies
+        room = np.maximum(size[[0, 2]] / 2 - reach, 0.0)
         target = np.clip(local[[0, 2]], -room, room)
         beside = np.linalg.norm(np.maximum(np.abs(local[[0, 2]]) - size[[0, 2]] / 2, 0.0))
         if beside < EDGE_REACH and (best is None or beside < best[0]):

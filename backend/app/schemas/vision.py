@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 from app.schemas.observations import BoundingBox, ObservationSource
@@ -17,6 +19,8 @@ class DetectedObject(BaseModel):
     confidence: float = Field(ge=0, le=1)
     bounding_box: BoundingBox | None = None
     source: ObservationSource = "vision"
+    # Which pixels are the thing itself (bool array, image height x width). 3D view only.
+    mask: Any = Field(default=None, exclude=True, repr=False)
 
 
 class SpatialRelationship(BaseModel):

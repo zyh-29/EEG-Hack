@@ -60,6 +60,9 @@ class SpaceObject(BaseModel):
     visible: bool = Field(description="False: not in any camera's view now, shown where it was last seen")
     cameras: list[str] = Field(description="Cameras seeing it right now")
     seconds_since_seen: float = 0.0
+    color: str | None = Field(default=None, description="Its main color, #rrggbb")
+    paint: int = Field(default=0, description="Version of its picture (/space/objects/{id}/paint); 0: none")
+    paint_face: Literal["top", "front"] | None = None
 
 
 class SpaceWall(BaseModel):
@@ -75,6 +78,7 @@ class SpaceTable(BaseModel):
     position: Vec3
     size: Vec3
     yaw: float
+    color: str | None = None
 
 
 class SpaceLayout(BaseModel):
@@ -83,6 +87,7 @@ class SpaceLayout(BaseModel):
     yaw: float = Field(description="Heading of the room's walls, radians around y")
     floor_center: tuple[float, float]
     floor_size: tuple[float, float]
+    floor_color: str | None = None
     walls: list[SpaceWall] = Field(default_factory=list)
     tables: list[SpaceTable] = Field(default_factory=list)
 

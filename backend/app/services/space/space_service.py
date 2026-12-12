@@ -53,6 +53,7 @@ from app.services.space.geometry import (
     upright_rotation,
 )
 from app.services.space.geometry_model import GeometryModel, View
+from app.services.space.look import FRONT_PAINTED, TOP_PAINTED, encode, hex_color, main_color, paint_front, paint_top, surface_color
 from app.services.space.layout import Layout, Slab, arrange
 from app.services.space.mapper import CameraImage, SpaceMap, Surface
 from app.services.space.objects import (
@@ -67,8 +68,10 @@ from app.services.space.objects import (
     merge_sightings,
     refine_centers,
 )
+from app.services.space.outlines import Outliner
 from app.services.space.shelves import TRUSTED_STATES, panel
 from app.services.vision_service import VisionService
+from app.utils.spatial import iou
 from app.services.watch_service import LIVE_VIEWER_SECONDS, LiveImage, WatchService
 from app.services.space.recording import Recorder
 
@@ -81,6 +84,7 @@ VIEWER_SECONDS = 6.0  # keep updating this long after the page's last request
 MAX_CAMERAS = 5  # solved together per round
 MAP_SECONDS = 3.0  # rebuild the surface map at most this often
 ROUND_SECONDS = 0.15  # shortest round, so the GPU also serves Watch mode
+OUTLINE_SECONDS = 2.5  # while a phone walks, outlines wait: losing its place is worse than a late color
 DETECT_SECONDS = 0.6  # objects are looked for at most this often; the map follows every frame
 PEOPLE_SECONDS = 1.5  # person boxes from a detection this old still mask the map
 KEEP_POSES = 24  # where the cameras were for recent frames, for detections that finish later
@@ -102,6 +106,7 @@ SCENE_CLASSES = (
     "soda can=soda can|drink can,box=cardboard box,lamp,teddy bear"
 )
 SCENE_CONFIDENCE = 0.35
+UNOUTLINED = {"person", "table"}  # people stay plain figures; tables come from the scan
 
 
 @dataclass
@@ -131,6 +136,9 @@ class Session:
     map_dirty: bool = False
     map_version: int = 0
     map_bytes: bytes = b""
+    outlined: dict[str, float] = field(default_factory=dict)  # device -> when last
+    scan: Surface | None = None  # the published surface, for the colors of tables and floor
+    tints: dict = field(default_factory=dict)  # color of parts of that surface
     coverage: SpaceCoverage | None = None  # recomputed with the map, not per request
     cameras: list[SpaceCamera] = field(default_factory=list)
     tracks: list = field(default_factory=list)
@@ -155,12 +163,14 @@ class SpaceService:
         vision: VisionService | None,
         model: GeometryModel | None,
         recognizer: ItemRecognizer | None = None,
+        outliner: Outliner | None = None,
     ) -> None:
         self.settings = settings
         self.watch = watch
         self.vision = vision
         self.model = model
         self.recognizer = recognizer
+        self.outliner = outliner
         self.list_shelves: Callable[[str], list[ShelfOut]] | None = None  # from Inventory
         self._sessions: dict[str, Session] = {}
         self._record = (settings.space_record_rounds if settings and settings.app_env == "development"
@@ -201,9 +211,9 @@ class SpaceService:
             scale_references=s.scale_references,
             update_ms=s.update_ms,
             cameras=cameras,
-            objects=[_object_out(t, now) for t in objects],
+            objects=[_object_out(t, now, _tint(s, t.position, t.size, t.yaw) if t.name == "table" else None) for t in objects],
             shelves=_shelves_out(s),
-            layout=_layout_out(s.layout, tables),
+            layout=_colored(s, _layout_out(s.layout, tables)),
             coverage=s.coverage,
         )
 
@@ -246,6 +256,12 @@ class SpaceService:
     def surface(self, user_id: str) -> tuple[int, bytes]:
         s = self._sessions.get(user_id)
         return (s.map_version, s.map_bytes) if s else (0, b"")
+
+    def paint(self, user_id: str, object_id: int) -> bytes | None:
+        """The picture of one thing (JPEG)."""
+        s = self._sessions.get(user_id)
+        track = next((t for t in s.tracks if t.id == object_id), None) if s else None
+        return encode(track.paint.image) if track is not None and track.paint is not None else None
 
     def reset(self, user_id: str) -> None:
         """Forget the model; it is rebuilt from the next images."""
@@ -307,6 +323,7 @@ class SpaceService:
         s.tracks, s.cameras, s.last_seq = [], [], {}
         s.mapped_by = set()
         s.poses, s.people, s.panels = {}, {}, {}
+        s.scan, s.tints = None, {}
         s.last_placed_at = time.monotonic()
 
     # --- loop ------------------------------------------------------------------------
@@ -447,7 +464,27 @@ class SpaceService:
         found = await self.vision.detect_objects(camera.image.data)
         if self.recognizer is not None:
             found = await self.recognizer.refine(user_id, camera.image.data, found)
+        if self.outliner is not None and self._time_to_outline(user_id, camera):
+            await asyncio.to_thread(self._outline, camera, found)
         return found
+
+    def _time_to_outline(self, user_id: str, camera: LiveImage) -> bool:
+        s, now = self._sessions.get(user_id), time.monotonic()
+        if s is None:
+            return True
+        mine = next((c for c in s.cameras if c.device_id == camera.device_id), None)
+        if mine is not None and not mine.placed:
+            return False  # finding its place again comes first
+        if mine is not None and mine.moving and now - s.outlined.get(camera.device_id, -1e9) < OUTLINE_SECONDS:
+            return False
+        s.outlined[camera.device_id] = now
+        return True
+
+    def _outline(self, camera: LiveImage, found: list[DetectedObject]) -> None:
+        things = [d for d in clean_detections([d for d in found if self._reportable(d)]) if d.name not in UNOUTLINED]
+        if things:
+            for d, mask in zip(things, self.outliner.outline(_picture(camera), [d.bounding_box for d in things]), strict=False):
+                d.mask = mask
 
     def _map(self, s: Session, live: list[LiveImage]):
         """Place the cameras and grow the map; runs in a worker thread."""
@@ -519,6 +556,7 @@ class SpaceService:
                 lifted = [(x, d.bounding_box, view) for d in found if (x := lift(d, view, c.device_id)) is not None]
                 per_camera.append([x for x, _, _ in lifted])
                 observations += lifted
+                _add_looks(_picture(c), found, lifted)
             if s.environment:
                 refine_centers(observations)
             else:
@@ -626,6 +664,7 @@ class SpaceService:
         cameras = np.array([s.frame.points(p[:3, 3]) for p in poses])
         s.coverage = _coverage_out(coverage.measure(placed, cameras, layout))
         s.map_bytes = pack_surface(placed)
+        s.scan, s.tints = placed, {}
         s.map_version += 1
 
 
@@ -743,7 +782,56 @@ def _coverage_out(c: coverage.Coverage | None) -> SpaceCoverage | None:
     )
 
 
-def _object_out(t, now: float) -> SpaceObject:
+def _picture(camera: LiveImage) -> Image.Image:
+    with Image.open(io.BytesIO(camera.image.data)) as img:
+        return img.convert("RGB")
+
+
+def _add_looks(picture: Image.Image, found: list[DetectedObject], lifted: list) -> None:
+    """Color and picture of each thing, from its outline."""
+    if not any(d.mask is not None for d in found):
+        return
+    pixels = np.asarray(picture)
+    people = [d.bounding_box for d in found if d.name == "person" and d.bounding_box]
+    outlines = {id(d.bounding_box): d.mask for d in found}
+    for x, box, view in lifted:
+        mask = outlines.get(id(box))
+        if mask is None or mask.shape != pixels.shape[:2]:
+            continue
+        x.color = main_color(pixels, mask)
+        if any(iou(box, p) > 0 for p in people):
+            continue  # a hand, or someone on the screen
+        if x.name in TOP_PAINTED:
+            x.paint = paint_top(pixels, mask, view, x.position, x.size, x.yaw, x.color)
+        elif x.name in FRONT_PAINTED:
+            x.paint = paint_front(pixels, mask, x.color)
+
+
+def _tint(s: Session, position, size, yaw: float) -> str | None:
+    """Color of a tabletop in the scan."""
+    if s.scan is None:
+        return None
+    key = (*np.round(position, 1), *np.round(size, 1))
+    if key not in s.tints:
+        p = s.scan.vertices - np.asarray(position)
+        c, n = np.cos(yaw), np.sin(yaw)
+        across, along = c * p[:, 0] - n * p[:, 2], n * p[:, 0] + c * p[:, 2]
+        on = (np.abs(across) < size[0] / 2) & (np.abs(along) < size[2] / 2) & (np.abs(p[:, 1] - size[1]) < 0.05)
+        s.tints[key] = hex_color(surface_color(s.scan.vertices, s.scan.colors, on))
+    return s.tints[key]
+
+
+def _colored(s: Session, layout: SpaceLayout | None) -> SpaceLayout | None:
+    if layout is not None and s.scan is not None:
+        for t in layout.tables:
+            t.color = _tint(s, t.position, t.size, t.yaw)
+        if "floor" not in s.tints:
+            s.tints["floor"] = hex_color(surface_color(s.scan.vertices, s.scan.colors, np.abs(s.scan.vertices[:, 1]) < 0.05))
+        layout.floor_color = s.tints["floor"]
+    return layout
+
+
+def _object_out(t, now: float, tint: str | None = None) -> SpaceObject:
     visible = t.visible or (t.kind != "person" and now - t.last_seen < BLINK_SECONDS)
     return SpaceObject(
         id=t.id,
@@ -757,4 +845,7 @@ def _object_out(t, now: float) -> SpaceObject:
         visible=visible,
         cameras=sorted(t.cameras or t.seen_by) if visible else [],
         seconds_since_seen=round(max(0.0, now - t.last_seen), 1),
+        color=None if t.kind == "person" else tint or hex_color(t.color),
+        paint=t.paint_version if t.paint is not None else 0,
+        paint_face=t.paint.face if t.paint is not None else None,
     )
