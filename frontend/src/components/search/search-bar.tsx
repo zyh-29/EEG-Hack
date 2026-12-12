@@ -55,7 +55,7 @@ export function SearchBar({
         disabled={!query.trim() || loading}
         aria-label="Search"
         className={cn(
-          "absolute top-1/2 right-2 flex -translate-y-1/2 items-center justify-center rounded-full bg-accent text-white transition-opacity",
+          "absolute top-1/2 right-2 flex -translate-y-1/2 items-center justify-center rounded-full bg-accent-fill text-white transition-opacity",
           "disabled:opacity-0",
           size === "lg" ? "size-10" : "size-8",
         )}

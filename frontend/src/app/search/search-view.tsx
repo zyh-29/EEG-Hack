@@ -60,7 +60,7 @@ export function SearchView() {
         <LoadingState label="Searching memories" />
       ) : result ? (
         <div className={loading ? "opacity-50 transition-opacity" : "transition-opacity"}>
-          <SearchResult result={result} />
+          <SearchResult result={result} onChanged={() => run(result.query)} />
         </div>
       ) : (
         !error && (

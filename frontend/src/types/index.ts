@@ -102,9 +102,18 @@ export interface SearchResponse {
   answer: string;
   object_id: string | null;
   object_name: string | null;
+  /** The sighting the answer is based on. */
+  observation_id: string | null;
   last_seen: string | null;
   location: string | null;
+  /** The named place alone, without the position in the picture. */
+  place: string | null;
+  nearby: string[];
+  /** The camera that took the picture, even when it is off now. */
+  camera_name: string | null;
   confidence: number | null;
+  /** A weak detection nobody confirmed yet. */
+  uncertain: boolean;
   frame_id: string | null;
   image_url: string | null;
   bounding_box: BoundingBox | null;

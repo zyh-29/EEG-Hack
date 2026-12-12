@@ -59,9 +59,14 @@ class SearchResponse(BaseModel):
     answer: str
     object_id: UUID | None = None
     object_name: str | None = None
+    observation_id: UUID | None = Field(default=None, description="The sighting this answer is based on")
     last_seen: datetime | None = None
     location: str | None = None
+    place: str | None = Field(default=None, description="The named place alone, without the position in the picture")
+    nearby: list[str] = Field(default_factory=list, description="Items seen next to it")
+    camera_name: str | None = Field(default=None, description="Camera that took the picture, even if it is off now")
     confidence: float | None = None
+    uncertain: bool = Field(default=False, description="A weak detection nobody confirmed: may be something else")
     frame_id: UUID | None = None
     image_url: str | None = None
     bounding_box: BoundingBox | None = None

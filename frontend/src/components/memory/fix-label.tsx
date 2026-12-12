@@ -10,7 +10,7 @@ import type { Observation } from "@/types";
  * "This is my …": relabel a sighting the detector got wrong. The crop is also
  * kept as a reference photo, so Recall recognizes the item next time.
  */
-export function FixLabel({ observation, onFixed }: { observation: Observation; onFixed: () => Promise<void> }) {
+export function FixLabel({ observation, onFixed }: { observation: Pick<Observation, "id" | "object_name">; onFixed: () => Promise<void> }) {
   const [name, setName] = useState("");
   const [known, setKnown] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);

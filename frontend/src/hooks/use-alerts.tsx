@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { BellRing, X } from "lucide-react";
+import { describePlace } from "@/lib/place";
 import { api } from "@/services/api";
 import type { AlertEvent, StockEvent } from "@/types";
 
@@ -34,9 +35,10 @@ export const useAlerts = () => useContext(AlertsContext);
 
 function describe(e: AlertEvent): string {
   const where = e.camera_name ?? e.location_name ?? "a camera";
+  const place = describePlace(e.location);
   return e.kind === "disappeared"
-    ? `Your ${e.object_name} disappeared from ${where}${e.location ? ` (was ${e.location})` : ""}.`
-    : `Your ${e.object_name} moved on ${where}${e.location ? ` to ${e.location}` : ""}.`;
+    ? `Your ${e.object_name} disappeared from ${where}${place ? ` (${place})` : ""}.`
+    : `Your ${e.object_name} moved on ${where}${place ? ` (now ${place})` : ""}.`;
 }
 
 const itemToast = (e: AlertEvent): Toast => ({

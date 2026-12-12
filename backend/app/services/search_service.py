@@ -16,9 +16,10 @@ from typing import TYPE_CHECKING
 from app.repositories.base import utc_now_iso
 from app.schemas.observations import ObservationOut
 from app.schemas.search import SearchResponse, SearchTimeRange
-from app.services.llm_service import LLMService, _ago, _is_plural
+from app.services.llm_service import LLMService, _ago, _is_plural, is_uncertain, where_phrase
 from app.services.memory_service import MemoryService
 from app.services.time_range import TimeRange, parse_time_range, resolve_timezone
+from app.utils.spatial import split_place
 
 if TYPE_CHECKING:
     from app.services.watch_service import WatchService
@@ -94,8 +95,11 @@ class SearchService:
 
         # What the camera sees now only matters when this is the newest sighting.
         is_newest = latest is not None and best_all and latest.id == best_all[-1].id
+        source = await asyncio.to_thread(self._source_camera, user_id, latest) if latest else {}
         camera = (
-            await asyncio.to_thread(self._camera_for, user_id, latest, best_name) if is_newest else None
+            await asyncio.to_thread(self._camera_for, user_id, latest, best_name, source.get("device_id"))
+            if is_newest
+            else None
         )
         if camera and camera.still_in_view is True:
             answer += f" {camera.name or 'The camera'} still sees it there right now."
@@ -111,9 +115,14 @@ class SearchService:
             answer=answer,
             object_id=latest.object_id if latest else None,
             object_name=best_name,
+            observation_id=latest.id if latest else None,
             last_seen=latest.observed_at if latest else None,
             location=latest.location_description if latest else None,
+            place=split_place(latest.location_description)[0] if latest else None,
+            nearby=latest.nearby_objects if latest else [],
+            camera_name=source.get("camera_name"),
             confidence=latest.confidence if latest else None,
+            uncertain=latest is not None and is_uncertain(latest),
             frame_id=latest.frame_id if latest else None,
             image_url=latest.image_url if latest else None,
             bounding_box=latest.bounding_box if latest else None,
@@ -136,14 +145,15 @@ class SearchService:
         await asyncio.to_thread(self._record, user_id, response, evidence)
         return response
 
-    def _camera_for(self, user_id: str, latest: ObservationOut, name: str | None):
-        """Which camera saw the latest sighting (Watch frames only), and its live view of it."""
-        if self.watch is None or name is None:
-            return None
+    def _source_camera(self, user_id: str, latest: ObservationOut) -> dict:
+        """Metadata of the picture the sighting is in (device_id, camera_name)."""
         frame = self.memory.repos.frames.get(user_id, str(latest.frame_id))
-        device_id = ((frame or {}).get("metadata") or {}).get("device_id")
-        if not device_id:
-            return None  # manual capture: no camera to ask
+        return (frame or {}).get("metadata") or {}
+
+    def _camera_for(self, user_id: str, latest: ObservationOut, name: str | None, device_id: str | None):
+        """Which camera saw the latest sighting (Watch frames only), and its live view of it."""
+        if self.watch is None or name is None or not device_id:
+            return None  # no device: a manual capture, so no camera to ask
         return self.watch.sighting(user_id, device_id, name, latest.observed_at)
 
     def _record(self, user_id: str, response: SearchResponse, observation_ids: list[str]) -> None:
@@ -170,8 +180,7 @@ def _not_in_time(name: str, time_range: TimeRange, newest: ObservationOut) -> st
         opener = f"I hadn't seen your {name} yet as of {time_range.label}."
     else:
         opener = f"I didn't see your {name} {time_range.label}."
-    where = f" at {newest.location_description}" if newest.location_description else ""
-    return f"{opener} {'They' if be == 'were' else 'It'} {be} last seen{where} {_ago(newest.observed_at)}."
+    return f"{opener} {'They' if be == 'were' else 'It'} {be} last seen{where_phrase(newest)} {_ago(newest.observed_at)}."
 
 
 def top_matches(matches: list, count: int = 5) -> list:

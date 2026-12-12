@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from app.core.config import Settings
 from app.schemas.observations import ObservationOut
+from app.utils.spatial import split_place
 
 Intent = Literal["locate", "history"]
 
@@ -29,6 +30,8 @@ STOPWORDS = {
     "did", "know", "whats", "wheres", "ive", "im", "dont", "remember", "located",
     "location", "currently", "now", "today", "yesterday", "go", "went",
 }  # fmt: skip
+
+UNSURE_BELOW = 0.5  # detections under this are worded as a guess until the user confirms them
 
 HISTORY_HINTS = ("when", "history", "how many times", "every time", "all the times", "previous")
 
@@ -78,15 +81,15 @@ class MockLLMService(LLMService):
         if latest is None or object_name is None:
             subject = " ".join(interpretation.keywords) or "that"
             return (
-                f"I haven't observed {_article(subject)} yet. Put it where a camera can see it "
-                "(or capture and label it), and I'll remember where it is."
+                f"I haven't seen {_article(subject)} yet. Put it where a camera can see it, "
+                "and I'll remember where it is."
             )
 
-        when = _ago(latest.observed_at)
-        where = latest.location_description
-        sentence = f"Your {object_name} {'were' if _is_plural(object_name) else 'was'} last seen"
-        sentence += f" at {where}" if where else " (no location recorded)"
-        sentence += f" {when}."
+        if is_uncertain(latest):
+            sentence = f"Possibly your {object_name}: last seen"
+        else:
+            sentence = f"Your {object_name} {'were' if _is_plural(object_name) else 'was'} last seen"
+        sentence += f"{where_phrase(latest)} {_ago(latest.observed_at)}."
 
         if interpretation.intent == "history" and len(history) > 1:
             sentence += f" It has been observed {len(history)} times in total."
@@ -97,6 +100,25 @@ class MockLLMService(LLMService):
         if latest.source == "mock_demo":
             sentence += " Note: this is demo data from mock vision mode, not a real detection."
         return sentence
+
+
+def is_uncertain(obs: ObservationOut) -> bool:
+    return obs.source == "vision" and obs.confidence < UNSURE_BELOW
+
+
+def where_phrase(obs: ObservationOut) -> str:
+    """" at Desk, near the pen and mug,": somewhere to go and look. The position in
+    the picture is only used when nothing better is known."""
+    place, position = split_place(obs.location_description)
+    near = " and ".join(f"the {n}" for n in obs.nearby_objects[:2])
+    if place and near:
+        return f" at {place}, near {near},"
+    if place:
+        return f" at {place}"
+    if near:
+        return f" near {near}"
+    return f" in the {position.replace('frame', 'picture')}" if position else " (no place recorded)"
+
 
 def _ago(value: datetime, now: datetime | None = None) -> str:
     """Timezone-free phrasing ("5 minutes ago"); the UI shows the exact local time."""
