@@ -12,6 +12,12 @@ from app.schemas.observations import BoundingBox, ObservationOut, ObservationSou
 
 class SearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=500)
+    timezone: str | None = Field(
+        default=None,
+        max_length=64,
+        description="The asker's IANA time zone (e.g. America/New_York), so that "
+        "'today' or 'this morning' follow their clock. Unknown or missing: UTC.",
+    )
 
     @field_validator("query")
     @classmethod
@@ -36,6 +42,17 @@ class SightingCamera(BaseModel):
     )
 
 
+class SearchTimeRange(BaseModel):
+    """The time phrase found in the question, e.g. "yesterday" or "2 hours ago"."""
+
+    label: str
+    kind: Literal["window", "as_of"] = Field(
+        description="window: sightings between start and end. as_of: the latest sighting at or before end."
+    )
+    start: datetime | None = None
+    end: datetime
+
+
 class SearchResponse(BaseModel):
     query: str
     found: bool
@@ -56,3 +73,6 @@ class SearchResponse(BaseModel):
     llm_mode: str
     related_observations: list[ObservationOut] = Field(default_factory=list)
     camera: SightingCamera | None = None
+    time_range: SearchTimeRange | None = Field(
+        default=None, description="Set when the question limited the time; 'found' is within it."
+    )
