@@ -467,13 +467,18 @@ export interface SpaceShelf {
   corners: [Vec3, Vec3, Vec3, Vec3];
 }
 
-export type RigAction = "status" | "lens" | "reset_lens" | "pose" | "start" | "handheld";
+export type RigAction = "resume" | "save" | "restart" | "discard" | "status" | "lens" | "reset_lens" | "pose" | "start" | "handheld";
 
 export interface RigStatus {
+  revision: number;
+  draft_id?: string | null;
+  updated?: string | null;
+  draft_error?: string | null;
+  height?: number | null;
   environment: string;
   rounds: number;
   cameras: {
-    device: string; role: string; size: number[]; samples: number; mismatch: boolean;
+    device: string; role: string; version?: string; size: number[]; samples: number; mismatch: boolean;
     lens: { k: number[][]; rms_px: number; distortion: number[] } | null;
     pose: { c2w: number[][]; worst_px: number; height: number } | null;
   }[];

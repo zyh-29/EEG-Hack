@@ -42,8 +42,8 @@ export function CalibrationSetup() {
   const problem = error ? pauseReason(error, status) : null;
 
   async function check() {
-    const next = await run("status");
-    const saved = savedHeight(next);
+    const next = await run("resume");
+    const saved = next?.height ?? savedHeight(next);
     if (saved != null && !heightTouched) {
       setTable(saved > 0);
       setHeight(saved > 0 ? String(saved) : "");
@@ -86,15 +86,32 @@ export function CalibrationSetup() {
               <input
                 value={environment}
                 maxLength={64}
-                onChange={(e) => setEnvironment(e.target.value)}
+                onChange={(e) => { setEnvironment(e.target.value); setHeightTouched(false); setHeight(""); setTable(false); }}
                 className="w-44 rounded-lg border border-border bg-bg px-2 py-1.5 text-sm text-fg"
               />
             </label>
             <Button size="sm" icon={<RefreshCw className="size-3.5" />} onClick={() => void check()}>
-              {status ? "Check again" : "Check cameras"}
+              {status ? "Resume calibration" : "Check cameras / resume"}
             </Button>
           </div>
-          {status && <CameraRows cameras={cameras} />}
+          {status && <>
+            <CameraRows cameras={cameras} />
+            <p className="text-xs text-muted">{status.draft_error ?? (status.updated
+              ? "Autosaved · " + new Date(status.updated).toLocaleString()
+              : "Accepted captures save automatically. Discard restores your last validated rig.")}</p>
+            <div className="flex flex-wrap gap-3">
+              <Button size="sm" disabled={!!status.draft_error} onClick={() => void run("save")}>Save progress</Button>
+              <button type="button" onClick={() => {
+                if (confirm("Start over on all three lenses? Saved calibration stays intact.")) void run("restart");
+              }}>Restart calibration</button>
+              {status.draft_id && <button type="button" className="text-warning" onClick={() => {
+                if (confirm("Discard all unfinished captures?")) void run("discard").then(s => {
+                  const h = savedHeight(s) ?? 0;
+                  setHeightTouched(false); setTable(h > 0); setHeight(h ? String(h) : "");
+                });
+              }}>Discard draft</button>}
+            </div>
+          </>}
         </Step>
 
         {status && (

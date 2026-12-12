@@ -144,7 +144,8 @@ class SpaceState(BaseModel):
 
 
 class RigCommand(BaseModel):
-    action: Literal["status", "lens", "reset_lens", "pose", "start", "handheld"]
+    revision: int | None = Field(default=None, ge=0)
+    action: Literal["resume", "save", "discard", "restart", "status", "lens", "reset_lens", "pose", "start", "handheld"]
     environment_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
     device_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
     height_m: float = Field(default=0, ge=0, le=2.5, allow_inf_nan=False)

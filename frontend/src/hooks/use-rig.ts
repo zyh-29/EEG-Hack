@@ -30,7 +30,7 @@ export function useRig({ environment: fixedTo, poll = 0 }: { environment?: strin
       setBusy(true);
       setError("");
       try {
-        const next = await api.rig(action, env, options.height ?? 0, options.device);
+        const next = await api.rig(action, env, options.height ?? 0, options.device, status?.environment === env ? status.revision : undefined);
         if (current.current === env) setStatus(next);
         return next;
       } catch (e) {
@@ -42,7 +42,7 @@ export function useRig({ environment: fixedTo, poll = 0 }: { environment?: strin
         setBusy(false);
       }
     },
-    [],
+    [status],
   );
 
   const setEnvironment = useCallback((id: string) => {
