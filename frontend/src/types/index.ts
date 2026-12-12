@@ -96,6 +96,14 @@ export interface SearchResponse {
   camera: SightingCamera | null;
 }
 
+/** A camera that saved memories (device_id null = manual captures). */
+export interface MemorySource {
+  device_id: string | null;
+  name: string | null;
+  frames: number;
+  last_captured_at: string | null;
+}
+
 /** Camera whose frame holds the latest sighting, and what it sees right now. */
 export interface SightingCamera {
   device_id: string;

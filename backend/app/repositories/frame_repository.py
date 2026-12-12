@@ -31,16 +31,43 @@ class SQLiteFrameRepository:
         )
         return {r["id"]: r for r in rows}
 
-    def list(self, user_id: str, limit: int, offset: int) -> list[Row]:
+    @staticmethod
+    def _device_clause(device: str | None) -> tuple[str, tuple]:
+        if device is None:
+            return "", ()
+        if device == "manual":
+            return " AND json_extract(metadata, '$.device_id') IS NULL", ()
+        return " AND json_extract(metadata, '$.device_id') = ?", (device,)
+
+    def list(self, user_id: str, limit: int, offset: int, device: str | None = None) -> list[Row]:
+        clause, args = self._device_clause(device)
         return self.db.fetch_all(
-            "SELECT * FROM frames WHERE user_id = ? ORDER BY captured_at DESC, created_at DESC "
-            "LIMIT ? OFFSET ?",
-            (user_id, limit, offset),
+            f"SELECT * FROM frames WHERE user_id = ?{clause} "
+            "ORDER BY captured_at DESC, created_at DESC LIMIT ? OFFSET ?",
+            (user_id, *args, limit, offset),
         )
 
-    def count(self, user_id: str) -> int:
-        row = self.db.fetch_one("SELECT COUNT(*) AS n FROM frames WHERE user_id = ?", (user_id,))
+    def count(self, user_id: str, device: str | None = None) -> int:
+        clause, args = self._device_clause(device)
+        row = self.db.fetch_one(
+            f"SELECT COUNT(*) AS n FROM frames WHERE user_id = ?{clause}", (user_id, *args)
+        )
         return int(row["n"]) if row else 0
+
+    def sources(self, user_id: str) -> list[Row]:
+        """One row per camera (device_id NULL = manual captures): count, latest name."""
+        return self.db.fetch_all(
+            "SELECT json_extract(metadata, '$.device_id') AS device_id, COUNT(*) AS frames, "
+            "MAX(captured_at) AS last_captured_at, "
+            "(SELECT json_extract(f2.metadata, '$.camera_name') FROM frames f2 "
+            "  WHERE f2.user_id = frames.user_id "
+            "  AND json_extract(f2.metadata, '$.device_id') IS json_extract(frames.metadata, '$.device_id') "
+            "  AND json_extract(f2.metadata, '$.camera_name') IS NOT NULL "
+            "  ORDER BY f2.captured_at DESC LIMIT 1) AS camera_name "
+            "FROM frames WHERE user_id = ? GROUP BY json_extract(metadata, '$.device_id') "
+            "ORDER BY last_captured_at DESC",
+            (user_id,),
+        )
 
     def update_status(self, user_id: str, frame_id: str, status: str) -> None:
         self.db.execute(
@@ -72,21 +99,47 @@ class SupabaseFrameRepository(SupabaseTable):
         rows = self.rows(self.table().select("*").eq("user_id", user_id).in_("id", frame_ids))
         return {r["id"]: r for r in rows}
 
-    def list(self, user_id: str, limit: int, offset: int) -> list[Row]:
+    @staticmethod
+    def _by_device(query, device: str | None):
+        if device is None:
+            return query
+        if device == "manual":
+            return query.is_("metadata->>device_id", "null")
+        return query.eq("metadata->>device_id", device)
+
+    def list(self, user_id: str, limit: int, offset: int, device: str | None = None) -> list[Row]:
         return self.rows(
-            self.table()
-            .select("*")
-            .eq("user_id", user_id)
+            self._by_device(self.table().select("*").eq("user_id", user_id), device)
             .order("captured_at", desc=True)
             .order("created_at", desc=True)
             .range(offset, offset + limit - 1)
         )
 
-    def count(self, user_id: str) -> int:
+    def count(self, user_id: str, device: str | None = None) -> int:
         result = self.run(
-            self.table().select("id", count="exact").eq("user_id", user_id).limit(1)
+            self._by_device(self.table().select("id", count="exact").eq("user_id", user_id), device).limit(1)
         )
         return int(result.count or 0)
+
+    def sources(self, user_id: str) -> list[Row]:
+        # Hackathon-scale: reduce in Python (newest first, so the first name seen wins).
+        rows = self.rows(
+            self.table()
+            .select("captured_at, metadata")
+            .eq("user_id", user_id)
+            .order("captured_at", desc=True)
+        )
+        out: dict[str | None, Row] = {}
+        for r in rows:
+            meta = r.get("metadata") or {}
+            key = meta.get("device_id")
+            entry = out.setdefault(
+                key, {"device_id": key, "frames": 0, "last_captured_at": r["captured_at"], "camera_name": None}
+            )
+            entry["frames"] += 1
+            if entry["camera_name"] is None and meta.get("camera_name"):
+                entry["camera_name"] = meta["camera_name"]
+        return list(out.values())
 
     def update_status(self, user_id: str, frame_id: str, status: str) -> None:
         self.run(

@@ -17,7 +17,7 @@ from app.core.errors import NotFoundError
 from app.repositories import Repositories
 from app.repositories.base import Row, to_iso, utc_now_iso
 from app.schemas.objects import ObjectHistory, ObjectList, ObjectOut
-from app.schemas.observations import FrameOut, MemoryPage, ObservationOut
+from app.schemas.observations import FrameOut, MemoryPage, MemorySource, ObservationOut
 from app.schemas.vision import DetectedObject
 from app.services.storage_service import StorageService, build_frame_path
 from app.services.text_matcher import TextMatcher
@@ -156,12 +156,25 @@ class MemoryService:
         )
 
     # --- memories (frames) ----------------------------------------------
-    def get_recent_memories(self, user_id: str, limit: int, offset: int) -> MemoryPage:
-        frames = self.repos.frames.list(user_id, limit, offset)
-        total = self.repos.frames.count(user_id)
+    def get_recent_memories(
+        self, user_id: str, limit: int, offset: int, device: str | None = None
+    ) -> MemoryPage:
+        frames = self.repos.frames.list(user_id, limit, offset, device)
+        total = self.repos.frames.count(user_id, device)
         return MemoryPage(
             items=self._frames_out(user_id, frames), total=total, limit=limit, offset=offset
         )
+
+    def memory_sources(self, user_id: str) -> list[MemorySource]:
+        return [
+            MemorySource(
+                device_id=r["device_id"],
+                name=r.get("camera_name"),
+                frames=int(r["frames"]),
+                last_captured_at=r.get("last_captured_at"),
+            )
+            for r in self.repos.frames.sources(user_id)
+        ]
 
     def get_memory(self, user_id: str, frame_id: str) -> FrameOut:
         frame = self.repos.frames.get(user_id, frame_id)

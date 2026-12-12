@@ -491,7 +491,9 @@ class WatchService:
                 keep=self.vision.sharp_boxes(objects),
             )
             blurred = len(people)
-        frame = await self._store(user_id, device_id, image, location_name, diff, first, blurred)
+        frame = await self._store(
+            user_id, device_id, image, location_name, diff, first, blurred, camera_name=state.name
+        )
         state.changes_stored += len(events)
         state.last_change = datetime.now(UTC)
         frame_out = await asyncio.to_thread(self.memory.get_memory, user_id, frame["id"])
@@ -510,6 +512,7 @@ class WatchService:
         diff: SceneDiff,
         first: bool,
         people_blurred: int = 0,
+        camera_name: str | None = None,
     ) -> Row:
         def location_text(event: ChangeEvent) -> str | None:
             parts = [p for p in (location_name, event.location) if p]
@@ -522,6 +525,7 @@ class WatchService:
         metadata = {
             "trigger": "baseline" if first else "change",
             "device_id": device_id,
+            "camera_name": camera_name,
             "vision_mode": self.vision.name,
             "changes": [e.model_dump(mode="json") for _, e in diff.changed],
             "disappeared": [e.model_dump(mode="json") for e in diff.disappeared],

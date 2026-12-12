@@ -5,6 +5,7 @@ import type {
   Frame,
   HealthResponse,
   MemoryPage,
+  MemorySource,
   ObjectHistory,
   ObjectList,
   RecallObject,
@@ -69,8 +70,12 @@ export const api = {
   health: () => request<HealthResponse>("/api/health"),
   stats: () => request<Stats>("/api/stats"),
 
-  listMemories: (limit = 20, offset = 0) =>
-    request<MemoryPage>(`/api/memories?limit=${limit}&offset=${offset}`),
+  /** device: a camera's device_id, "manual", or undefined for everything. */
+  listMemories: (limit = 20, offset = 0, device?: string) =>
+    request<MemoryPage>(
+      `/api/memories?limit=${limit}&offset=${offset}${device ? `&device=${encodeURIComponent(device)}` : ""}`,
+    ),
+  memorySources: () => request<MemorySource[]>("/api/memories/sources"),
   getMemory: (id: string) => request<Frame>(`/api/memories/${id}`),
   deleteMemory: (id: string) => request<void>(`/api/memories/${id}`, { method: "DELETE" }),
 

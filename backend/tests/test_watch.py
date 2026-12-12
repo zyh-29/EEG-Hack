@@ -364,3 +364,31 @@ def test_search_without_camera_info_for_manual_capture(watch_env, make_image: Im
     assert r.status_code == 201
     body = _ask(client, "where are my keys")
     assert body["found"] is True and body["camera"] is None
+
+
+def test_memories_can_be_filtered_by_camera(watch_env, make_image: Img) -> None:
+    client, vision = watch_env
+    vision.detections = [det("wallet", 0.1, 0.6)]
+    _send_as(client, make_image(box=(20, 140)), "cam-a", "Kitchen phone", "Kitchen")
+    _send_as(client, make_image(box=(20, 140)), "cam-b", "Hall CCTV", "Hallway")
+    vision.detections = []
+    client.post(
+        "/api/camera/capture",
+        files={"image": ("m.jpg", make_image(box=(60, 60)), "image/jpeg")},
+        data={"object_label": "keys", "location_name": "Desk"},
+    )
+
+    def ids(device: str | None) -> tuple[int, list[str | None]]:
+        q = f"?device={device}" if device else ""
+        page = client.get(f"/api/memories{q}").json()
+        return page["total"], [m["metadata"].get("device_id") for m in page["items"]]
+
+    assert ids(None)[0] == 3
+    assert ids("cam-a") == (1, ["cam-a"])
+    assert ids("manual") == (1, [None])
+
+    sources = {s["device_id"]: s for s in client.get("/api/memories/sources").json()}
+    assert sources["cam-a"]["name"] == "Kitchen phone" and sources["cam-a"]["frames"] == 1
+    assert sources["cam-b"]["name"] == "Hall CCTV"
+    assert sources[None]["frames"] == 1  # manual captures
+    assert client.get("/api/memories?device=bad id!").status_code == 422
