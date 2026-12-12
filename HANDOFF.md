@@ -6,8 +6,8 @@ Last updated 2026-12-12. Read this before working on business mode or the simula
 
 | Branch | State |
 |---|---|
-| `main` | Mode split and the first version of the three simulators, plus later plan and light/dark changes. |
-| `feature/business-mode` | Everything on `main` plus the finished 3D detail pass (house rebuild, store models, warehouse models). Not merged to `main` yet: ask the user first. |
+| `main` | Everything: mode split, the three simulators with the finished 3D detail pass, and the store kiosks. |
+| `feature/business-mode` | Merged into `main` on 2026-12-12. Keep using it for further business-mode work, and ask the user before merging again. |
 
 Business-mode work happens in a separate worktree, `~/Documents/GitHub/EEG-Hack-business`. Autopush doesn't cover it, so push by hand.
 
