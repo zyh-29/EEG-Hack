@@ -76,9 +76,21 @@ CREATE TABLE IF NOT EXISTS search_history (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_search_user_time ON search_history (user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS item_samples (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    embedding TEXT NOT NULL,
+    model TEXT NOT NULL,
+    storage_path TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'photo',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_item_samples_user ON item_samples (user_id, lower(name));
 """
 
-JSON_COLUMNS = {"metadata", "nearby_objects", "bounding_box", "related_observation_ids"}
+JSON_COLUMNS = {"metadata", "nearby_objects", "bounding_box", "related_observation_ids", "embedding"}
 
 
 class LocalDatabase:

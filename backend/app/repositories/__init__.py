@@ -11,9 +11,14 @@ from app.repositories.base import (
     FrameRepository,
     ObjectRepository,
     ObservationRepository,
+    ItemSampleRepository,
     SearchHistoryRepository,
 )
 from app.repositories.frame_repository import SQLiteFrameRepository, SupabaseFrameRepository
+from app.repositories.item_sample_repository import (
+    SQLiteItemSampleRepository,
+    SupabaseItemSampleRepository,
+)
 from app.repositories.object_repository import SQLiteObjectRepository, SupabaseObjectRepository
 from app.repositories.observation_repository import (
     SQLiteObservationRepository,
@@ -32,6 +37,7 @@ class Repositories:
     frames: FrameRepository
     observations: ObservationRepository
     searches: SearchHistoryRepository
+    items: ItemSampleRepository
     ping: Callable[[], None]
 
 
@@ -43,6 +49,7 @@ def build_repositories(settings: Settings) -> Repositories:
             frames=SQLiteFrameRepository(db),
             observations=SQLiteObservationRepository(db),
             searches=SQLiteSearchHistoryRepository(db),
+            items=SQLiteItemSampleRepository(db),
             ping=db.ping,
         )
 
@@ -56,5 +63,6 @@ def build_repositories(settings: Settings) -> Repositories:
         frames=SupabaseFrameRepository(client),
         observations=SupabaseObservationRepository(client),
         searches=SupabaseSearchHistoryRepository(client),
+        items=SupabaseItemSampleRepository(client),
         ping=ping,
     )

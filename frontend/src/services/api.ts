@@ -4,6 +4,8 @@ import type {
   CaptureResponse,
   Frame,
   HealthResponse,
+  ItemList,
+  ItemSample,
   MemoryPage,
   MemorySource,
   ObjectHistory,
@@ -76,6 +78,25 @@ export const api = {
       `/api/memories?limit=${limit}&offset=${offset}${device ? `&device=${encodeURIComponent(device)}` : ""}`,
     ),
   memorySources: () => request<MemorySource[]>("/api/memories/sources"),
+
+  // My items (recognizing the user's own things)
+  listItems: () => request<ItemList>("/api/items"),
+  addItemPhoto: (name: string, image: Blob) => {
+    const form = new FormData();
+    form.append("name", name);
+    form.append("image", image, "item.jpg");
+    return request<ItemSample>("/api/items/photos", { method: "POST", body: form });
+  },
+  itemFromObservation: (observationId: string, name: string) =>
+    request<ItemSample>("/api/items/from-observation", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ observation_id: observationId, name }),
+    }),
+  deleteItemSample: (id: string) => request<void>(`/api/items/samples/${id}`, { method: "DELETE" }),
+  deleteItem: (name: string) => request<void>(`/api/items/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  /** Item sample image URLs come back relative to the API. */
+  itemImageUrl: (path: string) => `${API_URL}${path}`,
   getMemory: (id: string) => request<Frame>(`/api/memories/${id}`),
   deleteMemory: (id: string) => request<void>(`/api/memories/${id}`, { method: "DELETE" }),
 

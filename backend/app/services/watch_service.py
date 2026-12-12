@@ -37,6 +37,7 @@ from app.core.config import Settings
 from app.repositories.base import Row
 from app.schemas.observations import BoundingBox
 from app.schemas.vision import DetectedObject
+from app.services.item_recognizer import ItemRecognizer
 from app.schemas.search import SightingCamera
 from app.schemas.watch import (
     CameraList,
@@ -205,6 +206,7 @@ class WatchService:
         self.settings = settings
         self.memory = memory
         self.vision = vision
+        self.recognizer: ItemRecognizer | None = None  # set by the container when available
         self._devices: dict[tuple[str, str], DeviceState] = {}
 
     def _state(self, user_id: str, device_id: str) -> DeviceState:
@@ -425,6 +427,8 @@ class WatchService:
         generation = state.generation
         try:
             detections = await self.vision.detect_objects(image.data)
+            if self.recognizer is not None:
+                detections = await self.recognizer.refine(user_id, image.data, detections)
         except Exception as exc:
             logger.exception("Detection failed for device %s", device_id)
             state.phase = "idle"

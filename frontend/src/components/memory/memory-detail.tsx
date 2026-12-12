@@ -12,6 +12,7 @@ import { ErrorState, LoadingState } from "@/components/ui/state";
 import type { Frame, ObjectHistory, Observation } from "@/types";
 import { AnnotatedImage, type Annotation } from "./annotated-image";
 import { ObservationList } from "./observation-list";
+import { FixLabel } from "./fix-label";
 
 function annotationsFor(observations: Observation[], highlightId?: string): Annotation[] {
   return observations
@@ -58,15 +59,19 @@ export function MemoryDetail({
   frame,
   onClose,
   onDeleted,
+  onUpdated,
 }: {
   frame: Frame | null;
   onClose: () => void;
   onDeleted: (id: string) => void;
+  /** Called with the re-fetched frame after a label fix. */
+  onUpdated?: (frame: Frame) => void;
 }) {
   const [selectedObject, setSelectedObject] = useState<string | undefined>();
   const [confirming, setConfirming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const selectedObservation = frame?.observations.find((o) => o.object_id === selectedObject);
 
   const close = () => {
     setSelectedObject(undefined);
@@ -143,6 +148,19 @@ export function MemoryDetail({
               </p>
             )}
           </section>
+
+          {selectedObservation && onUpdated && (
+            <FixLabel
+              key={selectedObservation.id}
+              observation={selectedObservation}
+              onFixed={async () => {
+                const fresh = await api.getMemory(frame.id);
+                const relabeled = fresh.observations.find((o) => o.id === selectedObservation.id);
+                setSelectedObject(relabeled?.object_id);
+                onUpdated(fresh);
+              }}
+            />
+          )}
 
           {selectedObject && (
             <section className="space-y-2 border-t border-border pt-4">

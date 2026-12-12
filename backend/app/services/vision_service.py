@@ -9,6 +9,8 @@ Nothing else in the application needs to change.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+
 from abc import ABC, abstractmethod
 
 from app.core.config import Settings
@@ -22,6 +24,9 @@ IGNORED_CLASSES = {"person"}
 # Worn items: never left sharp inside a blurred person.
 WEARABLE_ITEMS = {"glasses", "sunglasses", "watch", "headphones", "airpods"}
 
+
+# Async hook that may rename detections (see ItemRecognizer.refine).
+Refine = Callable[[bytes, list[DetectedObject]], Awaitable[list[DetectedObject]]]
 
 class VisionService(ABC):
     name: str = "base"
@@ -76,9 +81,16 @@ class VisionService(ABC):
                     relations.append(SpatialRelationship(subject=a.name, relation=relation, target=b.name))
         return relations
 
-    async def analyze_frame(self, image: bytes, *, include_demo: bool = False) -> VisionResult:
-        """Detect, drop people and low-confidence hits, and add coarse location wording."""
+    async def analyze_frame(
+        self, image: bytes, *, include_demo: bool = False, refine: Refine | None = None
+    ) -> VisionResult:
+        """Detect, drop people and low-confidence hits, and add coarse location wording.
+
+        `refine` (e.g. the user's item recognizer) may rename detections before
+        the confidence filter, so a recognized item isn't dropped as "weak"."""
         detections = await self.detect_objects(image)
+        if refine is not None:
+            detections = await refine(image, detections)
         objects = annotate_locations(
             [
                 d
@@ -113,7 +125,9 @@ class MockVisionService(VisionService):
     async def describe_scene(self, image: bytes) -> str | None:
         return None
 
-    async def analyze_frame(self, image: bytes, *, include_demo: bool = False) -> VisionResult:
+    async def analyze_frame(
+        self, image: bytes, *, include_demo: bool = False, refine: Refine | None = None
+    ) -> VisionResult:
         if not include_demo:
             return VisionResult(
                 provider=self.name,

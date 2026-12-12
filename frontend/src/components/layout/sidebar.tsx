@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Camera, Cctv, Images, LayoutDashboard, Search } from "lucide-react";
+import { Camera, Cctv, Images, LayoutDashboard, Search, Tag } from "lucide-react";
 import { useHealth } from "@/hooks/use-health";
 import { cn } from "@/lib/cn";
 import { StatusDot, type DotTone } from "@/components/ui/status-dot";
@@ -13,6 +13,7 @@ const NAV = [
   { href: "/camera", label: "Camera", icon: Camera },
   { href: "/cameras", label: "Cameras", icon: Cctv },
   { href: "/memories", label: "Memories", icon: Images },
+  { href: "/items", label: "My items", icon: Tag },
   { href: "/search", label: "Search", icon: Search },
 ] as const;
 
@@ -58,6 +59,14 @@ function BackendStatus() {
               : health.semantic_search === "not_loaded"
                 ? "loading"
                 : "keywords"}
+          </dd>
+          <dt>items</dt>
+          <dd className="text-right text-muted">
+            {health.item_recognition === "ready"
+              ? "recognizing"
+              : health.item_recognition === "not_loaded"
+                ? "loading"
+                : "off"}
           </dd>
           <dt>env</dt>
           <dd className="text-right text-muted">{health.environment}</dd>

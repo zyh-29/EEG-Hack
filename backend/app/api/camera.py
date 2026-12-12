@@ -58,7 +58,13 @@ async def capture(
     #    (mock does not analyze; see VisionResult.analyzed)
     result: VisionResult | None
     try:
-        result = await vision.analyze_frame(validated.data, include_demo=include_demo_detections)
+        recognizer = container.recognizer
+        refine = (
+            (lambda img, dets: recognizer.refine(user_id, img, dets)) if recognizer else None
+        )
+        result = await vision.analyze_frame(
+            validated.data, include_demo=include_demo_detections, refine=refine
+        )
     except Exception:
         logger.exception("Vision analysis failed for uploaded frame")
         result = None

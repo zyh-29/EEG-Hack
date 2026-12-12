@@ -232,6 +232,20 @@ class MemoryService:
                 pass
         return len(doomed)
 
+    def relabel_observation(self, user_id: str, observation_id: str, name: str) -> Row:
+        """The user says this sighting is `name` (correcting the detector)."""
+        obs = self.repos.observations.get(user_id, observation_id)
+        if not obs:
+            raise NotFoundError("Observation not found.")
+        target = self._get_or_create_object(
+            user_id, DetectedObject(name=name, confidence=1.0, source="manual")
+        )
+        if target["id"] != obs["object_id"]:
+            self.repos.observations.set_object(user_id, observation_id, target["id"])
+            self.repos.objects.touch(user_id, target["id"])
+            self.repos.objects.delete_orphans(user_id)
+        return obs
+
     # --- objects --------------------------------------------------------
     def list_objects(self, user_id: str) -> ObjectList:
         objects = self.repos.objects.list(user_id)

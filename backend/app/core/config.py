@@ -70,6 +70,8 @@ class Settings(BaseSettings):
     # disappearance) and to be blurred in stored frames.
     person_confidence: float = Field(default=0.3, ge=0.01, le=0.99)
     privacy_blur_people: bool = True
+    # Recognize the user's own items (My items) with DINOv2 image matching.
+    item_recognition: bool = True
     # Meaning-based search fallback with the local CLIP text model (yolo_world only).
     semantic_search: bool = True
     # Per-item overrides for small/hard objects: "airpods=0.15,keys=0.15"

@@ -142,7 +142,15 @@ export default function MemoriesPage() {
         </>
       )}
 
-      <MemoryDetail frame={selected} onClose={() => setSelected(null)} onDeleted={onDeleted} />
+      <MemoryDetail
+        frame={selected}
+        onClose={() => setSelected(null)}
+        onDeleted={onDeleted}
+        onUpdated={(f) => {
+          setSelected(f);
+          setFrames((prev) => prev.map((p) => (p.id === f.id ? f : p)));
+        }}
+      />
     </>
   );
 }

@@ -26,6 +26,15 @@ class SQLiteObservationRepository:
     def create_many(self, rows: list[Row]) -> list[Row]:
         return self.db.insert_many("observations", rows)
 
+    def get(self, user_id: str, observation_id: str) -> Row | None:
+        return self.db.fetch_one(f"{_SELECT_WITH_NAME} WHERE o.user_id = ? AND o.id = ?", (user_id, observation_id))
+
+    def set_object(self, user_id: str, observation_id: str, object_id: str) -> None:
+        self.db.execute(
+            "UPDATE observations SET object_id = ? WHERE user_id = ? AND id = ?",
+            (object_id, user_id, observation_id),
+        )
+
 
     def list_for_frames(self, user_id: str, frame_ids: list[str]) -> list[Row]:
         if not frame_ids:
@@ -85,6 +94,13 @@ class SupabaseObservationRepository(SupabaseTable):
         if not rows:
             return []
         return self.rows(self.table().insert(rows)) or rows
+
+    def get(self, user_id: str, observation_id: str) -> Row | None:
+        row = self.first(self.table().select("*").eq("user_id", user_id).eq("id", observation_id))
+        return self._with_names(user_id, [row])[0] if row else None
+
+    def set_object(self, user_id: str, observation_id: str, object_id: str) -> None:
+        self.run(self.table().update({"object_id": object_id}).eq("user_id", user_id).eq("id", observation_id))
 
 
     def list_for_frames(self, user_id: str, frame_ids: list[str]) -> list[Row]:

@@ -96,6 +96,24 @@ export interface SearchResponse {
   camera: SightingCamera | null;
 }
 
+/** One reference photo of an item the user taught Recall. */
+export interface ItemSample {
+  id: string;
+  image_url: string;
+  source: "photo" | "correction";
+  created_at: string;
+}
+
+export interface Item {
+  name: string;
+  samples: ItemSample[];
+}
+
+export interface ItemList {
+  status: "ready" | "not_loaded" | "error" | "disabled";
+  items: Item[];
+}
+
 /** A camera that saved memories (device_id null = manual captures). */
 export interface MemorySource {
   device_id: string | null;
@@ -127,6 +145,7 @@ export interface HealthResponse {
   vision_status: "not_loaded" | "loading" | "ready" | "error";
   vision_error: string | null;
   semantic_search: "off" | "not_loaded" | "ready" | "error";
+  item_recognition: "off" | "not_loaded" | "ready" | "error";
   dev_auth: boolean;
   errors: string[];
 }
