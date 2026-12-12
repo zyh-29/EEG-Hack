@@ -82,3 +82,15 @@ def test_no_token_and_no_dev_user(prod: TestClient) -> None:
 
 def test_health_stays_public(prod: TestClient) -> None:
     assert prod.get("/api/health").status_code == 200
+
+
+def test_inventory_needs_a_token_and_is_private(prod: TestClient) -> None:
+    alice, bob = bearer(token(str(uuid.uuid4()))), bearer(token(str(uuid.uuid4())))
+    zone = {"x": 0.1, "y": 0.1, "width": 0.5, "height": 0.5}
+    body = {"device_id": "aisle-3", "product": "Milk", "zone": zone}
+    assert prod.post("/api/inventory", json=body).status_code == 401
+    shelf_id = prod.post("/api/inventory", json=body, headers=alice).json()["id"]
+    assert len(prod.get("/api/inventory", headers=alice).json()["shelves"]) == 1
+    assert prod.get("/api/inventory", headers=bob).json()["shelves"] == []
+    assert prod.put(f"/api/inventory/{shelf_id}", json={"product": "x"}, headers=bob).status_code == 404
+    assert prod.delete(f"/api/inventory/{shelf_id}", headers=bob).status_code == 404

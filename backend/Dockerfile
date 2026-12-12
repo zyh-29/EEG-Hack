@@ -35,7 +35,8 @@ RUN pip install --user -r requirements-vision.txt \
 COPY --chown=user app ./app
 COPY --chown=user scripts ./scripts
 
-# Download every model at build time (YOLO-World x, CLIP, DINOv2: ~570 MB) so a
+# Download every model at build time (YOLO-World x, CLIP, DINOv2, Depth
+# Anything 3: ~700 MB) so a
 # restart doesn't fetch them again and the first request isn't slow.
 RUN python scripts/warm_models.py
 

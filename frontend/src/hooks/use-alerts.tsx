@@ -5,10 +5,18 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { BellRing, X } from "lucide-react";
 import { api } from "@/services/api";
-import type { AlertEvent } from "@/types";
+import type { AlertEvent, StockEvent } from "@/types";
 
 const POLL_MS = 5000;
 const TOAST_MS = 15000;
+
+interface Toast {
+  id: string;
+  text: string;
+  at: string;
+  href: string;
+  link: string;
+}
 
 interface AlertsValue {
   rules: string[];
@@ -31,36 +39,64 @@ function describe(e: AlertEvent): string {
     : `Your ${e.object_name} moved on ${where}${e.location ? ` to ${e.location}` : ""}.`;
 }
 
+const itemToast = (e: AlertEvent): Toast => ({
+  id: e.id,
+  text: describe(e),
+  at: e.at,
+  href: `/search?q=${encodeURIComponent(`where is my ${e.object_name}`)}`,
+  link: "Where is it now?",
+});
+
+/** Restocks are only listed on the Inventory page, not announced. */
+const stockToasts = (events: StockEvent[]): Toast[] =>
+  events
+    .filter((e) => e.status !== "ok")
+    .map((e) => ({
+      id: e.id,
+      text: e.status === "empty" ? `${e.product} is out of stock.` : `${e.product} is running low (about ${e.level}% left).`,
+      at: e.at,
+      href: "/inventory",
+      link: "Open inventory",
+    }));
+
 /**
- * Polls the alert feed while the app is open (not on camera stations) and shows
+ * Polls the alert feeds (items and stock) while the app is open (not on camera stations) and shows
  * a toast, plus a system notification when the tab is in the background.
  */
 export function AlertsProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const isStation = pathname.startsWith("/station");
   const [rules, setRules] = useState<string[]>([]);
-  const [toasts, setToasts] = useState<AlertEvent[]>([]);
+  const [toasts, setToasts] = useState<Toast[]>([]);
   const cursor = useRef<string | null>(null);
+  const stockCursor = useRef<string | null>(null);
 
   useEffect(() => {
     if (isStation) return;
     let alive = true;
-    const poll = async () => {
-      try {
-        const feed = await api.alertEvents(cursor.current);
-        if (!alive) return;
-        setRules(feed.rules);
-        cursor.current = feed.cursor ?? cursor.current;
-        if (feed.events.length) {
-          setToasts((t) => [...feed.events, ...t].slice(0, 5));
-          if (document.hidden && "Notification" in window && Notification.permission === "granted") {
-            for (const e of feed.events) new Notification("Recall", { body: describe(e), tag: e.id });
-          }
-        }
-      } catch {
-        // Backend down: the sidebar already says so; try again next tick.
+    const show = (fresh: Toast[]) => {
+      if (!fresh.length) return;
+      setToasts((t) => [...fresh, ...t].slice(0, 5));
+      if (document.hidden && "Notification" in window && Notification.permission === "granted") {
+        for (const t of fresh) new Notification("Recall", { body: t.text, tag: t.id });
       }
     };
+    const pollItems = async () => {
+      const feed = await api.alertEvents(cursor.current);
+      if (!alive) return;
+      setRules(feed.rules);
+      cursor.current = feed.cursor ?? cursor.current;
+      show(feed.events.map(itemToast));
+    };
+    const pollStock = async () => {
+      const since = stockCursor.current;
+      const feed = await api.stockEvents(since);
+      if (!alive) return;
+      stockCursor.current = feed.cursor ?? since;
+      if (since) show(stockToasts(feed.events)); // the first poll only finds the starting point
+    };
+    // Backend down: the sidebar already says so; try again next tick.
+    const poll = () => Promise.allSettled([pollItems(), pollStock()]);
     void poll();
     const t = setInterval(() => void poll(), POLL_MS);
     return () => {
@@ -106,11 +142,11 @@ export function AlertsProvider({ children }: { children: ReactNode }) {
             <div key={e.id} className="animate-fade-in flex gap-3 rounded-lg border border-amber-500/30 bg-surface p-3 shadow-lg">
               <BellRing className="mt-0.5 size-4 shrink-0 text-amber-400" />
               <div className="min-w-0 flex-1">
-                <p className="text-sm text-fg">{describe(e)}</p>
+                <p className="text-sm text-fg">{e.text}</p>
                 <p className="mt-1 flex gap-3 text-[11px]">
                   <span className="text-subtle">{new Date(e.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span>
-                  <Link href={`/search?q=${encodeURIComponent(`where is my ${e.object_name}`)}`} className="text-accent hover:underline">
-                    Where is it now?
+                  <Link href={e.href} className="text-accent hover:underline">
+                    {e.link}
                   </Link>
                 </p>
               </div>

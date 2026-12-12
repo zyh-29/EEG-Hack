@@ -5,15 +5,21 @@ import type {
   CaptureResponse,
   Frame,
   HealthResponse,
+  Inventory,
   ItemList,
   ItemSample,
   MemoryPage,
   MemorySource,
   ObjectHistory,
   ObjectList,
+  PhotoKind,
   SearchResponse,
+  Shelf,
+  SpaceState,
   Stats,
+  StockEvents,
   WatchFrameResponse,
+  Zone,
 } from "@/types";
 
 // Empty = same origin: requests go to /api/* and Next proxies them to the
@@ -65,12 +71,16 @@ export function withToken(url: string): string {
 
 const UNREACHABLE = `Cannot reach the backend${API_URL ? ` at ${API_URL}` : ""}. Is it running on port 8000?`;
 
+function authFetch(path: string, init?: RequestInit): Promise<Response> {
+  const headers = new Headers(init?.headers);
+  if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
+  return fetch(`${API_URL}${path}`, { cache: "no-store", ...init, headers });
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
-    const headers = new Headers(init?.headers);
-    if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
-    res = await fetch(`${API_URL}${path}`, { cache: "no-store", ...init, headers });
+    res = await authFetch(path, init);
   } catch {
     throw new ApiError(UNREACHABLE, 0);
   }
@@ -109,6 +119,30 @@ export const api = {
     request<void>(`/api/alerts/rules/${encodeURIComponent(name)}`, { method: "PUT" }),
   removeAlertRule: (name: string) =>
     request<void>(`/api/alerts/rules/${encodeURIComponent(name)}`, { method: "DELETE" }),
+
+  // Inventory (shelf areas and how full they are)
+  inventory: () => request<Inventory>("/api/inventory"),
+  addShelf: (shelf: { device_id: string; product: string; zone: Zone; low_at: number }) =>
+    request<Shelf>("/api/inventory", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(shelf),
+    }),
+  editShelf: (id: string, values: { product: string; low_at: number }) =>
+    request<Shelf>(`/api/inventory/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(values),
+    }),
+  deleteShelf: (id: string) => request<void>(`/api/inventory/${id}`, { method: "DELETE" }),
+  /** Use the camera's current view as the shelf's full or empty photo. */
+  takeShelfPhoto: (id: string, kind: PhotoKind) =>
+    request<Shelf>(`/api/inventory/${id}/photos/${kind}`, { method: "POST" }),
+  shelfPhotoUrl: (id: string, kind: PhotoKind, version: string | number) =>
+    withToken(`${API_URL}/api/inventory/${id}/photos/${kind}?v=${encodeURIComponent(String(version))}`),
+  /** Without `since`: the latest events. With it: only newer ones. */
+  stockEvents: (since?: string | null) =>
+    request<StockEvents>(`/api/inventory/events${since ? `?since=${encodeURIComponent(since)}` : ""}`),
 
   // My items (recognizing the user's own things)
   listItems: () => request<ItemList>("/api/items"),
@@ -165,7 +199,19 @@ export const api = {
   /** `version` busts the browser cache when the preview changes. */
   cameraPreviewUrl: (deviceId: string, version: string | number) =>
     withToken(`${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/preview?v=${encodeURIComponent(String(version))}`),
-  /** Newest frame for the live view (people blurred), or null if the camera hasn't sent one. */
+
+  /** One current frame (people blurred). */
+  cameraLiveUrl: (deviceId: string, version: string | number) =>
+    withToken(`${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/live?v=${encodeURIComponent(String(version))}`),
+
+  // 3D space (polling the state keeps the model updating)
+  spaceState: () => request<SpaceState>("/api/space"),
+  spaceSurface: async (): Promise<{ version: number; data: ArrayBuffer }> => {
+    const res = await authFetch("/api/space/surface");
+    if (!res.ok) throw new ApiError(UNREACHABLE, res.status);
+    return { version: Number(res.headers.get("X-Map-Version") ?? 0), data: await res.arrayBuffer() };
+  },
+  resetSpace: () => request<void>("/api/space", { method: "DELETE" }),
 
   resetWatch: (deviceId: string) =>
     request<void>(`/api/watch/state?device_id=${encodeURIComponent(deviceId)}`, { method: "DELETE" }),

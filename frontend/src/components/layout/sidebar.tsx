@@ -3,11 +3,13 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  Box,
   Camera,
   Cctv,
   Images,
   LayoutDashboard,
   LogOut,
+  Package,
   Search,
   Tag,
 } from "lucide-react";
@@ -21,6 +23,8 @@ const NAV = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
   { href: "/camera", label: "Camera", icon: Camera },
   { href: "/cameras", label: "Cameras", icon: Cctv },
+  { href: "/inventory", label: "Inventory", icon: Package },
+  { href: "/space", label: "3D space", icon: Box },
   { href: "/memories", label: "Memories", icon: Images },
   { href: "/items", label: "My items", icon: Tag },
   { href: "/search", label: "Search", icon: Search },

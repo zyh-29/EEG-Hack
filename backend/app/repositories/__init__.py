@@ -14,12 +14,14 @@ from app.repositories.alert_rule_repository import (
 from app.repositories.base import (
     AlertRuleRepository,
     FrameRepository,
+    InventoryRepository,
     ObjectRepository,
     ObservationRepository,
     ItemSampleRepository,
     SearchHistoryRepository,
 )
 from app.repositories.frame_repository import SQLiteFrameRepository, SupabaseFrameRepository
+from app.repositories.inventory_repository import SQLiteInventoryRepository, SupabaseInventoryRepository
 from app.repositories.item_sample_repository import (
     SQLiteItemSampleRepository,
     SupabaseItemSampleRepository,
@@ -44,6 +46,7 @@ class Repositories:
     searches: SearchHistoryRepository
     items: ItemSampleRepository
     alerts: AlertRuleRepository
+    inventory: InventoryRepository
     ping: Callable[[], None]
 
 
@@ -57,6 +60,7 @@ def build_repositories(settings: Settings) -> Repositories:
             searches=SQLiteSearchHistoryRepository(db),
             items=SQLiteItemSampleRepository(db),
             alerts=SQLiteAlertRuleRepository(db),
+            inventory=SQLiteInventoryRepository(db),
             ping=db.ping,
         )
 
@@ -72,5 +76,6 @@ def build_repositories(settings: Settings) -> Repositories:
         searches=SupabaseSearchHistoryRepository(client),
         items=SupabaseItemSampleRepository(client),
         alerts=SupabaseAlertRuleRepository(client),
+        inventory=SupabaseInventoryRepository(client),
         ping=ping,
     )

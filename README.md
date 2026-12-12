@@ -2,6 +2,7 @@
 
 **A search engine for the physical world.** A camera watches a space. When something is put down, picked up or moved, Recall saves a snapshot and remembers where each item is. Later you ask "where are my keys?" and it shows you the last place it saw them, with the photo.
 
+- Stores can use the same cameras for **inventory**: mark shelves on a camera's view and Recall tells you what is running low.
 - Detection runs on your own machine with YOLO-World, an open-vocabulary object detector. No cloud AI is used and nothing is sent anywhere.
 - People are detected so they aren't counted as objects, and they are **blurred in every saved image**.
 - Storage is local SQLite plus image files by default, or Supabase.
@@ -114,6 +115,49 @@ cd backend && caffeinate -is .venv/bin/uvicorn app.main:app --host 127.0.0.1 --p
 
 Only changes are stored, so a quiet room uses almost no disk. Each camera is re-checked every 5 minutes (`WATCH_HEARTBEAT_SECONDS`). After a backend restart, each camera's first frame becomes its new baseline.
 
+## Inventory (know what to restock)
+
+Recall watches store shelves through your cameras and tells you when a product runs low or runs out.
+
+1. Fix a camera in place so it sees the shelf, and start it (**Cameras**).
+2. Open **Inventory → Add shelf**, drag a box around one product's place, name it and choose when it counts as low (30% full by default).
+3. Take two photos from that card, in any order: one with the shelf **full**, one with it **empty**.
+
+Each shelf then shows how full it is. Anything low or empty appears under **Restock now**, and every open Recall page shows an alert (a system notification if the tab is in the background).
+
+```
+newest frame per camera (every 2 s) ──▶ shelf changed? ──▶ someone in front? ──▶ DINOv2: each patch looks
+                                         no: skip           yes: wait             like the product or the empty shelf?
+                                              ──▶ level ──▶ 3 readings agree ──▶ ok / low / empty + alert
+```
+
+- **No false alarms from shoppers:** nothing is measured while a person stands in front, and one odd reading never changes a status.
+- **Moved camera:** if the camera no longer sees the shelf, the card says so instead of reporting "empty".
+- **It is a level, not a count.** A camera sees only the front row. Exact stock needs your sales and delivery data.
+- **Accuracy:** 3% average error (8% at the 90th percentile) on 600 test images made from real shelf photos with a known number of products removed. It hasn't been measured in a real store yet.
+- **Stored:** the two shelf photos (only the marked area, never with a person in front), the level and a log of changes.
+
+Supabase users: apply `supabase/migrations/20261212000006_inventory.sql` first.
+
+## 3D space (a live model of your surroundings)
+
+Open **3D space** in the sidebar while at least one camera is watching. Recall turns the camera footage into one 3D model, in the style of a car's Autopilot display: scanned surfaces, clean models for furniture and items, and plain figures for people with their walking direction.
+
+- **One camera** is enough. Walk around with a phone and the model grows as it sees more.
+- **Several cameras** are matched into the same model when their views overlap; an object both see appears once. A camera that shares no view with the others is listed as **Not matched** instead of being placed at a guess.
+- **Viewpoints:** orbit freely, look from the top, or look through any placed camera. **Surfaces:** plain model, real colors, or objects only.
+- Click an object to see which cameras see it, its rough size, and its memories. Things no camera sees right now stay, faded, where they were last seen.
+
+```
+newest image per camera ──▶ YOLO-World (items + furniture + people)
+          └──▶ Depth Anything 3: depth + camera poses ──▶ align to the map ──▶ verify the match
+                                                  ──▶ place objects in 3D ──▶ merge across cameras ──▶ track
+```
+
+The first visit downloads the geometry model (Depth Anything 3 Small, Apache 2.0, 137 MB, checksum-verified). It all runs on your machine, only while the page is open, and nothing is stored. People are cut out of the scanned surfaces. Turn the feature off with `SPACE_3D=false`.
+
+**How accurate is it?** Measured against ground truth on two TUM RGB-D office sequences with one walking camera: camera position typically 5-10 cm off (median) over 2-5 m, sizes and distances within about 20%, 91-99% of images placed. Unrelated rooms were never matched in 147 tries. It is weaker when a phone walks far from a fixed camera: on a fast out-and-back walk only 62% of its images were placed, and the rest of the time it shows as Not matched. Sizes come from recognized things of known size (laptops, mugs, keyboards), so with none in view the scale is only a guess, and the page says so. Keep views overlapping, well lit and steady.
+
 ## Teaching Recall your own items (My items)
 
 The detector knows generic classes ("phone", "computer mouse") and often guesses wrong on small or similar-looking things: an AirPods case gets called a mouse, a white phone a book. **My items** fixes that for the things you actually lose:
@@ -209,6 +253,8 @@ supabase db push
 | `SUPABASE_SECRET_KEY` | **secret** | the project's service role / secret key |
 | `FRONTEND_URL` | variable | your Vercel URL(s), comma-separated |
 | `WATCH_RETENTION_DAYS` | variable | e.g. `7` |
+| `STOCK_CHECK_SECONDS` | variable | `5` (Inventory; saves the small CPU some work) |
+| `SPACE_3D` | variable | `false` if live detection gets slow: the 3D page is heavy without a GPU |
 
 Then publish the committed backend code (never `.env`, `data/` or models):
 

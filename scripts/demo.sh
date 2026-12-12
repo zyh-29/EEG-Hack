@@ -59,7 +59,7 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 [ -n "$up" ] || fail "the website did not start." "$LOGS/frontend.log"
-for page in "" station cameras memories items search; do # compile now, not on stage
+for page in "" station cameras inventory space memories items search; do # compile now, not on stage
   code="$(curl -sk -m 60 -o /dev/null -w '%{http_code}' "https://127.0.0.1:3000/$page")"
   [ "$code" = 200 ] || fail "page /$page answered $code." "$LOGS/frontend.log"
 done

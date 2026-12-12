@@ -13,10 +13,13 @@ from dataclasses import dataclass, field
 from app.core.config import Settings
 from app.core.errors import ConfigurationError
 from app.repositories import Repositories, build_repositories
+from app.services.inventory_service import InventoryService
 from app.services.llm_service import LLMService, build_llm_service
 from app.services.memory_service import MemoryService
 from app.services.item_recognizer import ItemRecognizer
 from app.services.search_service import SearchService
+from app.services.space.geometry_model import GeometryModel
+from app.services.space.space_service import SCENE_CLASSES, SpaceService
 from app.services.storage_service import StorageService, build_storage_service
 from app.services.text_matcher import TextMatcher
 from app.services.vision_service import VisionService, build_vision_service
@@ -36,6 +39,8 @@ class Container:
     search: SearchService | None = None
     recognizer: ItemRecognizer | None = None
     watch: WatchService | None = None
+    space: SpaceService | None = None
+    inventory: InventoryService | None = None
     matcher: TextMatcher | None = None
     config_errors: list[str] = field(default_factory=list)
 
@@ -48,6 +53,16 @@ class Container:
         if self.watch is None:
             raise ConfigurationError("; ".join(self.config_errors) or "Storage is not configured.")
         return self.watch
+
+    def require_space(self) -> SpaceService:
+        if self.space is None:
+            raise ConfigurationError("; ".join(self.config_errors) or "Storage is not configured.")
+        return self.space
+
+    def require_inventory(self) -> InventoryService:
+        if self.inventory is None:
+            raise ConfigurationError("; ".join(self.config_errors) or "Storage is not configured.")
+        return self.inventory
 
     def require_search(self) -> SearchService:
         if self.search is None:
@@ -80,7 +95,22 @@ def build_container(settings: Settings) -> Container:
         if settings.vision_mode == "yolo_world" and settings.item_recognition:
             container.recognizer = ItemRecognizer(container.repos, settings.vision_device)
             container.watch.recognizer = container.recognizer
+        container.space = _build_space(settings, container)
+        container.inventory = InventoryService(
+            settings, container.repos, container.storage, container.watch, container.vision, container.recognizer
+        )
         container.search = SearchService(container.memory, container.llm, container.watch)
     else:
         logger.warning("Running without storage: %s", container.config_errors)
     return container
+
+
+def _build_space(settings: Settings, container: Container) -> SpaceService:
+    vision = model = None
+    if settings.vision_mode == "yolo_world" and settings.space_3d:
+        # Its own detector instance: a wider vocabulary (furniture) than Watch mode,
+        # which must not start saving memories about chairs. Loaded on first use.
+        classes = f"{settings.vision_classes},{SCENE_CLASSES}"
+        vision = build_vision_service(settings.model_copy(update={"vision_classes": classes}))
+        model = GeometryModel(settings.vision_models_dir, settings.vision_device)
+    return SpaceService(settings, container.watch, vision, model, container.recognizer)
