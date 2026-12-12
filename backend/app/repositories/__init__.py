@@ -7,7 +7,12 @@ from dataclasses import dataclass
 
 from app.core.config import Settings
 from app.core.supabase import get_supabase_client
+from app.repositories.alert_rule_repository import (
+    SQLiteAlertRuleRepository,
+    SupabaseAlertRuleRepository,
+)
 from app.repositories.base import (
+    AlertRuleRepository,
     FrameRepository,
     ObjectRepository,
     ObservationRepository,
@@ -38,6 +43,7 @@ class Repositories:
     observations: ObservationRepository
     searches: SearchHistoryRepository
     items: ItemSampleRepository
+    alerts: AlertRuleRepository
     ping: Callable[[], None]
 
 
@@ -50,6 +56,7 @@ def build_repositories(settings: Settings) -> Repositories:
             observations=SQLiteObservationRepository(db),
             searches=SQLiteSearchHistoryRepository(db),
             items=SQLiteItemSampleRepository(db),
+            alerts=SQLiteAlertRuleRepository(db),
             ping=db.ping,
         )
 
@@ -64,5 +71,6 @@ def build_repositories(settings: Settings) -> Repositories:
         observations=SupabaseObservationRepository(client),
         searches=SupabaseSearchHistoryRepository(client),
         items=SupabaseItemSampleRepository(client),
+        alerts=SupabaseAlertRuleRepository(client),
         ping=ping,
     )

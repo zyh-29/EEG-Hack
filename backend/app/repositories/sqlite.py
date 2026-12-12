@@ -88,6 +88,14 @@ CREATE TABLE IF NOT EXISTS item_samples (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_item_samples_user ON item_samples (user_id, lower(name));
+
+CREATE TABLE IF NOT EXISTS alert_rules (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_alert_rules_user_name ON alert_rules (user_id, lower(name));
 """
 
 JSON_COLUMNS = {"metadata", "nearby_objects", "bounding_box", "related_observation_ids", "embedding"}

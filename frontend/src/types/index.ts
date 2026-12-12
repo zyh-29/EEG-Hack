@@ -96,6 +96,25 @@ export interface SearchResponse {
   camera: SightingCamera | null;
 }
 
+/** An alerted item moved or disappeared on a camera. */
+export interface AlertEvent {
+  id: string;
+  object_name: string;
+  kind: "disappeared" | "moved";
+  location: string | null;
+  previous_location: string | null;
+  camera_name: string | null;
+  location_name: string | null;
+  frame_id: string;
+  at: string;
+}
+
+export interface AlertFeed {
+  rules: string[];
+  events: AlertEvent[];
+  cursor: string | null;
+}
+
 /** One reference photo of an item the user taught Recall. */
 export interface ItemSample {
   id: string;

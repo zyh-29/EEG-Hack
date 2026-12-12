@@ -392,3 +392,26 @@ def test_memories_can_be_filtered_by_camera(watch_env, make_image: Img) -> None:
     assert sources["cam-b"]["name"] == "Hall CCTV"
     assert sources[None]["frames"] == 1  # manual captures
     assert client.get("/api/memories?device=bad id!").status_code == 422
+
+
+def test_alerts_for_watched_item_disappearing(watch_env, make_image: Img) -> None:
+    client, vision = watch_env
+    assert client.put("/api/alerts/rules/Wallet").status_code == 204
+    assert client.get("/api/alerts/rules").json() == ["wallet"]
+
+    vision.detections = [det("wallet", 0.1, 0.6), det("laptop", 0.5, 0.3)]
+    send(client, make_image(box=(20, 140)))
+    cursor = client.get("/api/alerts/events").json()["cursor"]  # baseline: no replay
+    assert cursor is not None
+
+    vision.detections = [det("laptop", 0.5, 0.3)]  # wallet taken
+    send(client, make_image(box=(230, 30)))
+    send(client, make_image(box=(230, 30)))
+    feed = client.get("/api/alerts/events", params={"since": cursor}).json()
+    assert [(e["object_name"], e["kind"]) for e in feed["events"]] == [("wallet", "disappeared")]
+    assert feed["events"][0]["location_name"] == "Desk"
+    # Polling again from the new cursor returns nothing new.
+    assert client.get("/api/alerts/events", params={"since": feed["cursor"]}).json()["events"] == []
+
+    assert client.delete("/api/alerts/rules/wallet").status_code == 204
+    assert client.get("/api/alerts/rules").json() == []

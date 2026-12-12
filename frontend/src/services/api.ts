@@ -1,4 +1,5 @@
 import type {
+  AlertFeed,
   CameraList,
   CaptureInput,
   CaptureResponse,
@@ -78,6 +79,14 @@ export const api = {
       `/api/memories?limit=${limit}&offset=${offset}${device ? `&device=${encodeURIComponent(device)}` : ""}`,
     ),
   memorySources: () => request<MemorySource[]>("/api/memories/sources"),
+
+  // Alerts (an item moved or disappeared)
+  alertEvents: (since?: string | null) =>
+    request<AlertFeed>(`/api/alerts/events${since ? `?since=${encodeURIComponent(since)}` : ""}`),
+  addAlertRule: (name: string) =>
+    request<void>(`/api/alerts/rules/${encodeURIComponent(name)}`, { method: "PUT" }),
+  removeAlertRule: (name: string) =>
+    request<void>(`/api/alerts/rules/${encodeURIComponent(name)}`, { method: "DELETE" }),
 
   // My items (recognizing the user's own things)
   listItems: () => request<ItemList>("/api/items"),

@@ -11,6 +11,7 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/state";
 import { titleCase } from "@/lib/format";
+import { AlertToggle } from "@/components/ui/alert-toggle";
 import type { Item, ItemList } from "@/types";
 
 const GOOD_SAMPLE_COUNT = 3;
@@ -153,6 +154,7 @@ function ItemCard({
         </Badge>
         {n > 0 && n < GOOD_SAMPLE_COUNT && <span className="text-[11px] text-subtle">add {GOOD_SAMPLE_COUNT - n} more</span>}
         <div className="ml-auto flex gap-1">
+          <AlertToggle name={item.name} compact />
           {!open && (
             <Button size="sm" icon={<ImagePlus className="size-3.5" />} onClick={onOpen}>
               Add photos
