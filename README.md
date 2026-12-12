@@ -148,7 +148,11 @@ Set `VISION_MODE=mock` to run without the detector and its 1 GB install. Only ma
 ## Storage modes
 
 - **`STORAGE_MODE=local`** (default): SQLite at `backend/data/recall.db`, with images under `backend/data/frames/`. Delete that folder to start fresh.
-- **`STORAGE_MODE=supabase`**: set `SUPABASE_URL` and `SUPABASE_SECRET_KEY` (Supabase dashboard → Project Settings → API Keys → secret key) and create the `recall-frames` storage bucket. The secret key is used **only by the backend**; never put it in the frontend.
+- **`STORAGE_MODE=supabase`**: Supabase Postgres plus Storage.
+  1. In the Supabase dashboard **SQL Editor**, run the files in `supabase/migrations/` in order. With the Supabase CLI, run `supabase db push` instead. They create the tables, indexes, the `updated_at` trigger, owner-only row-level-security policies, and the private `recall-frames` bucket.
+  2. Set `SUPABASE_URL` and `SUPABASE_SECRET_KEY` in `backend/.env` (dashboard → Project Settings → API Keys → secret key), then `STORAGE_MODE=supabase`.
+
+  The secret key is used **only by the backend**; never put it in the frontend. Images stay private, and the browser gets short-lived signed URLs. The migrations were checked against Postgres 17 (re-runnable; cross-user links and other users' rows rejected). `user_id` isn't tied to `auth.users` yet, because there's no login. The first migration explains how to add that.
 
 ## Tests and checks
 
