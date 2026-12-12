@@ -1,37 +1,20 @@
 "use client";
 
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useState, type FormEvent } from "react";
 import Link from "next/link";
-import { LogoMark } from "@/components/layout/logo";
 import { Button } from "@/components/ui/button";
 import { authMessage, emailProblem, messageForCode, newPasswordProblem } from "@/lib/auth";
 import { linkErrorCode, supabase } from "@/lib/supabase";
 import { AppleButton } from "./apple-button";
 import { EmailField, EmailHint, FieldGroup, FormError, PasswordField } from "./fields";
 import { ResetSheet } from "./reset-sheet";
-import { SignUpSheet } from "./sign-up-sheet";
-
-function Screen({ title, subtitle, children, footer }: { title: string; subtitle: string; children: ReactNode; footer?: ReactNode }) {
-  return (
-    <main className="flex min-h-dvh flex-col items-center px-5 pt-[max(env(safe-area-inset-top),2rem)] pb-[max(env(safe-area-inset-bottom),1.25rem)]">
-      <div className="my-auto w-full max-w-sm space-y-8 py-6">
-        <div className="text-center">
-          <LogoMark className="mx-auto mb-5 size-18" />
-          <h1 className="text-[1.75rem] leading-tight font-bold tracking-tight">{title}</h1>
-          <p className="mt-1.5 text-sm text-subtle">{subtitle}</p>
-        </div>
-        {children}
-      </div>
-      {footer}
-    </main>
-  );
-}
+import { Screen } from "./screen";
 
 export function SignIn({ notice }: { notice: string | null }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
-  const [sheet, setSheet] = useState<"signup" | "reset" | null>(null);
+  const [resetting, setResetting] = useState(false);
   const [error, setError] = useState<string | null>(linkErrorCode ? messageForCode(linkErrorCode) : null);
 
   const submit = async (e: FormEvent) => {
@@ -74,18 +57,17 @@ export function SignIn({ notice }: { notice: string | null }) {
           </Button>
           <AppleButton verb="Sign in" onError={setError} />
         </div>
-        <Button variant="ghost" className="w-full" onClick={() => setSheet("reset")}>
+        <Button variant="ghost" className="w-full" onClick={() => setResetting(true)}>
           Forgot password?
         </Button>
       </form>
-      <div className="border-t border-border pt-6 text-center">
-        <p className="mb-3 text-sm text-subtle">New to Recall?</p>
-        <Button className="w-full" onClick={() => setSheet("signup")}>
-          Create Account
-        </Button>
-      </div>
-      <SignUpSheet open={sheet === "signup"} onClose={() => setSheet(null)} email={email} />
-      <ResetSheet open={sheet === "reset"} onClose={() => setSheet(null)} email={email} />
+      <p className="border-t border-border pt-4 text-center text-sm text-subtle">
+        Don’t have an account?{" "}
+        <Link href="/signup" className="inline-flex min-h-11 items-center font-medium text-accent">
+          Sign Up
+        </Link>
+      </p>
+      <ResetSheet open={resetting} onClose={() => setResetting(false)} email={email} />
     </Screen>
   );
 }

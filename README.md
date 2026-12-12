@@ -245,7 +245,7 @@ In the Supabase dashboard:
 - **Authentication → Emails → SMTP:** connect your own email sender. Supabase's built-in one only delivers to members of your Supabase organization, a few messages an hour.
 - **Authentication → Sign In / Providers → Apple:** the Sign in with Apple button appears in Recall once this is on (needs an Apple Developer account).
 
-For an App Store version, the app already has in-app account deletion, a privacy page at `/privacy`, password AutoFill and sign-up that asks only for an email and password. Still to do for a submission: contact details on the privacy page, a demo account for App Review, revoking Apple's token when an account that uses Sign in with Apple is deleted, and memberships sold in the app, which must follow Apple's in-app purchase rules.
+For an App Store version, the app already has in-app account deletion, a privacy page at `/privacy`, password AutoFill and sign-up that asks only for a name, email and password. Still to do for a submission: contact details on the privacy page, a demo account for App Review, revoking Apple's token when an account that uses Sign in with Apple is deleted, and memberships sold in the app, which must follow Apple's in-app purchase rules.
 
 ## Deploying (free)
 

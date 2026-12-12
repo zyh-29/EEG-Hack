@@ -34,7 +34,7 @@ function System({ health }: { health: HealthResponse }) {
 export default function MorePage() {
   const { health, loading } = useHealth();
   const { status } = usePlan();
-  const { enabled, email } = useAuth();
+  const { enabled, name, email } = useAuth();
   const isLocked = useLocked();
   return (
     <div className="mx-auto max-w-2xl">
@@ -52,7 +52,7 @@ export default function MorePage() {
         </ListGroup>
 
         <ListGroup title="Account">
-          {enabled && <ListRow href="/account" icon={CircleUserRound} label={email ?? "Account"} />}
+          {enabled && <ListRow href="/account" icon={CircleUserRound} label={name ?? email ?? "Account"} />}
           {ACCOUNT.map((n) => (
             <ListRow key={n.href} href={n.href} icon={n.icon} label={n.label} value={status?.enforced ? status.plan.name : undefined} />
           ))}
