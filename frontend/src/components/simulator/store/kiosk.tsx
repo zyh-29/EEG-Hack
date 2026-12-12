@@ -1,0 +1,294 @@
+"use client";
+
+import { use, useEffect, useMemo, useRef, useState } from "react";
+import { browser } from "react-dom";
+import Link from "next/link";
+import { ChevronLeft, MapPin, Search, X } from "lucide-react";
+import { cn } from "@/lib/cn";
+import { buildGrid, productIndex, routeToProduct, type ProductInfo } from "./engine";
+import { aisleCode, aisleName, aislePlace, deptName, LAYOUT_KEY, loadLayout, loadStock, STOCK_KEY, type StoreLayout } from "./layout";
+import { drawFloor, drawRoute, readTheme } from "./render";
+import { searchProducts } from "./search";
+
+const SUGGESTIONS = ["Milk", "Earbuds", "Batteries", "Coffee", "Towels", "Lego", "Ibuprofen", "Jeans"];
+const IDLE_MS = 90_000;
+
+function MiniMap({
+  layout,
+  stock,
+  info,
+}: {
+  layout: StoreLayout;
+  stock: Record<string, number> | null;
+  info: ProductInfo | null;
+}) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const route = useMemo(() => (info ? routeToProduct(layout, buildGrid(layout), info) : null), [layout, info]);
+  const stockRef = useRef(stock);
+  useEffect(() => {
+    stockRef.current = stock;
+  });
+
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!wrap || !canvas || !ctx) return;
+    let raf = 0;
+    const theme = readTheme(wrap);
+    const frame = (now: number) => {
+      raf = requestAnimationFrame(frame);
+      const dpr = window.devicePixelRatio || 1;
+      const w = wrap.clientWidth;
+      const h = Math.round((w * layout.h) / layout.w);
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+        canvas.style.height = `${h}px`;
+      }
+      const cell = w / layout.w;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const s = stockRef.current;
+      drawFloor(ctx, layout, {
+        cell,
+        theme,
+        stock: s ? (id) => s[id] ?? 0 : undefined,
+        showCameras: false,
+        highlight: info ? { shelfId: info.shelf.id, section: info.section - 1 } : null,
+        dimOthers: !!info,
+      });
+      if (route) drawRoute(ctx, route, cell, theme, now / 1000);
+      else {
+        // "You are here" at the entrance.
+        const door = layout.doors.find((d) => d.kind === "entrance");
+        if (door) {
+          ctx.beginPath();
+          ctx.arc((door.x + door.w / 2) * cell, (layout.h - 0.5) * cell, Math.max(6, cell * 0.45), 0, Math.PI * 2);
+          ctx.fillStyle = theme.success;
+          ctx.fill();
+        }
+      }
+    };
+    raf = requestAnimationFrame(frame);
+    const onVis = () => {
+      cancelAnimationFrame(raf);
+      if (!document.hidden) raf = requestAnimationFrame(frame);
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [layout, info, route]);
+
+  return (
+    <div ref={wrapRef} className="w-full overflow-hidden rounded-2xl">
+      <canvas ref={canvasRef} className="block w-full" role="img" aria-label="Store map with the way to the item" />
+    </div>
+  );
+}
+
+function stockLabel(n: number) {
+  if (n <= 0) return { text: "Out of stock", tone: "bg-danger/12 text-danger" };
+  if (n <= 3) return { text: `Only ${n} left`, tone: "bg-warning/12 text-warning" };
+  return { text: "In stock", tone: "bg-success/12 text-success" };
+}
+
+export function StoreKiosk() {
+  use(browser("The kiosk reads the store layout saved in this browser."));
+
+  const [layout, setLayout] = useState<StoreLayout>(() => loadLayout());
+  const [stock, setStock] = useState<Record<string, number> | null>(() => loadStock());
+  const [query, setQuery] = useState("");
+  const [picked, setPicked] = useState<string | null>(null);
+  const [touched, setTouched] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  // Live stock (and layout edits) from the simulator running in another tab.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === STOCK_KEY) setStock(loadStock());
+      if (e.key === LAYOUT_KEY || e.key === null) setLayout(loadLayout());
+    };
+    window.addEventListener("storage", onStorage);
+    const t = setInterval(() => setStock(loadStock()), 4000);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      clearInterval(t);
+    };
+  }, []);
+
+  // Back to the start screen when nobody has touched it for a while.
+  useEffect(() => {
+    if (!query && !picked) return;
+    const t = setTimeout(() => {
+      setQuery("");
+      setPicked(null);
+    }, IDLE_MS);
+    return () => clearTimeout(t);
+  }, [query, picked, touched]);
+
+  const products = useMemo(() => productIndex(layout, buildGrid(layout)), [layout]);
+  const results = useMemo(
+    () =>
+      searchProducts(
+        query,
+        [...products.values()].map((p) => ({ product: p.product, aisleName: `${deptName(layout, p.aisle)} ${aisleName(layout, p.aisle)}` })),
+        6,
+      ),
+    [query, products, layout],
+  );
+  const chosen = (picked && results.some((r) => r.product.id === picked) ? picked : results[0]?.product.id) ?? null;
+  const info = chosen ? (products.get(chosen) ?? null) : null;
+  const left = (id: string, fallback: number) => stock?.[id] ?? fallback;
+
+  const search = (q: string) => {
+    setQuery(q);
+    setPicked(null);
+    setTouched((n) => n + 1);
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] overflow-y-auto bg-bg"
+      onPointerDown={() => setTouched((n) => n + 1)}
+    >
+      <div className="mx-auto flex min-h-full max-w-6xl flex-col px-5 pt-[max(env(safe-area-inset-top),1.25rem)] pb-[max(env(safe-area-inset-bottom),1.5rem)] sm:px-10">
+        <div className="flex items-center justify-between">
+          <Link href="/simulator/store" className="inline-flex min-h-10 items-center text-sm text-subtle">
+            <ChevronLeft className="size-4" /> Staff
+          </Link>
+          <p className="text-sm font-medium text-subtle">{layout.name} · Store guide</p>
+        </div>
+
+        <h1 className="mt-6 text-center text-[2.5rem] leading-tight font-bold tracking-tight text-fg sm:text-5xl">
+          What are you looking for?
+        </h1>
+        <form
+          className="mx-auto mt-6 w-full max-w-3xl"
+          onSubmit={(e) => {
+            e.preventDefault();
+            inputRef.current?.blur();
+          }}
+        >
+          <label className="flex min-h-18 items-center gap-3 rounded-3xl bg-surface px-6 shadow-card ring-2 ring-transparent focus-within:ring-accent">
+            <Search className="size-7 shrink-0 text-subtle" />
+            <input
+              ref={inputRef}
+              value={query}
+              onChange={(e) => search(e.target.value)}
+              placeholder="Try “milk”, “batteries” or “coffee”"
+              className="min-h-18 w-full bg-transparent text-2xl text-fg outline-none placeholder:text-subtle"
+              autoComplete="off"
+              autoCorrect="off"
+              spellCheck={false}
+              enterKeyHint="search"
+              aria-label="Search the store"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => search("")}
+                aria-label="Clear"
+                className="pressable flex size-12 shrink-0 items-center justify-center rounded-full bg-fill text-muted"
+              >
+                <X className="size-6" />
+              </button>
+            )}
+          </label>
+        </form>
+
+        {!query.trim() ? (
+          <>
+            <div className="mx-auto mt-6 flex max-w-3xl flex-wrap justify-center gap-3">
+              {SUGGESTIONS.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => search(s)}
+                  className="pressable min-h-14 rounded-full bg-surface px-6 text-lg font-medium text-fg shadow-card"
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+            <div className="mx-auto mt-8 w-full max-w-3xl rounded-3xl bg-surface p-4 shadow-card">
+              <MiniMap layout={layout} stock={stock} info={null} />
+              <p className="mt-3 flex items-center justify-center gap-2 text-base text-subtle">
+                <span className="size-3 rounded-full bg-success" /> You are here, at the entrance
+              </p>
+            </div>
+          </>
+        ) : results.length === 0 ? (
+          <div className="mx-auto mt-12 max-w-xl text-center">
+            <p className="text-2xl font-semibold text-fg">We couldn’t find “{query.trim()}”.</p>
+            <p className="mt-2 text-lg text-subtle">Check the spelling, or ask a team member at the tills.</p>
+          </div>
+        ) : (
+          <div className="mt-8 grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
+            <ul className="space-y-3">
+              {results.map(({ product }) => {
+                const p = products.get(product.id);
+                const n = left(product.id, product.stock);
+                const st = stockLabel(n);
+                const on = chosen === product.id;
+                return (
+                  <li key={product.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPicked(product.id);
+                        setTouched((x) => x + 1);
+                      }}
+                      className={cn(
+                        "pressable flex min-h-24 w-full items-center gap-4 rounded-3xl bg-surface p-5 text-left shadow-card ring-2",
+                        on ? "ring-accent" : "ring-transparent",
+                      )}
+                    >
+                      <span className="flex size-14 shrink-0 flex-col items-center justify-center rounded-2xl bg-accent text-white">
+                        <span className="text-[11px] leading-none font-semibold uppercase opacity-80">Aisle</span>
+                        <span className="text-2xl leading-tight font-bold">{p ? aisleCode(layout, p.aisle) : "?"}</span>
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-xl font-semibold text-fg">{product.name}</span>
+                        <span className="mt-0.5 block truncate text-base text-subtle">
+                          {p ? `${aislePlace(layout, p.aisle)} · ${aisleName(layout, p.aisle)} · shelf ${p.shelf.label}` : "Ask a team member"}
+                        </span>
+                      </span>
+                      <span className="flex shrink-0 flex-col items-end gap-1.5">
+                        <span className={cn("rounded-full px-3 py-1 text-sm font-semibold", st.tone)}>{st.text}</span>
+                        {product.price > 0 && <span className="text-base text-subtle tabular-nums">${product.price.toFixed(2)}</span>}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+            {info && (
+              <div className="rounded-3xl bg-surface p-4 shadow-card lg:sticky lg:top-6 lg:self-start">
+                <MiniMap layout={layout} stock={stock} info={info} />
+                <div className="mt-4 flex items-start gap-3 px-1">
+                  <MapPin className="mt-1 size-6 shrink-0 text-danger" />
+                  <div>
+                    <p className="text-xl font-semibold text-fg">
+                      {info.product.name}: {aislePlace(layout, info.aisle)}
+                    </p>
+                    <p className="mt-1 text-base text-subtle">
+                      {info.access
+                        ? `From the entrance, follow the blue line to ${aislePlace(layout, info.aisle)} (${aisleName(layout, info.aisle)}). It’s on the shelf marked ${info.shelf.label}, section ${info.section} of ${info.shelf.products.length}.`
+                        : "This shelf can’t be reached right now. Please ask a team member."}
+                    </p>
+                    {left(info.product.id, info.product.stock) <= 0 && (
+                      <p className="mt-2 text-base font-medium text-danger">Out of stock right now. A team member can check the back room.</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
