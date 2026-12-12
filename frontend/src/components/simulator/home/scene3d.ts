@@ -889,7 +889,9 @@ function itemModel(id: string, kit: Kit): THREE.Object3D {
   const look = LOOKS[id];
   if (look) {
     const model = buildModel(look.model, "item", look.size, look.color);
-    model.group.scale.setScalar(M2FT * ITEM_SCALE);
+    // Small things get the boost; a backpack or umbrella is already easy to see.
+    const big = Math.max(...look.size);
+    model.group.scale.setScalar(M2FT * THREE.MathUtils.clamp(ITEM_SCALE - (big - 0.15) * 3.5, 1, ITEM_SCALE));
     return model.group;
   }
   const s = {

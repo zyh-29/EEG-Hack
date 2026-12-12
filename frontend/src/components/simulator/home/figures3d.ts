@@ -157,9 +157,9 @@ export function buildDog(k: Kit, color: string): Rig {
   k.sphere(body, 0.07, 0, 2.3, 1.75, dark, 8);
   for (const s of [-1, 1]) {
     k.sphere(body, 0.05, s * 0.15, 2.45, 1.48, dark, 6);
-    const ear = k.sphere(body, 0.2, s * 0.32, 2.3, 1.12, coat, 10);
-    ear.scale.set(0.35, 1.1, 0.75);
-    ear.rotation.z = s * 0.25;
+    const ear = k.sphere(body, 0.2, s * 0.33, 2.2, 1.12, coat, 10);
+    ear.scale.set(0.3, 1.0, 0.7);
+    ear.rotation.z = -s * 0.2;
   }
   const hips: THREE.Group[] = [];
   const knees: THREE.Group[] = [];

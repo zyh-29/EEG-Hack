@@ -4,6 +4,7 @@
  */
 import {
   DOORS,
+  FURNITURE,
   FURNITURE_BY_ID,
   ROOM_BY_ID,
   STAIR_LINK,
@@ -360,6 +361,10 @@ function remember(
   };
 }
 
+function grow(r: { x: number; y: number; w: number; h: number }, m: number) {
+  return { x: r.x - m, y: r.y - m, w: r.w + m * 2, h: r.h + m * 2 };
+}
+
 function roomIdAt(pos: Point): string {
   return roomAt(pos.floor, pos.x, pos.y)?.id ?? "outside";
 }
@@ -379,7 +384,10 @@ function startTask(state: SimState, p: Person, task: Task) {
     );
     const room = p.def.kind === "dog" ? pick(state.rng, rooms) : weighted(state.rng, rooms, (r) => (p.def.likes.includes(r.id) ? 4 : 1));
     const rect = pick(state.rng, room.rects);
-    const target = { x: rect.x + 1 + next(state.rng) * (rect.w - 2), y: rect.y + 1 + next(state.rng) * (rect.h - 2) };
+    const spot = () => ({ x: rect.x + 1 + next(state.rng) * (rect.w - 2), y: rect.y + 1 + next(state.rng) * (rect.h - 2) });
+    // Somewhere clear of furniture, so nobody stands inside the sofa.
+    let target = spot();
+    for (let i = 0; i < 8 && FURNITURE.some((f) => f.floor === room.floor && inRect(grow(f.rect, 0.9), target.x, target.y)); i++) target = spot();
     p.path = planPath(p, room.id, target);
   } else if (task.type === "fetch") {
     const item = state.items.find((i) => i.def.id === task.itemId)!;
