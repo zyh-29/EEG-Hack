@@ -386,6 +386,19 @@ export interface PlaceholderFeature {
 export type Vec3 = [number, number, number];
 
 export interface SpaceCamera {
+  camera_role?: string | null;
+  environment_id?: string | null;
+  online?: boolean;
+  receiving?: boolean;
+  resolution?: [number, number] | null;
+  sequence?: number | null;
+  frame_sequence?: number | null;
+  captured_at?: string | null;
+  age_s?: number | null;
+  alignment_error?: number | null;
+  calibration?: string | null;
+  triangles?: number;
+  tracking?: boolean;
   device_id: string;
   name: string | null;
   location_name: string | null;
@@ -447,6 +460,15 @@ export interface SpaceCoverage {
 }
 
 export interface SpaceState {
+  mode?: string;
+  scale_factor?: number | null;
+  scale_objects?: string[];
+  world_up?: Vec3 | null;
+  floor_level?: number | null;
+  keyframes?: number;
+  placed_count?: number;
+  map_ms?: number | null;
+  supports?: SpaceLayout["tables"];
   status: "off" | "loading" | "no_cameras" | "searching" | "live" | "error";
   message: string;
   map_version: number;

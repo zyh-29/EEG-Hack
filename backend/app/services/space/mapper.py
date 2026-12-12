@@ -116,6 +116,8 @@ class SpaceMap:
         self.clock = clock
         self.keyframes: list[Keyframe] = []
         self.placements: dict[str, Placement] = {}
+        self.alignment: dict[str, float] = {}
+        self.triangles_by_device: dict[str, int] = {}
         self._round = 0
         self._placed_at: dict[str, float] = {}
         self._last_view: dict[str, View] = {}  # newest sharp image with a confirmed position
@@ -134,6 +136,7 @@ class SpaceMap:
 
     # --- update -------------------------------------------------------------------
     def update(self, images: list[CameraImage]) -> UpdateResult:
+        self.alignment.clear()
         if not images:
             return UpdateResult({})
         if not self.keyframes:
@@ -246,6 +249,8 @@ class SpaceMap:
 
         placed: dict[str, Placement] = {}
         for img, view in zip(images, current, strict=True):
+            if np.isfinite(error):
+                self.alignment[img.device_id] = float(error)
             view = view.moved(fit.pose(view.c2w), fit.scale)
             view.blocked = people_mask(view.depth.shape, img.people)
             placement = self._place(img.device_id, view, anchors, aligned)
@@ -605,13 +610,14 @@ class SpaceMap:
         Every keyframe's depth map becomes a triangle mesh. Where several see the
         same spot only the closest (most detailed) one is kept, and anything a
         newer keyframe sees straight through is dropped."""
+        self.triangles_by_device.clear()
         vertices, colors, triangles = [], [], []
         offset = 0
         for i, key in enumerate(self.keyframes):
             view = key.view
             depth = smooth_depth(view.depth)
             grid = np.s_[SURFACE_STEP // 2 :: SURFACE_STEP, SURFACE_STEP // 2 :: SURFACE_STEP]
-            use = view.solid()[grid]
+            use = view.solid()[grid].copy()
             pts = unproject(depth, view.k, view.c2w)[grid]
             own = depth[grid]
             duplicate = np.zeros(use.shape, bool)
@@ -635,6 +641,8 @@ class SpaceMap:
             vertices.append(pts.reshape(-1, 3)[used])
             colors.append(view.image[grid].reshape(-1, 3)[used])
             triangles.append(tri.reshape(-1, 3) + offset)
+            counts = self.triangles_by_device
+            counts[key.device_id] = counts.get(key.device_id, 0) + tri.size // 3
             offset += len(used)
         if not vertices:
             return Surface(np.zeros((0, 3)), np.zeros((0, 3), np.uint8), np.zeros((0, 3), np.int64))

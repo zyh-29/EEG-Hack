@@ -1,7 +1,7 @@
 """The live 3D space: cameras in, one shared model of the surroundings out.
 
 Runs only while someone has the Space page open (the page polls `state`, which
-keeps the loop alive); otherwise it costs nothing. Everything stays in memory:
+keeps the loop alive); otherwise it costs nothing. Unless explicitly recording in local development, everything stays in memory:
 no images, maps or people are stored.
 
 Each round:
@@ -21,6 +21,7 @@ import struct
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 import numpy as np
 from PIL import Image
@@ -31,6 +32,7 @@ from app.schemas.vision import DetectedObject
 from app.services.item_recognizer import ItemRecognizer
 from app.services.space import coverage
 from app.services.space.geometry import (
+    KNOWN_SIZES,
     Similarity,
     estimate_up,
     floor_level,
@@ -52,7 +54,8 @@ from app.services.space.objects import (
     merge_sightings,
 )
 from app.services.vision_service import VisionService
-from app.services.watch_service import LiveImage, WatchService
+from app.services.watch_service import LIVE_VIEWER_SECONDS, LiveImage, WatchService
+from app.services.space.recording import Recorder
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +111,10 @@ class Session:
     message: str = "Starting"
     update_ms: float | None = None
     error_count: int = 0
+    map_ms: float | None = None
+    scale_objects: list[str] = field(default_factory=list)
+    triangles: dict[str, int] = field(default_factory=dict)
+    recorder: Recorder | None = None
 
 
 class SpaceService:
@@ -125,6 +132,8 @@ class SpaceService:
         self.model = model
         self.recognizer = recognizer
         self._sessions: dict[str, Session] = {}
+        self._record = (settings.space_record_rounds if settings and settings.app_env == "development"
+                        and settings.storage_mode == "local" else 0)
 
     @property
     def enabled(self) -> bool:
@@ -143,18 +152,53 @@ class SpaceService:
             s.task = asyncio.create_task(self._run(user_id, s))
         now = time.monotonic()
         objects, tables = arrange([t for t in s.tracks if worth_showing(t)], s.layout)
+        cameras = self._diagnostics(user_id, s)
+        supports = _layout_out(s.layout, s.layout.slabs)
         return SpaceState(
+            scale_factor=s.frame.scale if s.frame else None,
+            scale_objects=s.scale_objects,
+            floor_level=float(-s.frame.translation[1] / s.frame.scale) if s.frame else None,
+            world_up=_vec(s.frame.rotation[1]) if s.frame else None,
+            keyframes=len(s.map.keyframes), map_ms=s.map_ms,
+            placed_count=sum(c.placed for c in cameras),
+            supports=supports.tables if supports else [],
             status=s.status,  # type: ignore[arg-type]
             message=s.message,
             map_version=s.map_version,
             scale_source="objects" if s.scale_references else "assumed",
             scale_references=s.scale_references,
             update_ms=s.update_ms,
-            cameras=s.cameras,
+            cameras=cameras,
             objects=[_object_out(t, now) for t in objects],
             layout=_layout_out(s.layout, tables),
             coverage=s.coverage,
         )
+
+    def _diagnostics(self, user_id: str, s: Session) -> list[SpaceCamera]:
+        # Snapshot placement and tracking refer to the last solved round.
+        # Mesh counts refer to the last published surface, even for offline phones.
+        solved = {c.device_id: c for c in s.cameras}
+        now = datetime.now(UTC)
+        out = []
+        for info in self.watch.cameras(user_id).cameras:
+            c = solved.get(info.device_id)
+            if c is None:
+                c = SpaceCamera(device_id=info.device_id, name=info.name, placed=False)
+                source = info.latest_received
+                if source:
+                    c.camera_role, c.environment_id = source.camera_role, source.environment_id
+                    c.calibration = source.calibration_status
+            else:
+                c = c.model_copy()
+            c.online = info.online
+            c.receiving = bool(info.last_seen and (now - info.last_seen).total_seconds() <= LIVE_VIEWER_SECONDS)
+            if c.received_at:
+                c.age_s = round(max(0, (now - c.received_at).total_seconds()), 2)
+            if not c.receiving:
+                c.placed = c.tracking = False
+            c.triangles = s.triangles.get(c.device_id, 0)
+            out.append(c)
+        return out
 
     def surface(self, user_id: str) -> tuple[int, bytes]:
         s = self._sessions.get(user_id)
@@ -179,11 +223,16 @@ class SpaceService:
                 if idle:
                     del self._sessions[min(idle, key=lambda u: self._sessions[u].viewer_until)]
             s = self._sessions[user_id] = Session(SpaceMap(self.model))
+            if self._record:
+                s.recorder = Recorder(self._record)
+                self._record = 0  # one bounded session per backend start
         return s
 
     def _restart(self, s: Session) -> None:
         # Replaced, not cleared: a round still running in a thread keeps the old objects.
         s.map, s.tracker, s.layout = SpaceMap(self.model), Tracker(), Layout()
+        s.map_ms, s.scale_objects, s.triangles = None, [], {}
+        s.recorder = None
         s.frame = s.origin = s.forward = None
         s.votes.clear()
         s.table_tops.clear()
@@ -297,7 +346,9 @@ class SpaceService:
         self._collect_scale(s, live, kept, result.placed)
         now = time.monotonic()
         if result.placed and (s.frame is None or (s.map_dirty and now - s.last_map_at > MAP_SECONDS)):
+            rebuilding = time.monotonic()
             self._rebuild(s, space_map, tracker, layout)
+            s.map_ms = round(1000 * (time.monotonic() - rebuilding), 2)
             s.last_map_at, s.map_dirty = now, False
 
         views: dict[str, View] = {}
@@ -319,6 +370,16 @@ class SpaceService:
             for t in tracks:  # nothing is in view while no camera knows where it is
                 t.visible, t.cameras = False, set()
         cameras = [_camera_out(c, views.get(c.device_id), result.placed.get(c.device_id)) for c in live]
+        for camera in cameras:
+            camera.alignment_error = space_map.alignment.get(camera.device_id)
+            camera.tracking = any(t.visible and camera.device_id in t.cameras for t in tracks)
+            camera.triangles = s.triangles.get(camera.device_id, 0)
+        if s.recorder:
+            try:
+                s.recorder.write(live, detections, cameras, result.placed, s.frame, tracks, layout)
+            except Exception:
+                logger.exception("Stopping local 3D recording")
+                s.recorder = None
         return cameras, list(tracks), bool(views)
 
     def _reportable(self, d: DetectedObject) -> bool:
@@ -379,6 +440,8 @@ class SpaceService:
         frame = Similarity(scale, rotation, shift)
         if s.frame is not None:
             tracker.transform(s.frame.inverse().then(frame))
+        s.scale_objects = sorted({n for n, size, _ in s.votes if n in KNOWN_SIZES and size > 1e-6})
+        s.triangles = getattr(space_map, "triangles_by_device", {}).copy()
         s.frame, s.scale_references = frame, references
         placed = Surface(frame.points(points), surface.colors, surface.triangles)
         layout.update(placed, tracker.tracks)
@@ -407,6 +470,12 @@ def _vec(v: np.ndarray) -> tuple[float, float, float]:
 
 def _camera_out(c: LiveImage, view: View | None, placement) -> SpaceCamera:
     out = SpaceCamera(device_id=c.device_id, name=c.name, location_name=c.location_name, placed=view is not None)
+    out.sequence = c.seq
+    out.resolution = (c.image.width, c.image.height)
+    if source := c.source:
+        out.camera_role, out.environment_id = source.camera_role, source.environment_id
+        out.captured_at, out.received_at = source.captured_at, source.received_at
+        out.frame_sequence, out.calibration = source.frame_sequence, source.calibration_status
     if view is None:
         return out
     h, w = view.depth.shape

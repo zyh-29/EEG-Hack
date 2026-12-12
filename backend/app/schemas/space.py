@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -24,6 +25,20 @@ class SpaceCamera(BaseModel):
     fov_y: float | None = Field(default=None, description="Vertical field of view, degrees")
     aspect: float | None = None
     moving: bool = False
+    camera_role: str | None = None
+    environment_id: str | None = None
+    online: bool = False
+    receiving: bool = False
+    resolution: tuple[int, int] | None = None
+    sequence: int | None = None  # server publication sequence
+    frame_sequence: int | None = None
+    captured_at: datetime | None = None
+    received_at: datetime | None = None
+    age_s: float | None = None
+    alignment_error: float | None = None
+    calibration: str | None = None
+    triangles: int = 0
+    tracking: bool = False
 
 
 class SpaceObject(BaseModel):
@@ -83,6 +98,15 @@ class SpaceState(BaseModel):
     status: SpaceStatus
     message: str = ""
     map_version: int = 0
+    mode: str = "handheld"
+    scale_factor: float | None = None
+    scale_objects: list[str] = Field(default_factory=list)
+    floor_level: float | None = None
+    world_up: Vec3 | None = None
+    keyframes: int = 0
+    placed_count: int = 0
+    map_ms: float | None = None
+    supports: list[SpaceTable] = Field(default_factory=list)
     scale_source: ScaleSource = "assumed"
     scale_references: int = Field(default=0, description="How many known-size objects the scale is based on")
     update_ms: float | None = None

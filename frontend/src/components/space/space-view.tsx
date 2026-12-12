@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Box, Eye, Link2, RotateCcw, Search, Smartphone, Unlink, X } from "lucide-react";
+import { Diagnostics } from "./diagnostics";
+import { defaultLayers } from "@/lib/space/scene";
 import { useSpace } from "@/hooks/use-space";
 import { cn } from "@/lib/cn";
 import { CAMERA_COLORS, SpaceScene, type SurfaceStyle, type Viewpoint } from "@/lib/space/scene";
@@ -23,6 +25,7 @@ const WELL_SCANNED = 0.9; // the scan hint goes away from here on
 export function SpaceView() {
   const host = useRef<HTMLDivElement>(null);
   const scene = useRef<SpaceScene | null>(null);
+  const [layers, setLayers] = useState(defaultLayers);
   const [unsupported, setUnsupported] = useState(false);
   const [style, setStyle] = useState<SurfaceStyle>("model");
   const [viewpoint, setViewpoint] = useState<Viewpoint>("orbit");
@@ -51,6 +54,7 @@ export function SpaceView() {
   useEffect(() => {
     if (state) scene.current?.update(state, names);
   }, [state, names]);
+  useEffect(() => { if (state) scene.current?.setLayers(layers, state); }, [state, layers]);
   useEffect(() => scene.current?.setStyle(style), [style]);
   useEffect(() => scene.current?.setSelected(selected), [selected]);
 
@@ -111,6 +115,7 @@ export function SpaceView() {
         </aside>
       )}
 
+      {state && <Diagnostics state={state} layers={layers} onChange={setLayers} />}
       {picked && <Details object={picked} names={names} onClose={() => setSelected(null)} />}
     </div>
   );
