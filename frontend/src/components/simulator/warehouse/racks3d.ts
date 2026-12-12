@@ -189,8 +189,8 @@ export function buildRacks(s: SimState, dark: boolean): RackScene {
     const cells = Array.from({ length: r.bays }, (_, b) => `${rackLabel(r)}-${bayLetter(b)}`);
     // Seen from the aisle, bay A must be on the correct end.
     if (h !== !!side) cells.reverse();
-    const lt = signTexture(cells, { bg: "#f7f7f2", fg: "#111", px: 32, cellW: 128, border: "#333" });
-    const lm = new THREE.Mesh(new THREE.PlaneGeometry(len - 0.12, R ? 0.1 : 0.05), new THREE.MeshStandardMaterial({ map: lt, roughness: 0.6 }));
+    const lt = signTexture(cells, { bg: "#f7f7f2", fg: "#111", px: 32, cellW: 160, border: "#333", plate: 0.45 });
+    const lm = new THREE.Mesh(new THREE.PlaneGeometry(len, R ? 0.09 : 0.05), new THREE.MeshStandardMaterial({ map: lt, roughness: 0.6, alphaTest: 0.5 }));
     const lp = at(len / 2, side ? 1.0 : 0.0);
     const out = side ? 1 : -1;
     lm.position.set(lp.x + (h ? 0 : out * 0.03), labelY, lp.z + (h ? out * 0.03 : 0));

@@ -247,7 +247,18 @@ export function buildForklift(id = 0): ForkliftModel {
   k.box(1.45, 0.4, 0.8, dark, -0.23, 0.35, 0);
   k.box(0.68, 0.45, 1.06, paint, -0.52, 0.73, 0);
   k.box(0.28, 0.42, 1.02, paint, 0.32, 0.74, 0);
-  k.add(new THREE.CylinderGeometry(0.55, 0.55, 0.92, 22), weight, -0.95, 0.66, 0, 0, 0, 0, 0.56, 1, 1);
+  // Counterweight: a heavy block with rounded rear corners
+  const cw = new THREE.Shape();
+  const [x0, x1, z0, z1, rr] = [-1.24, -0.72, -0.56, 0.56, 0.22];
+  cw.moveTo(x1, z0);
+  cw.lineTo(x1, z1);
+  cw.lineTo(x0 + rr, z1);
+  cw.quadraticCurveTo(x0, z1, x0, z1 - rr);
+  cw.lineTo(x0, z0 + rr);
+  cw.quadraticCurveTo(x0, z0, x0 + rr, z0);
+  cw.closePath();
+  k.add(new THREE.ExtrudeGeometry(cw, { depth: 0.9, bevelEnabled: true, bevelSize: 0.03, bevelThickness: 0.03, bevelSegments: 2, curveSegments: 6 }).rotateX(Math.PI / 2), weight, 0, 1.12, 0);
+  k.box(0.04, 0.06, 0.5, dark, -1.27, 0.5, 0);
   k.box(0.36, 0.06, 0.92, dark, 0.02, 0.56, 0);
   for (const z of [-0.44, 0.44]) k.box(0.48, 0.05, 0.25, paint, 0.27, 0.68, z);
   for (const z of [-0.4, 0.4]) k.box(0.3, 0.04, 0.2, dark, -0.82, 0.56, z);

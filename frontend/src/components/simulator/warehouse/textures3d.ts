@@ -191,24 +191,29 @@ export function hazardTexture(): THREE.CanvasTexture {
 }
 
 /** Text on a plate, e.g. a bay or aisle sign. Cells are laid out left to right. */
-export function signTexture(cells: string[], opts: { bg: string; fg: string; px?: number; cellW?: number; border?: string }): THREE.CanvasTexture {
+export function signTexture(cells: string[], opts: { bg: string; fg: string; px?: number; cellW?: number; border?: string; plate?: number }): THREE.CanvasTexture {
   const px = opts.px ?? 48;
   const cellW = opts.cellW ?? px * 2;
   const [cv, ctx] = canvas(Math.min(4096, cellW * cells.length), px);
+  const w = cv.width / cells.length;
   ctx.fillStyle = opts.bg;
-  ctx.fillRect(0, 0, cv.width, px);
+  if (opts.plate) {
+    // Separate label plates with clear gaps between them
+    const pw = w * opts.plate;
+    cells.forEach((_, i) => ctx.fillRect(i * w + (w - pw) / 2, 0, pw, px));
+  } else ctx.fillRect(0, 0, cv.width, px);
   ctx.fillStyle = opts.fg;
   ctx.font = `700 ${Math.round(px * 0.62)}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  const w = cv.width / cells.length;
   cells.forEach((c, i) => {
+    const pw = opts.plate ? w * opts.plate : w;
     if (opts.border) {
       ctx.strokeStyle = opts.border;
       ctx.lineWidth = 2;
-      ctx.strokeRect(i * w + 3, 3, w - 6, px - 6);
+      ctx.strokeRect(i * w + (w - pw) / 2 + 2, 2, pw - 4, px - 4);
     }
-    ctx.fillText(c, i * w + w / 2, px / 2 + 1, w - 8);
+    ctx.fillText(c, i * w + w / 2, px / 2 + 1, pw - 8);
   });
   const t = tex(cv);
   t.anisotropy = 8;

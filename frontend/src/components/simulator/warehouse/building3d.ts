@@ -252,7 +252,7 @@ export function buildStations(dark: boolean): THREE.Group {
   for (const d of DOCKS) {
     if (d.kind !== "out") continue;
     const cx = wx(d.x + d.width / 2);
-    const cz = wz(PACK_Y + 1.5);
+    const cz = wz(PACK_Y + 1.8);
     // Table: top, frame, lower shelf with flat cartons
     k.box(2.6, 0.05, 0.8, top, cx + 0.3, 0.9, cz);
     for (const sx of [-0.95, 1.55]) for (const sz of [-0.35, 0.35]) k.box(0.05, 0.88, 0.05, frame, cx + sx, 0.44, cz + sz);

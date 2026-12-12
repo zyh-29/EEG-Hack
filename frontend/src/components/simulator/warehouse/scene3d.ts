@@ -29,6 +29,7 @@ import {
   type PersonModel,
   type TruckModel,
 } from "./models3d";
+import { Kit } from "./kit3d";
 import { binSlot, buildRacks, P_HEIGHT, R_HEIGHT, rackBox, wx, wz, type RackScene, type Slot } from "./racks3d";
 import { readPalette, type Palette } from "./render";
 import { seenByCamera, type Agent, type Pt, type SimState } from "./sim";
@@ -359,8 +360,13 @@ export class Warehouse3D {
     this.conesGroup.visible = ov.showCones;
     this.updateCamera(dt);
     this.camera.updateMatrixWorld();
-    // The roof frame only gets in the way when looking straight down from high up.
-    if (this.roof) this.roof.visible = this.camera.position.y < 30 || this.camera.position.y < this.camera.position.distanceTo(this.controls.target) * 0.75;
+    // The roof frame shows from inside under it, or from far away at an angle;
+    // it is hidden from above and when the camera is up among the trusses.
+    if (this.roof) {
+      const cy = this.camera.position.y;
+      const dist = this.camera.position.distanceTo(this.controls.target);
+      this.roof.visible = cy < TRUSS_Y - 1.4 || (dist > 22 && cy < dist * 0.75);
+    }
     this.labels.begin();
     this.updateTrucks(s, dt);
     this.updateAgents(s, ov, dt);
@@ -700,7 +706,7 @@ export class Warehouse3D {
       this.locateKey = key;
       this.buildLocate(s, sku, bin ?? null, ov.route);
     }
-    if (this.highlightMat) this.highlightMat.opacity = 0.28 + 0.22 * Math.sin(this.time * 5);
+    if (this.highlightMat) this.highlightMat.opacity = 0.45 + 0.2 * Math.sin(this.time * 5);
     if (this.routeTex) this.routeTex.offset.x = -this.time * 1.4;
     if (this.beacon) this.beacon.position.y = this.beacon.userData.y + Math.sin(this.time * 3) * 0.15;
   }
@@ -720,8 +726,9 @@ export class Warehouse3D {
           const hx = slot.nx * Math.cos(az) + tx * Math.sin(az);
           const hz = slot.nz * Math.cos(az) + tz * Math.sin(az);
           const pos = new THREE.Vector3(target.x + hx * Math.cos(el) * dist, target.y + Math.sin(el) * dist, target.z + hz * Math.cos(el) * dist);
-          // Prefer square-on, 40-50 degrees down, about 10 m away.
-          const score = (Math.abs(azDeg) / 90) * 1.0 + (Math.abs(elDeg - 45) / 45) * 0.8 + (Math.abs(dist - 10) / 10) * 0.3;
+          // Prefer square-on, about 40 degrees down, about 10 m away. Looking down
+          // the aisle beats looking straight down onto the shelf.
+          const score = (Math.abs(azDeg) / 90) * 0.6 + (Math.abs(elDeg - 40) / 45) * 1.2 + (Math.abs(dist - 10) / 10) * 0.3;
           cands.push({ pos, score });
         }
       }
@@ -753,11 +760,24 @@ export class Warehouse3D {
     const boxGeo = new THREE.BoxGeometry(sx + 0.12, slot.height, sz + 0.12);
     this.highlightMat = new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.4, depthWrite: false, toneMapped: false });
     const hl = new THREE.Mesh(boxGeo, this.highlightMat);
-    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(boxGeo), new THREE.LineBasicMaterial({ color: accent, toneMapped: false }));
+    // Solid frame round the bin (lines are only 1px wide), drawn on top of the rack.
+    const fk = new Kit();
+    const frameMat = new THREE.MeshBasicMaterial({ color: accent, toneMapped: false, depthTest: false, transparent: true, opacity: 0.95 });
+    const hx = (sx + 0.12) / 2;
+    const hy = slot.height / 2;
+    const hz = (sz + 0.12) / 2;
+    const t = 0.05;
+    for (const y of [-hy, hy]) {
+      fk.box(hx * 2, t, t, frameMat, 0, y, -hz).box(hx * 2, t, t, frameMat, 0, y, hz);
+      fk.box(t, t, hz * 2, frameMat, -hx, y, 0).box(t, t, hz * 2, frameMat, hx, y, 0);
+    }
+    for (const x of [-hx, hx]) for (const z of [-hz, hz]) fk.box(t, hy * 2, t, frameMat, x, 0, z);
+    const edges = fk.build(false, false);
     const cy = slot.base + slot.height / 2;
     hl.position.set(slot.cx, cy, slot.cz);
     edges.position.copy(hl.position);
-    hl.renderOrder = edges.renderOrder = 3;
+    hl.renderOrder = 3;
+    edges.traverse((o) => (o.renderOrder = 5));
     this.locateGroup.add(hl, edges);
 
     // Arrow bobbing above the rack
@@ -772,7 +792,8 @@ export class Warehouse3D {
     stem.position.set(slot.cx, (top + slot.base + slot.height) / 2, slot.cz);
     this.locateGroup.add(arrow, stem);
     this.beacon = arrow;
-    this.binLabel = { text: `${bin} · ${SKUS[sku].name}`, pos: new THREE.Vector3(slot.cx, top + 0.6, slot.cz) };
+    // Label just above the bin, on its aisle side, so it stays in frame on the close-up.
+    this.binLabel = { text: `${bin} · ${SKUS[sku].name}`, pos: new THREE.Vector3(slot.cx + slot.nx * 0.7, slot.base + slot.height + 0.25, slot.cz + slot.nz * 0.7) };
 
     // Route on the floor
     if (route && route.length > 1) {
