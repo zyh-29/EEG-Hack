@@ -26,7 +26,7 @@ from app.services.space.geometry import (
     upright_rotation,
 )
 from app.services.space.geometry_model import View
-from app.services.space.mapper import Surface, grid_triangles, people_mask
+from app.services.space.mapper import Keyframe, SpaceMap, Surface, grid_triangles, people_mask
 from app.services.space.space_service import pack_surface
 
 K = np.array([[300.0, 0, 160], [0, 300.0, 120], [0, 0, 1]])
@@ -76,6 +76,22 @@ def test_alignment_recovers_the_transform_despite_outliers():
     fit, error = fit_similarity_robust(src, dst, np.full(600, 4.0))
     assert fit.scale == pytest.approx(2.3, rel=1e-3) and error < 1e-3
     assert np.allclose(fit.then(fit.inverse()).points(src), src)
+
+
+def test_alignment_takes_scale_from_depth_when_poses_disagree():
+    # Two stored keyframes; the network re-solves them at half the size, but puts
+    # the second camera 40 cm off. The depth still says "half": the map must not
+    # grow or shrink because of the pose error.
+    poses = [looking_down(x=0.0), looking_down(x=1.0)]
+    anchors = [Keyframe("a", floor_view(p), 0.0) for p in poses]
+    network = Similarity(0.5, rotation([0, 1, 0], 30), np.array([2.0, 0, 1]))
+    solved = []
+    for n, key in enumerate(anchors):
+        pose = network.pose(key.view.c2w)
+        pose[:3, 3] += [0.2 * n, 0, 0]  # the disagreement, in network units
+        solved.append(key.view.moved(pose, 0.5))
+    fit, _ = SpaceMap._align(solved, anchors)
+    assert fit.scale == pytest.approx(2.0, rel=1e-3)
 
 
 def test_gravity_and_floor_from_a_tilted_camera():

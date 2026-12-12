@@ -22,6 +22,7 @@ from PIL import Image
 from app.services.space.geometry import (
     MatchEvidence,
     Similarity,
+    depth_scale,
     feature_matches,
     fit_similarity_robust,
     in_frame,
@@ -255,15 +256,19 @@ class SpaceMap:
 
     @staticmethod
     def _align(solved: list[View], anchors: list[Keyframe]) -> tuple[Similarity, float]:
-        src, dst, spread = [], [], []
+        src, dst, spread, stored, fresh = [], [], [], [], []
         for view, key in zip(solved, anchors, strict=True):
             use = key.view.solid()[::7, ::7]
             world = key.view.points()[::7, ::7][use]
             src.append(view.points()[::7, ::7][use])
             dst.append(world)
             spread.append(np.linalg.norm(world - key.view.c2w[:3, 3], axis=1))
+            stored.append(key.view.depth[::7, ::7][use])
+            fresh.append(view.depth[::7, ::7][use])
         a, b, r = np.concatenate(src), np.concatenate(dst), np.concatenate(spread)
-        return fit_similarity_robust(a, b, r) if len(a) >= 50 else (Similarity.identity(), np.inf)
+        if len(a) < 50:
+            return Similarity.identity(), np.inf
+        return fit_similarity_robust(a, b, r, scale=depth_scale(stored, fresh))
 
     def _place(self, device: str, view: View, anchors: list[Keyframe], aligned: bool) -> Placement | None:
         pts = view.points()[::12, ::12].reshape(-1, 3)
