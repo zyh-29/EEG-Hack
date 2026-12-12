@@ -185,3 +185,32 @@ def test_an_item_on_an_unscanned_desk_keeps_its_height():
     lamp = track(2, "lamp", "furniture", [4, 0.9, 5], [0.4, 1.5, 0.4])
     by = {t.id: t for t in arrange([keyboard, lamp], Layout())[0]}
     assert by[1].position[1] == 0.72 and by[2].position[1] == 0.0
+
+
+def test_a_stale_copy_left_by_map_drift_is_dropped_but_two_real_ones_stay():
+    def keyboard(i, x, first, last, visible):
+        return track(i, "keyboard", "item", [x, 0.73, 0], [0.4, 0.03, 0.14], first_seen=first, last_seen=last,
+                     visible=visible)  # fmt: skip
+
+    old, new = keyboard(1, 0.0, 0, 10, False), keyboard(2, 0.9, 10.5, 30, True)
+    assert [t.id for t in arrange([old, new], Layout())[0]] == [2]
+    together = keyboard(1, 0.0, 0, 20, False), keyboard(2, 0.9, 10.5, 30, True)  # once in view at once
+    assert len(arrange(list(together), Layout())[0]) == 2
+    far = keyboard(1, -2.0, 0, 10, False), keyboard(2, 0.9, 10.5, 30, True)
+    assert len(arrange(list(far), Layout())[0]) == 2
+
+
+def test_furniture_through_a_wall_is_pushed_back_in():
+    layout = Layout()
+    layout.update(room())
+    middle = (layout.floor[0] + layout.floor[1]) / 2
+    for wall in layout.walls:
+        a = wall.axis
+        out = 1.0 if middle[a] < wall.offset else -1.0
+        spot = np.empty(2)
+        spot[a], spot[1 - a] = wall.offset - out * 0.1, (wall.lo + wall.hi) / 2  # 0.15 m through
+        x, z = layout.to_space(spot)
+        cabinet = track(1, "cabinet", "furniture", [x, 0, z], [0.5, 0.9, 0.5], yaw=-layout.heading)
+        objects, _ = arrange([cabinet], layout)
+        back = layout.to_room(objects[0].position[[0, 2]])[a]
+        assert abs(out * (back - wall.offset) + 0.25) < 1e-6  # flush, on the inside

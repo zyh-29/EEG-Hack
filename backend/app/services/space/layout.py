@@ -328,6 +328,8 @@ SEAT_GAP = 0.22  # m from a table edge to where a seated person's middle is
 STUB_GAP = 0.3  # m
 SUPPORTS = {"table", "cabinet", "bookshelf"}
 GHOST_REACH = 0.4  # m
+STALE_REACH = 1.2  # m: how far map drift can carry a re-found item from its old copy
+WALL_PUSH = 1.0  # m: furniture further through a wall than this is left alone
 SNAP = 0.25  # an item this close above or below a surface stands on it
 
 
@@ -359,6 +361,9 @@ def arrange(tracks: list[Track], layout: Layout) -> tuple[list[Track], list[Slab
                 t.size = np.array([hit.hi[0] - hit.lo[0], hit.height, hit.hi[1] - hit.lo[1]])
                 t.yaw = -layout.heading
         out.append(t)
+    for t in out:
+        if t.kind == "furniture" and t.name != "table":
+            inside_walls(t, layout)
     out = separate_tables(out)
     tables = [t for t in out if t.name == "table"]
     loose = [s for s in loose if not any(covered(s, t, layout) for t in tables)]
@@ -400,6 +405,27 @@ def resting_height(t: Track, tops: list, shelves: list[Track]) -> float:
         # scan missed. Dropping it to the floor would say the wrong place.
         return float(t.position[1])
     return 0.0
+
+
+def inside_walls(t: Track, layout: Layout) -> None:
+    """Furniture stands in the room: a cabinet poking through a scanned wall is
+    pushed back in, flush with it. Depth is least sure right at walls."""
+    if layout.floor is None or not layout.walls:
+        return
+    middle = (layout.floor[0] + layout.floor[1]) / 2
+    turn = t.yaw + (layout.heading or 0.0)
+    c, s = abs(np.cos(turn)), abs(np.sin(turn))
+    half = np.array([c * t.size[0] + s * t.size[2], s * t.size[0] + c * t.size[2]]) / 2  # room x, z
+    xz = layout.to_room(t.position[[0, 2]])
+    for w in layout.walls:
+        a, b = w.axis, 1 - w.axis
+        if not w.lo - half[b] < xz[b] < w.hi + half[b]:
+            continue  # beside the wall, not at it
+        side = 1.0 if middle[a] < w.offset else -1.0  # which way is out
+        through = side * (xz[a] - w.offset) + half[a]
+        if 0 < through < WALL_PUSH:
+            xz[a] -= side * through
+    t.position[[0, 2]] = layout.to_space(xz)
 
 
 def step_out_of_tables(person: Track, tables: list) -> None:
@@ -461,7 +487,23 @@ def drop_ghosts(tracks: list[Track]) -> list[Track]:
         )
         if not ghost:
             kept.append(t)
-    return sorted(kept, key=lambda t: t.id)
+    return sorted((t for t in kept if not stale(t, kept)), key=lambda t: t.id)
+
+
+def stale(t: Track, tracks: list[Track]) -> bool:
+    """When the map drifts, a thing seen again may start a new track instead of
+    joining its old one. The old copy stopped being seen just as the new one
+    appeared, nearby: it is the same thing and its old spot is the wrong answer
+    to "where is it?". Two real ones are seen together at some point."""
+    return t.kind == "item" and any(
+        k is not t
+        and k.name == t.name
+        and k.kind == "item"
+        and t.last_seen <= k.first_seen + 1.0
+        and k.last_seen > t.last_seen
+        and np.linalg.norm((k.position - t.position)[[0, 2]]) < STALE_REACH
+        for k in tracks
+    )
 
 
 def square_to_room(yaw: float, heading: float, limit: float = 30) -> float:
