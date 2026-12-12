@@ -65,3 +65,15 @@ def test_meaning_match_ignores_untracked_names(tmp_path) -> None:
     with _client(tmp_path, FakeMatcher({"spectacles": "glasses"})) as client:
         _capture(client, "keys")
         assert client.post("/api/search", json={"query": "spectacles"}).json()["found"] is False
+
+
+def test_answer_times_are_relative_not_utc() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.services.llm_service import _ago
+
+    now = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
+    assert _ago(now - timedelta(seconds=10), now) == "just now"
+    assert _ago(now - timedelta(minutes=1), now) == "1 minute ago"
+    assert _ago(now - timedelta(hours=3), now) == "3 hours ago"
+    assert _ago(now - timedelta(days=9), now) == "on Dec 2, 2026"
