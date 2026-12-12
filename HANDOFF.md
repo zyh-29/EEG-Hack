@@ -6,15 +6,12 @@ Last updated 2026-12-12. Read this before working on business mode or the simula
 
 | Branch | State |
 |---|---|
-| `main` | `f90be89`: the merge described below. Demo-ready and passes `tsc`, lint and `next build`. |
-| `feature/business-mode` | Where new work goes. Same as `main` at `f90be89` until the detail pass below is merged. |
+| `main` | Mode split and the first version of the three simulators, plus later plan and light/dark changes. |
+| `feature/business-mode` | Everything on `main` plus the finished 3D detail pass (house rebuild, store models, warehouse models). Not merged to `main` yet: ask the user first. |
 
-**Still running (not merged yet):** three agents doing a "realistic-ish detail" pass, each in its own worktree branch (`worktree-agent-*`).
-1. **House rebuild.** Puts both floors at real heights and replaces the stairs (which currently look wrong) with real ones that connect to an opening in the upstairs floor. Adds windows, doors, roof, floor materials, detailed furniture and people with realistic proportions, and hides labels behind walls.
-2. **Store models.** Detailed shoppers with carts and baskets, shelving with products, fridges, checkout lanes with belts, CCTV models.
-3. **Warehouse models.** Workers in hard hats and vests, forklifts with masts, semi trucks, braced racks and wooden pallets. Also fixes the locate camera getting hidden behind tall racks.
+Business-mode work happens in a separate worktree, `~/Documents/GitHub/EEG-Hack-business`. Autopush doesn't cover it, so push by hand.
 
-When each finishes: merge it into `feature/business-mode`, run tsc, lint and `next build`, check the page loads, and ask the user before merging to `main`.
+Checked on the merged branch on 2026-12-12: `tsc`, lint and `next build` pass. In headless Chrome on the Mac's GPU (Apple M5, 1440x1000, default settings) all three simulators ran at 60 fps with no page errors, in the dark theme. The 2D/3D toggle, the staged concealment alarm and "Hide my keys" followed by a search all worked.
 
 ## What the product is now
 
@@ -68,20 +65,20 @@ Files per sim:
 - **Login on the user's site:** the dev site on port 3000 has Supabase login on. For headless screenshots, run your own `next dev` on another port without the Supabase env vars, which turns login off. Use your own Chrome profile and debug port, and never attach to a port you didn't start.
 - **Siren:** the browser won't play the store siren until the page has been tapped or clicked once.
 
-## Known issues (before the detail pass)
-- **Untested:** 3D smoothness on the Mac's real graphics (agents only tested with software rendering in headless Chrome), real iPad touch, and dark mode on the store.
+## Known issues
+- **Untested:** the siren's sound, real iPad touch, and 40 shoppers at once on the GPU.
 - **Store:**
-  - Cameras see over shelves.
-  - Shoppers can overlap each other.
-  - During an alert, the view keeps following the person until a preset is pressed.
+  - Cameras see over shelves, and shoppers can overlap.
+  - During an alert the view follows the person until a preset is pressed. At 16x they can leave before you see them, so stage it at 1x.
+  - The store detail agent ended before writing its report. Its diff was scanned and the result tested, but not reviewed line by line.
 - **Warehouse:**
-  - Stock drains fast on purpose, so the restock list always has items.
-  - Reloading resets the sim; a drawn layout is kept.
+  - Stock status is a small tag on the rack beam, so it can't be read from the Overview preset.
+  - Heavy goods are only stored on level 1, so forklifts rarely lift high. Workers and forklifts can overlap.
+  - Stock drains fast on purpose, so the restock list always has items. Reloading resets the sim; a drawn layout is kept.
 - **House:**
-  - The stairs and layout look wrong in "Both floors" (being fixed).
-  - People vanish on the stairs (being fixed).
+  - People and the dog walk through furniture.
+  - There are no ceilings in the cutaway, so pendant lights and the wall-side handrail look like they float.
   - The snapshot in a search answer is a 2D crop.
-- **All:** labels show through walls and racks (the house agent is fixing this for the house).
 
 ## Not built (outside the simulators)
 - Real CCTV or RTSP onboarding in the UI. `backend/scripts/camera_feed.py` exists as a command-line script.
