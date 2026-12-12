@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/services/api";
+import type { CameraIdentity } from "@/lib/camera-identity";
+import type { useCamera } from "./use-camera";
 import type { ChangeEvent, Frame, TrackedObject, WatchPhase } from "@/types";
 
 const INTERVAL_MS = 1000;
@@ -27,7 +29,8 @@ export interface WatchStats {
 }
 
 interface Options {
-  capture: (quality?: number, maxWidth?: number) => Promise<Blob>;
+  capture: ReturnType<typeof useCamera>["captureFrame"];
+  identity?: CameraIdentity | null;
   deviceId: string;
   locationName: string;
   cameraName?: string;
@@ -40,7 +43,7 @@ interface Options {
  * anything changed; this loop never overlaps requests, so a slow analysis just
  * lowers the frame rate instead of piling up uploads.
  */
-export function useWatch({ capture, deviceId, locationName, cameraName, kind = "browser" }: Options) {
+export function useWatch({ capture, deviceId, locationName, cameraName, identity, kind = "browser" }: Options) {
   const [running, setRunning] = useState(false);
   const [phase, setPhase] = useState<WatchPhase | null>(null);
   const [motion, setMotion] = useState(0);
@@ -53,6 +56,7 @@ export function useWatch({ capture, deviceId, locationName, cameraName, kind = "
   const [lastContact, setLastContact] = useState<number | null>(null);
   const [liveViewer, setLiveViewer] = useState(false);
 
+  const controller = useRef<AbortController | null>(null);
   const runId = useRef(0);
   const location = useRef(locationName);
   const name = useRef(cameraName);
@@ -63,12 +67,21 @@ export function useWatch({ capture, deviceId, locationName, cameraName, kind = "
 
   const stop = useCallback(() => {
     runId.current += 1; // invalidates the running loop
+    controller.current?.abort();
+    setLiveViewer(false);
     setRunning(false);
     setPhase(null);
   }, []);
 
   const start = useCallback(() => {
     const id = ++runId.current;
+    controller.current?.abort();
+    const run = new AbortController();
+    controller.current = run;
+    const session = crypto.randomUUID();
+    let sequence = 0;
+    setLiveViewer(false);
+    setLastContact(null);
     setRunning(true);
     setError(null);
 
@@ -77,16 +90,24 @@ export function useWatch({ capture, deviceId, locationName, cameraName, kind = "
         const started = performance.now();
         let delay = INTERVAL_MS;
         try {
-          const blob = await capture(0.75, MAX_WIDTH);
-          const res = await api.watchFrame(blob, deviceId, location.current, name.current, kind);
+          const frame = await capture(0.75, MAX_WIDTH);
+          if (run.signal.aborted) return;
+          const res = await api.watchFrame(frame.blob, deviceId, location.current, name.current, {
+            capture_session_id: session, frame_sequence: String(++sequence),
+            captured_at: frame.capturedAt, frame_width: String(frame.width), frame_height: String(frame.height),
+            ...(frame.angle === undefined ? {} : { screen_angle_deg: String(frame.angle) }),
+            ...(identity?.cameraRole && { camera_role: identity.cameraRole }),
+            ...(identity?.environmentId && { environment_id: identity.environmentId }),
+            ...(identity?.calibrationRef && { calibration_ref: identity.calibrationRef }),
+          }, run.signal, kind);
           if (runId.current !== id) return;
-          setError(null);
+          setError(res.analysis_error);
           setLastContact(Date.now());
           setLiveViewer(res.live_viewer);
           setPhase(res.phase);
           setMotion(res.motion);
           setScene(res.scene);
-          setPersonPresent(res.person_present);
+          if (res.analyzed) setPersonPresent(res.person_present);
           setStats((s) => ({
             framesSent: s.framesSent + 1,
             analyses: s.analyses + (res.analyzed ? 1 : 0),
@@ -113,6 +134,8 @@ export function useWatch({ capture, deviceId, locationName, cameraName, kind = "
           if (e instanceof ApiError && e.isUpgrade) {
             // Plan limit (camera count or kind): retrying won't help, so stop.
             runId.current += 1;
+            run.abort();
+            setLiveViewer(false);
             setRunning(false);
             setPhase(null);
             return;
@@ -124,7 +147,7 @@ export function useWatch({ capture, deviceId, locationName, cameraName, kind = "
       }
     };
     void loop();
-  }, [capture, deviceId, kind]);
+  }, [capture, deviceId, identity, kind]);
 
   const reset = useCallback(async () => {
     await api.resetWatch(deviceId);
@@ -135,13 +158,15 @@ export function useWatch({ capture, deviceId, locationName, cameraName, kind = "
   // Live video loop: runs only while the backend says someone is watching.
   useEffect(() => {
     if (!running || !liveViewer) return;
+    const live = new AbortController();
     let alive = true;
     const loop = async () => {
       while (alive) {
         const started = performance.now();
         try {
-          const blob = await capture(LIVE_QUALITY, LIVE_MAX_WIDTH);
-          const res = await api.watchLiveFrame(blob, deviceId);
+          const frame = await capture(LIVE_QUALITY, LIVE_MAX_WIDTH);
+          if (!alive) return;
+          const res = await api.watchLiveFrame(frame.blob, deviceId, live.signal);
           if (!alive) return;
           if (!res.live_viewer) {
             setLiveViewer(false); // viewer closed: back to analysis frames only
@@ -158,6 +183,7 @@ export function useWatch({ capture, deviceId, locationName, cameraName, kind = "
     };
     void loop();
     return () => {
+      live.abort();
       alive = false;
     };
   }, [running, liveViewer, capture, deviceId]);
@@ -165,6 +191,7 @@ export function useWatch({ capture, deviceId, locationName, cameraName, kind = "
   // Stop the loop when the component unmounts (navigating away).
   useEffect(() => () => {
     runId.current += 1;
+    controller.current?.abort();
   }, []);
 
   return {

@@ -4,6 +4,8 @@
  * their scenes apart. Name and location are just labels for the Cameras page
  * and for answers ("Kitchen counter · left side of the frame").
  */
+import type { CameraRole } from "@/types";
+
 export type Facing = "environment" | "user";
 
 export interface CameraIdentity {
@@ -11,6 +13,9 @@ export interface CameraIdentity {
   name: string;
   location: string;
   facing: Facing;
+  environmentId: string;
+  cameraRole: CameraRole | "";
+  calibrationRef: string;
 }
 
 const KEY = "recall.camera";
@@ -32,6 +37,9 @@ export function loadIdentity(): CameraIdentity {
           id: v.id,
           name: v.name ?? "",
           location: v.location ?? "",
+          environmentId: v.environmentId ?? "demo",
+          cameraRole: v.cameraRole ?? "",
+          calibrationRef: v.calibrationRef ?? "",
           facing: v.facing === "user" ? "user" : "environment",
         };
       }
@@ -39,7 +47,8 @@ export function loadIdentity(): CameraIdentity {
   } catch {
     // fall through to a fresh identity
   }
-  const fresh: CameraIdentity = { id: randomId(), name: "", location: "", facing: "environment" };
+  const fresh: CameraIdentity = { id: randomId(), name: "", location: "", facing: "environment",
+    environmentId: "demo", cameraRole: "", calibrationRef: "" };
   saveIdentity(fresh);
   return fresh;
 }

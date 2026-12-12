@@ -66,24 +66,46 @@ class WhopClient:
     ) -> dict[str, Any]:
         """POST /checkout_configurations -> {id: ch_..., purchase_url: https://whop.com/checkout/...}.
 
-        Whop renamed plans to "variants" (`variant_id`); older API versions take
-        `plan_id`. Try the current name first and fall back once."""
-        body: dict[str, Any] = {"mode": "payment", "metadata": metadata}
-        if redirect_url:
-            body["redirect_url"] = redirect_url
+        The current API takes the plan as `variant_id` (plan_... ids). Optional
+        fields are dropped one at a time if Whop rejects the request (e.g. an
+        http://localhost redirect_url or an account_id it doesn't accept), so the
+        metadata that links the payment to the Recall user is always kept.
+        Every rejection is logged; the first one is reported if all attempts fail."""
+        base: dict[str, Any] = {"mode": "payment", "variant_id": plan_id, "metadata": metadata}
+        optional: dict[str, Any] = {}
         if self.settings.whop_company_id:
-            body["account_id"] = self.settings.whop_company_id
-        res = await self._request("POST", "/checkout_configurations", {**body, "variant_id": plan_id})
-        if res.status_code in (400, 422):
-            logger.info("Whop rejected variant_id (%s); retrying with plan_id", self._error(res))
-            legacy = {k: v for k, v in body.items() if k != "account_id"}
-            res = await self._request("POST", "/checkout_configurations", {**legacy, "plan_id": plan_id})
+            optional["account_id"] = self.settings.whop_company_id
+        if redirect_url:
+            optional["redirect_url"] = redirect_url
+        attempts = [
+            {**base, **optional},
+            {**base, **{k: v for k, v in optional.items() if k != "account_id"}},
+            {**base, **{k: v for k, v in optional.items() if k != "redirect_url"}},
+            base,
+        ]
+        tried: list[dict[str, Any]] = []
+        errors: list[str] = []
+        res: httpx.Response | None = None
+        for body in attempts:
+            if body in tried:
+                continue
+            tried.append(body)
+            res = await self._request("POST", "/checkout_configurations", body)
+            if res.status_code < 400:
+                break
+            message = f"{res.status_code}: {self._error(res)}"
+            errors.append(message)
+            logger.warning("Whop rejected checkout %s -> %s", sorted(k for k in body if k != "metadata"), message)
+            if res.status_code not in (400, 422):
+                break  # auth/permission/server errors won't be fixed by dropping fields
+        assert res is not None
         if res.status_code >= 400:
-            raise WhopError(f"Whop checkout failed ({res.status_code}): {self._error(res)}")
+            raise WhopError(f"Whop checkout failed ({errors[0]})")
         data = res.json()
         url = data.get("purchase_url")
         if url and url.startswith("/"):
-            url = f"https://whop.com{url}"
+            host = "https://sandbox.whop.com" if "sandbox" in self.settings.whop_api_base else "https://whop.com"
+            url = f"{host}{url}"
         data["purchase_url"] = url
         return data
 

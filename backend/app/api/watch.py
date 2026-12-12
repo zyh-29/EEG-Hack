@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, File, Form, Path, Query, Response, UploadFile, status
+from fastapi import APIRouter, File, Form, HTTPException, Path, Query, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel
 
 from app.api.deps import AppContainer, Billing, UserId, Watch
 from app.core.errors import NotFoundError
-from app.schemas.watch import CameraList, WatchFrameResponse, WatchStatus
+from app.schemas.watch import CameraList, CameraRole, FrameSource, WatchFrameResponse, WatchStatus
 from app.utils.image_processing import validate_image
 
 router = APIRouter(prefix="/watch", tags=["watch"])
@@ -32,10 +33,24 @@ async def watch_frame(
     device_id: DeviceId = "default",
     location_name: Annotated[str | None, Form(max_length=120)] = None,
     camera_name: Annotated[str | None, Form(max_length=60)] = None,
+    capture_session_id: Annotated[str | None, Form(pattern=r"^[A-Za-z0-9_-]{1,64}$")] = None,
+    frame_sequence: Annotated[int | None, Form(ge=0)] = None,
+    captured_at: Annotated[AwareDatetime | None, Form()] = None,
+    frame_width: Annotated[int | None, Form(gt=0)] = None,
+    frame_height: Annotated[int | None, Form(gt=0)] = None,
+    environment_id: Annotated[str | None, Form(pattern=r"^[A-Za-z0-9_-]{1,64}$")] = None,
+    camera_role: Annotated[CameraRole | None, Form()] = None,
+    calibration_ref: Annotated[str | None, Form(max_length=120)] = None,
+    screen_angle_deg: Annotated[int | None, Form(ge=-360, le=360)] = None,
     camera_kind: CameraKind = "browser",
 ) -> WatchFrameResponse:
     """Send every frame here (about 1/s). Cheap unless the scene changed.
     The plan limits how many cameras run at once and which kinds are allowed."""
+    received_at = datetime.now(UTC)
+    if frame_sequence is not None and capture_session_id is None:
+        raise HTTPException(422, "frame_sequence requires capture_session_id")
+    if camera_role and not environment_id:
+        raise HTTPException(422, "A camera role requires an environment ID")
     await asyncio.to_thread(
         billing.check_camera, user_id, device_id, camera_kind, watch.active_devices(user_id)
     )
@@ -44,7 +59,16 @@ async def watch_frame(
     validated = await asyncio.to_thread(validate_image, data, max_bytes)
     location = " ".join((location_name or "").split()) or None
     name = " ".join((camera_name or "").split()) or None
-    return await watch.process(user_id, device_id, validated, location, name)
+    if ((frame_width is not None and frame_width != validated.width)
+            or (frame_height is not None and frame_height != validated.height)):
+        raise HTTPException(422, "Declared dimensions differ from the upright uploaded image")
+    source = FrameSource(
+        device_id=device_id, capture_session_id=capture_session_id, frame_sequence=frame_sequence,
+        captured_at=captured_at.astimezone(UTC) if captured_at else None, received_at=received_at,
+        frame_width=validated.width, frame_height=validated.height, screen_angle_deg=screen_angle_deg,
+        camera_role=camera_role, environment_id=environment_id, calibration_ref=calibration_ref,
+    )
+    return await watch.process(user_id, device_id, validated, location, name, source=source)
 
 
 class LiveFrameResponse(BaseModel):
@@ -119,8 +143,14 @@ async def camera_preview(
     user_id: UserId,
     watch: Watch,
     device_id: Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{1,64}$")],
+    source_received_at: AwareDatetime | None = None,
 ) -> Response:
-    """Latest analyzed view (people blurred). Not stored; held in memory only."""
+    """Latest analyzed view; an optional source timestamp pins the matching boxes."""
+    state = watch.live_state(user_id, device_id)
+    if source_received_at is not None and (
+        state is None or state.latest_analyzed is None or state.latest_analyzed.received_at != source_received_at
+    ):
+        raise HTTPException(409, "Analyzed preview has changed")
     data = watch.preview(user_id, device_id)
     if data is None:
         raise NotFoundError("No preview yet for this camera.")

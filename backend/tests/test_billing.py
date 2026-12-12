@@ -275,23 +275,39 @@ def test_checkout_creates_whop_checkout_tagged_with_user(tmp_path) -> None:
         assert client.post("/api/billing/checkout", json={"tier": "pro", "period": "yearly"}).status_code == 404
 
 
-def test_checkout_falls_back_to_plan_id(tmp_path) -> None:
+def test_checkout_drops_rejected_optional_fields(tmp_path) -> None:
     bodies: list[dict] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         bodies.append(body)
-        if "variant_id" in body:
-            return httpx.Response(400, json={"error": {"message": "unknown field variant_id"}})
+        if "redirect_url" in body:
+            return httpx.Response(400, json={"error": {"message": "redirect_url must be https"}})
         return httpx.Response(200, json={"id": "ch_2", "purchase_url": "/checkout/ch_2/"})
 
-    client, _ = build(tmp_path, whop_api_key="sk_test")
+    client, _ = build(tmp_path, whop_api_key="sk_test", whop_company_id="biz_1",
+                      whop_api_base="https://sandbox-api.whop.com/api/v1")
     with client:
         container = client.app.state.container
         container.billing.whop = WhopClient(container.settings, transport=httpx.MockTransport(handler))
         res = client.post("/api/billing/checkout", json={"tier": "pro"})
-        assert res.json()["url"] == "https://whop.com/checkout/ch_2/"
-        assert bodies[1]["plan_id"] == "plan_pro_m"
+        assert res.json()["url"] == "https://sandbox.whop.com/checkout/ch_2/"
+        final = bodies[-1]
+        assert final["variant_id"] == "plan_pro_m" and final["account_id"] == "biz_1"
+        assert "redirect_url" not in final and final["metadata"]["recall_tier"] == "pro"
+        assert all("plan_id" not in b for b in bodies)
+
+
+def test_checkout_reports_first_whop_error(tmp_path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"message": f"bad {len(request.content)}"}})
+
+    client, _ = build(tmp_path, whop_api_key="sk_test", whop_company_id="biz_1")
+    with client:
+        container = client.app.state.container
+        container.billing.whop = WhopClient(container.settings, transport=httpx.MockTransport(handler))
+        res = client.post("/api/billing/checkout", json={"tier": "pro"})
+        assert res.status_code == 502 and "Whop checkout failed (400: bad" in res.json()["detail"]
 
 
 def test_sync_pulls_membership_from_whop(tmp_path) -> None:

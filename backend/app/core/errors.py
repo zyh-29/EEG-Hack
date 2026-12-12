@@ -45,6 +45,11 @@ class AuthenticationError(RecallError):
     code = "unauthenticated"
 
 
+class CameraConflictError(RecallError):
+    status_code = 409
+    code = "camera_conflict"
+
+
 class UpgradeRequiredError(RecallError):
     """The user's membership tier doesn't include this, or a quota is used up.
 
