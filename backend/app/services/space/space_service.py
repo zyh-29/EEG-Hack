@@ -256,6 +256,11 @@ class SpaceService:
             else:
                 self._restart(s)
 
+    def forget_user(self, user_id: str) -> None:
+        s = self._sessions.pop(user_id, None)
+        if s is not None and s.task:
+            s.task.cancel()
+
     async def close(self) -> None:
         for s in self._sessions.values():
             if s.task:

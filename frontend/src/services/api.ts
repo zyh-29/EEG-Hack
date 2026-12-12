@@ -151,6 +151,7 @@ export function resolveImageUrl(url: string | null | undefined): string | null {
 }
 
 export const api = {
+  deleteAccount: () => request<void>("/api/account", { method: "DELETE" }),
   health: () => request<HealthResponse>("/api/health"),
   stats: () => request<Stats>("/api/stats"),
 

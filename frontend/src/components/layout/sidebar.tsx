@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Lock, LogOut } from "lucide-react";
+import { CircleUserRound, Lock } from "lucide-react";
 import { useHealth } from "@/hooks/use-health";
 import { useAuth } from "@/hooks/use-auth";
 import { useLocked, usePlan } from "@/hooks/use-plan";
@@ -45,17 +45,22 @@ function Connection() {
 }
 
 function Account() {
-  const { enabled, email, signOut } = useAuth();
+  const pathname = usePathname();
+  const { enabled, email } = useAuth();
   if (!enabled) return null;
   return (
-    <div className="flex items-center gap-2 px-3 text-xs text-subtle">
-      <span className="min-w-0 flex-1 truncate" title={email ?? undefined}>
-        {email}
-      </span>
-      <button type="button" onClick={() => void signOut()} className="flex items-center gap-1 hover:text-fg">
-        <LogOut className="size-3.5" /> Sign out
-      </button>
-    </div>
+    <Link
+      href="/account"
+      aria-current={pathname === "/account" ? "page" : undefined}
+      title={email ?? undefined}
+      className={cn(
+        "flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs transition-colors",
+        pathname === "/account" ? "bg-fill text-fg" : "text-muted hover:bg-fill",
+      )}
+    >
+      <CircleUserRound className="size-[1.15rem] shrink-0 text-subtle" strokeWidth={1.9} />
+      <span className="truncate">{email ?? "Account"}</span>
+    </Link>
   );
 }
 

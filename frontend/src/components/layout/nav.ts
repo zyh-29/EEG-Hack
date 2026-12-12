@@ -26,7 +26,7 @@ export const LIBRARY: NavItem[] = [
 export const ACCOUNT: NavItem[] = [{ href: "/plan", label: "Plan", icon: CreditCard }];
 
 /** Pages without their own entry light up the one they were opened from. */
-const PARENTS: Record<string, string> = { "/station": "/cameras", "/camera": "/cameras", "/journey": "/" };
+const PARENTS: Record<string, string> = { "/station": "/cameras", "/camera": "/cameras", "/journey": "/", "/account": "/more", "/privacy": "/more" };
 
 export function isActive(pathname: string, href: string): boolean {
   const at = PARENTS[pathname] ?? pathname;

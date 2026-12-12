@@ -341,6 +341,14 @@ class WatchService:
         """Remove a camera from the list (its stored memories stay)."""
         self._devices.pop((user_id, device_id), None)
 
+    async def forget_user(self, user_id: str) -> None:
+        """Drop every camera of a user, after any analysis still running has ended."""
+        for key in [k for k in self._devices if k[0] == user_id]:
+            self.reset(*key)  # a running analysis drops its result
+            async with self._devices[key].lock:
+                pass
+            self.forget(*key)
+
     def cameras(self, user_id: str) -> CameraList:
         now = datetime.now(UTC)
         out = [

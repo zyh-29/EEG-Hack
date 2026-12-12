@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api import (
+    account,
     alerts,
     billing,
     camera,
@@ -111,7 +112,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     for module in (
-        health, stats, camera, watch, objects, memories, search, items, alerts, space, inventory, billing, features,
+        health, stats, camera, watch, objects, memories, search, items, alerts, space, inventory, billing, features, account,
     ):  # fmt: skip
         app.include_router(module.router, prefix="/api")
 

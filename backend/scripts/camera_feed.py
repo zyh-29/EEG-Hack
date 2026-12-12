@@ -19,12 +19,16 @@ Examples (run from backend/, with the backend already running):
   .venv/bin/python scripts/camera_feed.py --source 0 --id usb-desk --location "Desk"
 
 Credentials in --source stay on this machine; they are never sent to Recall.
+
+If Recall requires a login, set these in the environment first: RECALL_EMAIL,
+RECALL_PASSWORD, SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY.
 """
 
 from __future__ import annotations
 
 import argparse
 import logging
+import os
 import re
 import signal
 import sys
@@ -67,6 +71,33 @@ def encode(frame, max_width: int, quality: int = 80) -> bytes:
     return buf.tobytes()
 
 
+class Login(requests.auth.AuthBase):
+    """Signs in with a Recall account and renews the session before it runs out."""
+
+    def __init__(self) -> None:
+        self.email, self.password, self.url, self.key = (
+            os.environ.get(n, "")
+            for n in ("RECALL_EMAIL", "RECALL_PASSWORD", "SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY")
+        )
+        self.token = ""
+        self.renew_at = 0.0
+
+    def __call__(self, request):
+        if self.email and time.monotonic() >= self.renew_at:
+            res = requests.post(
+                f"{self.url.rstrip('/')}/auth/v1/token?grant_type=password",
+                json={"email": self.email, "password": self.password},
+                headers={"apikey": self.key}, timeout=15,
+            )
+            res.raise_for_status()
+            session = res.json()
+            self.token = session["access_token"]
+            self.renew_at = time.monotonic() + session["expires_in"] * 0.8
+        if self.token:
+            request.headers["Authorization"] = f"Bearer {self.token}"
+        return request
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--source", required=True, help="RTSP/HTTP stream URL, video file, or webcam index")
@@ -89,6 +120,7 @@ def main() -> int:
     live_url = f"{args.api.rstrip('/')}/api/watch/live-frame"
     form = {"device_id": args.id, "camera_name": args.name or "", "location_name": args.location or "", "camera_kind": "stream"}
     session = requests.Session()
+    session.auth = Login()
     cap: cv2.VideoCapture | None = None
     backoff = 2.0
     last_phase = None

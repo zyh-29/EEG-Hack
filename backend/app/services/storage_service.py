@@ -7,9 +7,11 @@ Paths look like: {user_id}/{yyyy}/{mm}/{dd}/{frame_id}.{ext}
 from __future__ import annotations
 
 import logging
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
+from uuid import UUID
 
 from app.core.config import Settings
 from app.core.errors import ConfigurationError, NotFoundError, StorageError
@@ -29,6 +31,9 @@ class StorageService(Protocol):
     def upload(self, path: str, data: bytes, content_type: str) -> None: ...
     def download(self, path: str) -> bytes: ...
     def delete(self, path: str) -> None: ...
+    def delete_user(self, user_id: str) -> None:
+        """Every file of a user (all paths start with the user id)."""
+        ...
     def image_urls(self, frames: list[dict[str, Any]]) -> dict[str, str]:
         """Map frame id -> URL the browser can load (signed URL or API route)."""
         ...
@@ -71,6 +76,14 @@ class LocalStorageService:
             self._resolve(path).unlink(missing_ok=True)
         except OSError as exc:
             raise StorageError(f"Could not delete image: {exc}") from exc
+
+    def delete_user(self, user_id: str) -> None:
+        folder = self._resolve(str(UUID(user_id)))  # only ever one user's own folder
+        try:
+            if folder.is_dir():
+                shutil.rmtree(folder)
+        except OSError as exc:
+            raise StorageError(f"Could not delete images: {exc}") from exc
 
     def image_urls(self, frames: list[dict[str, Any]]) -> dict[str, str]:
         # Relative API path; the frontend prefixes NEXT_PUBLIC_API_URL.
@@ -115,6 +128,25 @@ class SupabaseStorageService:
             self._bucket().remove([path])
         except Exception as exc:
             raise StorageError(f"Delete from Supabase Storage failed: {exc}") from exc
+
+    def delete_user(self, user_id: str) -> None:
+        try:
+            self._delete_folder(str(UUID(user_id)))
+        except Exception as exc:
+            raise StorageError(f"Delete from Supabase Storage failed: {exc}") from exc
+
+    def _delete_folder(self, folder: str) -> None:
+        offset = 0  # skips subfolders, which stay listed until they are emptied
+        folders: list[str] = []
+        while entries := self._bucket().list(folder, {"limit": 100, "offset": offset}):
+            files = [f"{folder}/{e['name']}" for e in entries if e.get("id")]
+            subfolders = [f"{folder}/{e['name']}" for e in entries if not e.get("id")]
+            folders += subfolders
+            offset += len(subfolders)
+            if files:
+                self._bucket().remove(files)
+        for sub in folders:
+            self._delete_folder(sub)
 
     def image_urls(self, frames: list[dict[str, Any]]) -> dict[str, str]:
         if not frames:

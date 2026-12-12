@@ -331,7 +331,7 @@ class BillingService:
 
     # --- dev override -------------------------------------------------------------------
     def dev_override_allowed(self) -> bool:
-        return self.settings.dev_auth_enabled and self.settings.billing_dev_override
+        return not self.settings.is_production and self.settings.billing_dev_override
 
     def set_dev_tier(self, user_id: str, tier: TierId) -> None:
         mid = f"{DEV_PREFIX}{user_id}"

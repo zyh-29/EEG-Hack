@@ -1,6 +1,6 @@
 "use client";
 
-import { LogOut, Smartphone, Video } from "lucide-react";
+import { CircleUserRound, Hand, Smartphone, Video } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { useHealth } from "@/hooks/use-health";
 import { useLocked, usePlan } from "@/hooks/use-plan";
@@ -34,7 +34,7 @@ function System({ health }: { health: HealthResponse }) {
 export default function MorePage() {
   const { health, loading } = useHealth();
   const { status } = usePlan();
-  const { enabled, email, signOut } = useAuth();
+  const { enabled, email } = useAuth();
   const isLocked = useLocked();
   return (
     <div className="mx-auto max-w-2xl">
@@ -51,21 +51,12 @@ export default function MorePage() {
           <ListRow href="/camera" icon={Video} label="Take a single picture" />
         </ListGroup>
 
-        <ListGroup title={enabled ? (email ?? "Account") : undefined}>
+        <ListGroup title="Account">
+          {enabled && <ListRow href="/account" icon={CircleUserRound} label={email ?? "Account"} />}
           {ACCOUNT.map((n) => (
             <ListRow key={n.href} href={n.href} icon={n.icon} label={n.label} value={status?.enforced ? status.plan.name : undefined} />
           ))}
-          {enabled && (
-            <li>
-              <button
-                type="button"
-                onClick={() => void signOut()}
-                className="relative flex min-h-12 w-full items-center gap-3 px-4 text-left text-sm text-danger hover:bg-fill"
-              >
-                <LogOut className="size-5" strokeWidth={1.75} /> Sign out
-              </button>
-            </li>
-          )}
+          <ListRow href="/privacy" icon={Hand} label="Privacy" />
         </ListGroup>
 
         {health ? (

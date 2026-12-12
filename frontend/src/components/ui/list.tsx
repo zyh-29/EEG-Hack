@@ -44,3 +44,19 @@ export function ListRow({ href, ...content }: { href?: string; icon?: LucideIcon
     </li>
   );
 }
+
+/** A row that does something instead of opening a page. */
+export function ListAction({ label, danger, onClick, disabled }: { label: string; danger?: boolean; onClick: () => void; disabled?: boolean }) {
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={onClick}
+        disabled={disabled}
+        className={cn(ROW, "transition-colors hover:bg-fill active:bg-fill disabled:opacity-40", danger ? "text-danger" : "text-accent")}
+      >
+        {label}
+      </button>
+    </li>
+  );
+}

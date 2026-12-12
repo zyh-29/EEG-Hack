@@ -36,6 +36,10 @@ class Settings(BaseSettings):
     vision_mode: VisionMode = "mock"
     llm_mode: LLMMode = "mock"
 
+    # Outside production: require a Supabase sign-in instead of using the
+    # development user. Production always requires it.
+    login_required: bool = False
+
     supabase_url: str = ""
     # Accepts the new "secret" key (sb_secret_...) or the legacy service_role JWT.
     supabase_service_role_key: str = Field(
@@ -171,9 +175,13 @@ class Settings(BaseSettings):
         return ",".join(v.strip().rstrip("/") for v in value.split(",") if v.strip())
 
     @property
+    def is_production(self) -> bool:
+        return self.app_env == "production"
+
+    @property
     def dev_auth_enabled(self) -> bool:
         """The fixed development user is only honoured outside production."""
-        return self.app_env in ("development", "test")
+        return not self.is_production and not self.login_required
 
     @property
     def vision_prompts(self) -> dict[str, list[str]]:
@@ -214,7 +222,7 @@ class Settings(BaseSettings):
     @property
     def cors_origins(self) -> list[str]:
         origins = set(self.frontend_url.split(","))
-        if self.app_env != "production":
+        if not self.is_production:
             origins.update({"http://localhost:3000", "http://127.0.0.1:3000"})
         return sorted(origins)
 

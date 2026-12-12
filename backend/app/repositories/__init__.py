@@ -42,6 +42,14 @@ from app.repositories.search_history_repository import (
 )
 from app.repositories.calibration_repository import CalibrationRepository
 from app.repositories.sqlite import LocalDatabase
+from app.repositories.supabase_base import SupabaseTable
+
+# Every table with a user_id. Children first, so each delete is valid on its own.
+USER_TABLES = (
+    "stock_events", "shelves", "observations", "frames", "objects", "search_history",
+    "item_samples", "alert_rules", "watchlist", "question_usage", "whop_memberships",
+    "camera_calibrations",
+)  # fmt: skip
 
 
 @dataclass
@@ -56,11 +64,18 @@ class Repositories:
     inventory: InventoryRepository
     ping: Callable[[], None]
     calibrations: CalibrationRepository
+    delete_user: Callable[[str], None]  # every row of a user, in all tables
 
 
 def build_repositories(settings: Settings) -> Repositories:
     if settings.storage_mode == "local":
         db = LocalDatabase(settings.local_data_dir / "recall.db")
+
+        def delete_local(user_id: str) -> None:
+            with db.connect() as conn:  # single transaction
+                for table in USER_TABLES:
+                    conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+
         return Repositories(
             objects=SQLiteObjectRepository(db),
             frames=SQLiteFrameRepository(db),
@@ -72,12 +87,18 @@ def build_repositories(settings: Settings) -> Repositories:
             inventory=SQLiteInventoryRepository(db),
             ping=db.ping,
             calibrations=CalibrationRepository(db=db),
+            delete_user=delete_local,
         )
 
     client = get_supabase_client(settings.supabase_url, settings.supabase_service_role_key)
 
     def ping() -> None:
         client.table("objects").select("id").limit(1).execute()
+
+    def delete_user(user_id: str) -> None:
+        for name in USER_TABLES:
+            table = SupabaseTable(client, name)
+            table.run(table.table().delete().eq("user_id", user_id))
 
     return Repositories(
         objects=SupabaseObjectRepository(client),
@@ -90,4 +111,5 @@ def build_repositories(settings: Settings) -> Repositories:
         inventory=SupabaseInventoryRepository(client),
         ping=ping,
         calibrations=CalibrationRepository(client=client),
+        delete_user=delete_user,
     )

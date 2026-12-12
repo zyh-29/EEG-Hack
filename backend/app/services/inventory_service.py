@@ -149,6 +149,9 @@ class InventoryService:
         self.repos.inventory.update(row["user_id"], row["id"], values)
         row.update(values)
 
+    def forget_user(self, user_id: str) -> None:
+        self._shelves.pop(user_id, None)
+
     def overview(self, user_id: str) -> Inventory:
         online = {f.device_id: f for f in self.watch.newest_frames() if f.user_id == user_id}
         return Inventory(

@@ -17,6 +17,9 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   devIndicators: false, // the demo runs the dev server; its badge would cover the phone tab bar
   partialPrefetching: true,
+  // The layout shows the sign-in screen instead of the page while signed out. That
+  // is intended; by default Next reports it with a badge over the phone tab bar.
+  experimental: { instantInsights: { validationLevel: "manual-warning" } },
   // Shown as a QR code, so a phone can join without typing (local demo only).
   env: process.env.VERCEL ? {} : { NEXT_PUBLIC_LAN_ADDRESS: lanAddresses()[0] ?? "" },
   allowedDevOrigins: lanAddresses(),

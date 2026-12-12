@@ -1,7 +1,7 @@
 """Request user resolution.
 
-* development/test: the fixed DEV_USER_ID (no login), as before.
-* production: a Supabase Auth access token is required. It is verified with the
+* development/test: the fixed DEV_USER_ID (no login), unless LOGIN_REQUIRED=true.
+* production, or LOGIN_REQUIRED=true: a Supabase Auth access token is required. It is verified with the
   project's public signing keys (JWKS, ES256/RS256), so no secret is needed:
   signature, expiry, audience ("authenticated") and issuer must all match.
   The token comes from `Authorization: Bearer …`, or, for GET requests only,
@@ -69,9 +69,14 @@ def get_current_user_id(request: Request) -> UUID:
     if not settings.supabase_url:
         raise AuthenticationError(
             "Authentication is not configured: set SUPABASE_URL (Supabase Auth) in "
-            f"production, or APP_ENV=development in backend/.env for local use."
+            "production, or APP_ENV=development in backend/.env for local use."
         )
     token = _token(request)
     if not token:
         raise AuthenticationError("Sign in to use Recall.")
-    return verify_token(token, settings)
+    user_id = verify_token(token, settings)
+    # An access token stays valid for up to an hour after its account is deleted.
+    # A camera still running on one must not start the account's data again.
+    if str(user_id) in request.app.state.container.deleted_users:
+        raise AuthenticationError("This account was deleted.")
+    return user_id

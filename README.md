@@ -224,9 +224,26 @@ Set `VISION_MODE=mock` to run without the detector and its 1 GB install. Only ma
   1. In the Supabase dashboard **SQL Editor**, run the files in `supabase/migrations/` in order. With the Supabase CLI, run `supabase db push` instead. They create the tables, indexes, the `updated_at` trigger, owner-only row-level-security policies, and the private `recall-frames` bucket.
   2. Set `SUPABASE_URL` and `SUPABASE_SECRET_KEY` in `backend/.env` (dashboard → Project Settings → API Keys → secret key), then `STORAGE_MODE=supabase`.
 
-  The secret key is used **only by the backend**; never put it in the frontend. Images stay private, and the browser gets short-lived signed URLs. The migrations were checked against Postgres 17 (re-runnable; cross-user links and other users' rows rejected). `user_id` isn't tied to `auth.users` yet, because there's no login. The first migration explains how to add that.
+  The secret key is used **only by the backend**; never put it in the frontend. Images stay private, and the browser gets short-lived signed URLs. The migrations were checked against Postgres 17 (re-runnable; cross-user links and other users' rows rejected). `user_id` isn't tied to `auth.users` yet; the first migration explains how to add that.
 
 **Frames saved before blurring existed:** `cd backend && .venv/bin/python scripts/blur_existing_frames.py` lists the frames that still show people. Add `--apply` to blur them; originals are backed up to `data/originals-backup/` first. This works with local storage only.
+
+## Login (Supabase)
+
+Off by default: everyone who opens Recall shares one local user. To require an account:
+
+1. `backend/.env`: set `SUPABASE_URL`, `SUPABASE_SECRET_KEY` (needed to delete accounts) and `LOGIN_REQUIRED=true`.
+2. `frontend/.env.local`: set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`.
+3. Restart both. Every camera phone signs in too. This works with `STORAGE_MODE=local`: only accounts live in Supabase, pictures stay on the computer.
+4. To keep what was saved before login existed, sign up, stop the backend and run `scripts/move_local_data.py --email <you>` from `backend/` (add `--apply` to do it).
+
+In the Supabase dashboard:
+
+- **Authentication → URL Configuration:** add the addresses people open Recall at, such as `https://localhost:3000` and `https://<computer-lan-ip>:3000`. Links in emails only return to listed addresses.
+- **Authentication → Emails → SMTP:** connect your own email sender. Supabase's built-in one only delivers to members of your Supabase organization, a few messages an hour.
+- **Authentication → Sign In / Providers → Apple:** the Sign in with Apple button appears in Recall once this is on (needs an Apple Developer account).
+
+For an App Store version, the app already has in-app account deletion, a privacy page at `/privacy`, password AutoFill and sign-up that asks only for an email and password. Still to do for a submission: contact details on the privacy page, a demo account for App Review, revoking Apple's token when an account that uses Sign in with Apple is deleted, and memberships sold in the app, which must follow Apple's in-app purchase rules.
 
 ## Deploying (free)
 
@@ -290,7 +307,7 @@ Backend tests use a scripted fake detector, so they run in under a second withou
 ## Security notes
 
 - `.env` files are gitignored. Only the `*.example` files are committed, and they contain no secrets.
-- Dev auth, a fixed user ID with no login, works only when `APP_ENV` is `development` or `test`. It defaults to off.
+- Dev auth, a fixed user ID with no login, works only when `APP_ENV` is `development` or `test` and `LOGIN_REQUIRED` is off. It defaults to off.
 - Uploads are checked by their content (JPEG, PNG or WebP only, at most 10 MB, with a pixel limit).
 
 ## Memberships (Whop)
