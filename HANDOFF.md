@@ -39,7 +39,7 @@ Each sim keeps its logic in plain TypeScript, separate from drawing: seeded and 
 |---|---|---|
 | `/simulator` | `app/simulator/page.tsx` | Start page with three cards |
 | `/simulator/store` | `components/simulator/store/` | "Demo Superstore": a Target-style big-box layout with no Target name, logo or colors. Departments, 8 cameras, shoppers, heatmap, aisle ranking, stock levels, "Find an item", concealment alarm, draw mode |
-| `/simulator/store/kiosk` | `store/kiosk.tsx` | iPad-style customer search: department, aisle, stock, and the route from the entrance |
+| `/simulator/store/kiosk?at=<kiosk id>` | `store/kiosk.tsx`, `store/wayfinding.ts` | iPad-style customer search: department, aisle, stock, and the route plus turn-by-turn steps from that kiosk. `at` says which kiosk the tablet is (`kiosk-entrance`, `kiosk-electronics`, `kiosk-apparel`, `kiosk-back`); without it, the first one. Kiosks are part of the store layout: shown in 2D and 3D, tap one to open it, add or move them in draw mode |
 | `/simulator/warehouse` | `components/simulator/warehouse/` | E-commerce fulfillment center: receiving and shipping docks, pallet racks, forward-pick shelving, 50 products, pickers and forklifts, locate, restock list, restock orders that bring in trucks, draw mode |
 | `/simulator/home` | `components/simulator/home/` | Average two-story house: family of 4 plus a dog, 25 everyday items, "Where are my keys?" search, "Hide my keys" demo button. Bedrooms and bathrooms are deliberately unwatched |
 

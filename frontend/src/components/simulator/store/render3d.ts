@@ -12,7 +12,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import type { ConcealmentEvent, Shopper, StoreSim } from "./engine";
-import type { Rect, Shelf, StoreLayout } from "./layout";
+import type { Kiosk, Rect, Shelf, StoreLayout } from "./layout";
 import {
   Batch,
   atlasMaterial,
@@ -25,6 +25,7 @@ import {
   floorTexture,
   garmentGeometry,
   hash,
+  kioskTexture,
   menuTexture,
   pegboardTexture,
   priceStripTexture,
@@ -65,6 +66,7 @@ const FRONT_H = 1.4;
 const CEIL_H = 10;
 const CAM_H = 5.4;
 const PERSON_H = 3.6;
+const KIOSK_H = 3.2;
 const MAX_PEOPLE = 112;
 
 const shelfHeight = (s: Shelf) => (s.kind === "fridge" ? FRIDGE_H : s.kind === "rack" ? RACK_H : SHELF_H);
@@ -535,6 +537,11 @@ export class StoreScene3D {
       const h = shelfHeight(s);
       pick.push({ x: s.x + s.w / 2, y: h / 2, z: s.y + s.h / 2, w: s.w, h, d: s.h, owner: s.id });
     }
+    for (const k of L.kiosks) {
+      this.buildKiosk(k, theme);
+      // A little wider than the stand, so it's easy to tap.
+      pick.push({ x: k.x + 0.5, y: KIOSK_H / 2, z: k.y + 0.5, w: 1.6, h: KIOSK_H, d: 1.6, owner: k.id });
+    }
     this.buildApparelWall(L, B, prods);
     this.buildCartCorral(L, B);
     this.buildSigns(L, theme);
@@ -616,7 +623,7 @@ export class StoreScene3D {
     this.tagMesh = tagMesh;
     this.statics.add(tagMesh);
 
-    // Invisible pick boxes, one per shelf.
+    // Invisible pick boxes, one per shelf and kiosk.
     const pickMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial(), Math.max(1, pick.length));
     this.pickOwner = [];
     pick.forEach((p, i) => {
@@ -992,6 +999,30 @@ export class StoreScene3D {
       staffAt(a, electronics ? "#2c5a7a" : "#2c5a7a");
     }
     if (label) this.hangingSign(label.toUpperCase(), cx, cz, 5.6, { bg: "#22262c", fg: "#ffffff", h: 0.6 });
+  }
+
+  /** A tablet on a stand, with a sign above it. Built facing +z, then turned. */
+  private buildKiosk(k: Kiosk, theme: Theme) {
+    const g = new THREE.Group();
+    const body = new THREE.MeshStandardMaterial({ color: 0xf2f3f5, roughness: 0.4, metalness: 0.1 });
+    const part = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, tilt = 0) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z);
+      m.rotation.x = tilt;
+      m.castShadow = m.receiveShadow = true;
+      g.add(m);
+      return m;
+    };
+    part(new THREE.CylinderGeometry(0.48, 0.5, 0.08, 28), new THREE.MeshStandardMaterial({ color: 0x3b3d42, roughness: 0.5, metalness: 0.4 }), 0, 0.04, 0);
+    part(new THREE.BoxGeometry(0.26, 2.2, 0.14), body, 0, 1.15, -0.08);
+    const tilt = -0.3;
+    part(new THREE.BoxGeometry(1.02, 1.34, 0.1), new THREE.MeshStandardMaterial({ color: 0x1c1d20, roughness: 0.3, metalness: 0.3 }), 0, 2.5, 0, tilt);
+    const screen = part(new THREE.PlaneGeometry(0.92, 1.23), new THREE.MeshBasicMaterial({ map: kioskTexture(theme.accent), toneMapped: false }), 0, 2.5 - Math.sin(tilt) * 0.056, Math.cos(tilt) * 0.056, tilt);
+    screen.castShadow = screen.receiveShadow = false;
+    g.position.set(k.x + 0.5, 0, k.y + 0.5);
+    g.rotation.y = Math.PI / 2 - (k.facing * Math.PI) / 180;
+    this.statics.add(g);
+    this.hangingSign("STORE GUIDE", k.x + 0.5, k.y + 0.5, 4.5, { bg: theme.accent, fg: "#ffffff", h: 0.75, tilt: 0.5 });
   }
 
   /** A two-sided sign hanging from the ceiling on cables, tilted up a little to read from above. */
@@ -1708,6 +1739,12 @@ export class StoreScene3D {
     if (sel) {
       this.outline.position.set(sel.x + sel.w / 2, 0, sel.y + sel.h / 2);
       this.outline.scale.set(sel.w + 0.3, shelfHeight(sel) + 0.3, sel.h + 0.3);
+    }
+    const kiosk = f.selected ? L.kiosks.find((k) => k.id === f.selected) : null;
+    if (kiosk) {
+      this.outline.visible = true;
+      this.outline.position.set(kiosk.x + 0.5, 0, kiosk.y + 0.5);
+      this.outline.scale.set(1.3, KIOSK_H + 0.2, 1.3);
     }
     const found = f.found ? L.shelves.find((s) => s.id === f.found!.shelfId) : null;
     this.highlight.visible = this.pin.visible = !!found;

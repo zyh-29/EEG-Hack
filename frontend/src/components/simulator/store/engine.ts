@@ -32,7 +32,7 @@ export function makeRng(seed: number): () => number {
 export interface Grid {
   w: number;
   h: number;
-  /** 1 where nobody can walk: walls, shelves, counters. */
+  /** 1 where nobody can walk: walls, shelves, counters, kiosks. */
   blocked: Uint8Array;
 }
 
@@ -53,6 +53,7 @@ export function buildGrid(layout: StoreLayout): Grid {
   for (const d of layout.doors) for (let x = d.x; x < d.x + d.w; x++) if (x > 0 && x < w - 1) blocked[(h - 1) * w + x] = 0;
   for (const r of [...layout.shelves, ...layout.counters, ...(layout.fixtures ?? [])])
     for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) mark(x, y);
+  for (const k of layout.kiosks) mark(k.x, k.y);
   return { w, h, blocked };
 }
 
@@ -322,16 +323,6 @@ export function doorCells(layout: StoreLayout, kind: "entrance" | "exit"): Cell[
   for (const d of layout.doors)
     if (d.kind === kind) for (let x = d.x; x < d.x + d.w; x++) if (x > 0 && x < layout.w - 1) out.push({ x, y: layout.h - 1 });
   return out;
-}
-
-/** Route from the entrance to a product, as points for drawing (cell centres). */
-export function routeToProduct(layout: StoreLayout, g: Grid, info: ProductInfo): { x: number; y: number }[] | null {
-  const doors = doorCells(layout, "entrance");
-  if (!info.access || doors.length === 0) return null;
-  const from = doors[Math.floor(doors.length / 2)];
-  const cells = findPath(g, from, info.access);
-  if (!cells) return null;
-  return [{ x: from.x + 0.5, y: from.y + 0.5 }, ...smoothPath(g, cells)];
 }
 
 /* ------------------------------------------------------------------ */

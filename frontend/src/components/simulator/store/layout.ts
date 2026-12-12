@@ -62,6 +62,16 @@ export interface Door {
   w: number;
 }
 
+/** A customer tablet on a stand. It takes up one cell. */
+export interface Kiosk {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  /** Which way the screen points, in degrees: 0 is right, 90 is down. Customers stand on that side. */
+  facing: number;
+}
+
 export interface Aisle {
   id: number;
   /** Short sign above the aisle, e.g. "E1". */
@@ -93,6 +103,7 @@ export interface StoreLayout {
   /** Other things nobody walks through: guest services, café, service counters. */
   fixtures: Rect[];
   doors: Door[];
+  kiosks: Kiosk[];
 }
 
 export const LAYOUT_KEY = "recall.sim.store.layout.v2";
@@ -290,6 +301,17 @@ const APPAREL: { code: string; name: string; x: number; items: P[] }[] = [
   },
 ];
 
+/**
+ * Kiosks stand where people stop to look around. Their screens face the front of
+ * the store, so a customer looks the same way as the map: up is straight ahead.
+ */
+const KIOSKS: Kiosk[] = [
+  { id: "kiosk-entrance", name: "Entrance", x: 10, y: 36, facing: 90 },
+  { id: "kiosk-electronics", name: "Electronics", x: 34, y: 29, facing: 90 },
+  { id: "kiosk-apparel", name: "Apparel", x: 63, y: 31, facing: 90 },
+  { id: "kiosk-back", name: "Back of store", x: 41, y: 4, facing: 90 },
+];
+
 /** The preset: "Demo Superstore", a 72 x 44 cell big-box store. */
 export function defaultLayout(): StoreLayout {
   const shelves: Shelf[] = [];
@@ -436,6 +458,7 @@ export function defaultLayout(): StoreLayout {
       { kind: "entrance", x: 6, w: 4 },
       { kind: "exit", x: 11, w: 4 },
     ],
+    kiosks: KIOSKS.map((k) => ({ ...k })),
   };
 }
 
@@ -456,13 +479,22 @@ function isLayout(v: unknown): v is StoreLayout {
   );
 }
 
+/** Plans saved before kiosks existed get the preset ones, wherever they still fit. */
+function withKiosks(l: StoreLayout): StoreLayout {
+  if (Array.isArray(l.kiosks)) return l;
+  const things = [...l.shelves, ...l.counters, ...l.fixtures];
+  const open = (x: number, y: number) =>
+    x >= 1 && y >= 1 && x < l.w - 1 && y < l.h - 1 && !things.some((r) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
+  return { ...l, kiosks: KIOSKS.filter((k) => open(k.x, k.y) && open(k.x, k.y + 1)).map((k) => ({ ...k })) };
+}
+
 /** The saved layout, or the preset. Only call in the browser. */
 export function loadLayout(): StoreLayout {
   try {
     const raw = localStorage.getItem(LAYOUT_KEY);
     if (raw) {
       const parsed: unknown = JSON.parse(raw);
-      if (isLayout(parsed)) return parsed;
+      if (isLayout(parsed)) return withKiosks(parsed);
     }
   } catch {
     // Private mode or a broken save: fall back to the preset.

@@ -412,6 +412,39 @@ export function menuTexture(): THREE.CanvasTexture {
 }
 
 /** A screen: dark glass with a lit UI. */
+/** The kiosk's start screen: a title, a search box and a small map with a route. */
+export function kioskTexture(accent: string): THREE.CanvasTexture {
+  const [c, ctx] = canvas(192, 256);
+  ctx.fillStyle = "#f5f5f7";
+  ctx.fillRect(0, 0, 192, 256);
+  ctx.fillStyle = accent;
+  ctx.fillRect(0, 0, 192, 64);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "800 26px -apple-system, system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("Find an item", 96, 33);
+  ctx.fillRect(14, 78, 164, 30);
+  ctx.strokeStyle = "#b9bcc4";
+  ctx.lineWidth = 3;
+  ctx.strokeRect(14, 78, 164, 30);
+  ctx.fillStyle = "#d5d8de";
+  for (let i = 0; i < 5; i++) ctx.fillRect(24 + i * 32, 130, 16, 66);
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.moveTo(96, 236);
+  ctx.lineTo(96, 212);
+  ctx.lineTo(144, 212);
+  ctx.lineTo(144, 160);
+  ctx.stroke();
+  ctx.fillStyle = "#ff3b30";
+  ctx.beginPath();
+  ctx.arc(144, 154, 8, 0, Math.PI * 2);
+  ctx.fill();
+  return tex(c);
+}
+
 export function screenTexture(kind: "pos" | "self" | "case"): THREE.CanvasTexture {
   const [c, ctx] = canvas(128, 96);
   ctx.fillStyle = kind === "case" ? "#0d2238" : "#0b1520";
