@@ -19,6 +19,15 @@ fi
 dry=${AUTOPUSH_DRY_RUN:-0}
 
 git add -A
+
+# Never commit large files (GitHub rejects >100 MB; model weights live locally).
+big=""
+while IFS= read -r f; do
+  [ -f "$f" ] || continue
+  if [ "$(wc -c < "$f")" -gt 52428800 ]; then git reset -q -- "$f"; big="$big $f"; fi
+done < <(git diff --cached --name-only --diff-filter=AM)
+[ -n "$big" ] && msg "skipped large files:$big"
+
 staged=$(git diff --cached --name-only)
 
 # Refuse to commit anything that looks like a secret.
