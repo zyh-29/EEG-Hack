@@ -78,7 +78,7 @@ def build_container(settings: Settings) -> Container:
         )
         container.watch = WatchService(settings, container.memory, container.vision)
         if settings.vision_mode == "yolo_world" and settings.item_recognition:
-            container.recognizer = ItemRecognizer(container.repos)
+            container.recognizer = ItemRecognizer(container.repos, settings.vision_device)
             container.watch.recognizer = container.recognizer
         container.search = SearchService(container.memory, container.llm, container.watch)
     else:

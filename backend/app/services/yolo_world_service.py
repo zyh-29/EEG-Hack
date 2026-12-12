@@ -120,14 +120,9 @@ class YoloWorldVisionService(VisionService):
         logger.error(message)
 
     def _pick_device(self, torch: Any) -> str:
-        wanted = self.settings.vision_device
-        if wanted != "auto":
-            return wanted
-        if torch.backends.mps.is_available():
-            return "mps"
-        if torch.cuda.is_available():
-            return "cuda"
-        return "cpu"
+        from app.core.device import pick_device
+
+        return pick_device(torch, self.settings.vision_device)
 
     def add_classes(self, names: list[str]) -> list[str]:
         """Add item names (e.g. enrolled "My items") to the detector's vocabulary,

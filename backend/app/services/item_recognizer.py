@@ -54,8 +54,10 @@ class Match:
 
 
 class ItemRecognizer:
-    def __init__(self, repos: Repositories) -> None:
+    def __init__(self, repos: Repositories, device: str = "auto") -> None:
         self.repos = repos
+        self.wanted_device = device  # VISION_DEVICE: auto | cpu | cuda | mps
+        self.device = "cpu"
         self.status = "not_loaded"  # not_loaded | ready | error
         self._model = None
         self._lock = threading.Lock()
@@ -70,8 +72,16 @@ class ItemRecognizer:
                 import torch
                 import torchvision.transforms as T
 
+                from app.core.device import pick_device
+
+                # auto: NVIDIA GPU if present. On Apple Silicon this small model
+                # is faster on the CPU than on MPS (117 vs 289 ms for 8 crops).
+                wanted = self.wanted_device
+                if wanted == "auto":
+                    wanted = "cuda" if torch.cuda.is_available() else "cpu"
+                self.device = pick_device(torch, wanted)
                 model = torch.hub.load("facebookresearch/dinov2", MODEL, verbose=False)
-                model.eval()
+                model = model.to(self.device).eval()
                 self._torch = torch
                 self._prep = T.Compose(
                     [
@@ -83,7 +93,7 @@ class ItemRecognizer:
                 )
                 self._model = model
                 self.status = "ready"
-                logger.info("Item recognizer ready (%s)", MODEL)
+                logger.info("Item recognizer ready (%s on %s)", MODEL, self.device)
             except Exception:
                 self.status = "error"
                 logger.exception("Item recognizer unavailable; detector labels are used as-is")
@@ -92,7 +102,7 @@ class ItemRecognizer:
         """L2-normalized embeddings (numpy, float32), one row per image."""
         with self._lock:
             torch = self._torch
-            batch = torch.stack([self._prep(img.convert("RGB")) for img in images])
+            batch = torch.stack([self._prep(img.convert("RGB")) for img in images]).to(self.device)
             with torch.no_grad():
                 out = self._model(batch).float()
         out = out / out.norm(dim=1, keepdim=True)
