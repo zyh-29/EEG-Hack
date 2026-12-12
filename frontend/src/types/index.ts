@@ -68,6 +68,26 @@ export interface ObjectHistory {
   observations: Observation[];
 }
 
+/** A stay in one place (consecutive sightings by one camera). */
+export interface JourneyStop {
+  id: string;
+  device_id: string | null;
+  camera_name: string | null;
+  location: string | null;
+  first_seen: string;
+  last_seen: string;
+  /** When the camera recorded it as gone; null if no camera saw it leave. */
+  left_at: string | null;
+  sightings: number;
+  look_alikes: number;
+  observation: Observation;
+}
+
+export interface ObjectJourney {
+  object: RecallObject;
+  stops: JourneyStop[];
+}
+
 export interface CaptureResponse {
   frame: Frame;
   scene_description: string | null;

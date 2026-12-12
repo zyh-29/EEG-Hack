@@ -1,4 +1,5 @@
-import { Clock, Gauge, MapPin, SearchX } from "lucide-react";
+import Link from "next/link";
+import { Clock, Gauge, MapPin, Route, SearchX } from "lucide-react";
 import { formatConfidence, formatFull, titleCase } from "@/lib/format";
 import { Card, CardHeader } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/state";
@@ -95,6 +96,14 @@ export function SearchResult({ result }: { result: SearchResponse }) {
                 />
               )}
             </dl>
+            {result.object_id && (
+              <Link
+                href={`/journey?item=${result.object_id}`}
+                className="flex items-center gap-1.5 self-start text-xs text-muted transition-colors hover:text-fg"
+              >
+                <Route className="size-3.5" /> See its journey
+              </Link>
+            )}
           </div>
         </div>
       </Card>

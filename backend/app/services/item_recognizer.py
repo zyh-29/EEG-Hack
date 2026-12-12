@@ -145,18 +145,7 @@ class ItemRecognizer:
         if matrix is None or not crops:
             return [None] * len(crops)
         sims = self.embed(crops) @ matrix.T  # crops x samples
-        distinct = sorted(set(names))
-        out: list[Match | None] = []
-        for row in sims:
-            per_item = {
-                n: max(float(row[i]) for i, nm in enumerate(names) if nm == n) for n in distinct
-            }
-            ranked = sorted(per_item.items(), key=lambda kv: -kv[1])
-            best_name, best = ranked[0]
-            second = ranked[1][1] if len(ranked) > 1 else 0.0
-            ok = best >= MIN_SIMILARITY and best - second >= MIN_MARGIN
-            out.append(Match(best_name, best) if ok else None)
-        return out
+        return [decide(names, row) for row in sims]
 
     # --- runtime ----------------------------------------------------------
     async def refine(
@@ -220,6 +209,39 @@ class ItemRecognizer:
         )
         self.invalidate(user_id)
         return row
+
+
+def decide(
+    names: list[str],
+    similarities: np.ndarray,
+    min_similarity: float = MIN_SIMILARITY,
+    min_margin: float = MIN_MARGIN,
+) -> Match | None:
+    """The item one box shows, from its similarity to each reference photo
+    (`names[i]` is the item in photo i), or None when it isn't clear enough."""
+    per_item: dict[str, float] = {}
+    for name, score in zip(names, similarities, strict=True):
+        per_item[name] = max(float(score), per_item.get(name, -1.0))
+    ranked = sorted(per_item.items(), key=lambda kv: (-kv[1], kv[0]))
+    if not ranked:
+        return None
+    name, best = ranked[0]
+    second = ranked[1][1] if len(ranked) > 1 else 0.0
+    return Match(name, best) if best >= min_similarity and best - second >= min_margin else None
+
+
+def reference_crop(img: Image.Image, detections: list[DetectedObject]) -> Image.Image:
+    """The item in a reference photo: the largest confident box that isn't a
+    person, or the centre of the photo when the detector finds nothing."""
+    candidates = [
+        d for d in detections
+        if d.name != "person" and d.bounding_box and d.bounding_box.width * d.bounding_box.height >= 0.01
+    ]
+    if candidates:
+        best = max(candidates, key=lambda d: d.confidence * (d.bounding_box.width * d.bounding_box.height) ** 0.5)
+        return crop(img, best.bounding_box)
+    w, h = img.size
+    return img.crop((int(w * 0.1), int(h * 0.1), int(w * 0.9), int(h * 0.9)))
 
 
 def crop(img: Image.Image, box: BoundingBox | None, padding: float = CROP_PADDING) -> Image.Image:

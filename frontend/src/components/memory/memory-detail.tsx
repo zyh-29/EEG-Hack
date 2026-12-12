@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { EyeOff, History, MapPin, Trash2 } from "lucide-react";
+import Link from "next/link";
+import { EyeOff, History, MapPin, Route, Trash2 } from "lucide-react";
 import { api } from "@/services/api";
 import { formatFull } from "@/lib/format";
 import { frameChanges } from "@/lib/frame-changes";
@@ -46,10 +47,18 @@ function HistoryPanel({ objectId }: { objectId: string }) {
   const { history } = data;
   return (
     <div className="space-y-2">
-      <p className="text-xs text-subtle">
-        {history.observations.length} sighting{history.observations.length === 1 ? "" : "s"} of{" "}
-        <span className="text-muted">{history.object.name}</span>, newest first
-      </p>
+      <div className="flex items-center justify-between gap-3 text-xs text-subtle">
+        <p>
+          {history.observations.length} sighting{history.observations.length === 1 ? "" : "s"} of{" "}
+          <span className="text-muted">{history.object.name}</span>, newest first
+        </p>
+        <Link
+          href={`/journey?item=${objectId}`}
+          className="flex shrink-0 items-center gap-1.5 text-muted transition-colors hover:text-fg"
+        >
+          <Route className="size-3.5" /> See its journey
+        </Link>
+      </div>
       <ObservationList observations={[...history.observations].reverse()} />
     </div>
   );
