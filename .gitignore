@@ -49,6 +49,7 @@ credentials.json
 
 # --- Claude Code personal settings ---
 .claude/settings.local.json
+.claude/worktrees/
 
 # --- Model weights (downloaded on first use) ---
 backend/models/
