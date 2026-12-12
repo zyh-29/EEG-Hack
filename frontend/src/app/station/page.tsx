@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { ArrowLeft, Moon, Power, RefreshCw, SwitchCamera, Video } from "lucide-react";
+import { ArrowLeft, Eye, Moon, Power, RefreshCw, SwitchCamera, Video } from "lucide-react";
 import { useCamera } from "@/hooks/use-camera";
 import { useHealth } from "@/hooks/use-health";
 import { useWakeLock } from "@/hooks/use-wake-lock";
@@ -208,6 +208,11 @@ export default function StationPage() {
             {watch.stats.framesSent} frames · {watch.stats.stored} saved
             {!wakeActive && " · screen may sleep"}
           </span>
+          {watch.liveViewer && (
+            <span className="flex shrink-0 items-center gap-1 rounded-md bg-red-500/15 px-1.5 py-0.5 text-red-300">
+              <Eye className="size-3" /> Viewed live
+            </span>
+          )}
         </div>
         {/* Four equal columns: fits a 320px-wide phone. */}
         <div className="grid grid-cols-4 gap-2">

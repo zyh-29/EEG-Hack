@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { Cctv, Clock, MapPin, RefreshCw, Smartphone, Trash2, Users } from "lucide-react";
+import { Cctv, Clock, MapPin, Play, RefreshCw, Smartphone, Trash2, Users } from "lucide-react";
 import { api } from "@/services/api";
 import { formatRelative } from "@/lib/format";
 import { PageHeader } from "@/components/layout/page-header";
@@ -12,6 +12,7 @@ import { Card } from "@/components/ui/card";
 import { ErrorState, LoadingState } from "@/components/ui/state";
 import { StatusDot } from "@/components/ui/status-dot";
 import { PhaseBadge } from "@/components/camera/watch-status";
+import { LiveViewer } from "@/components/camera/live-viewer";
 import type { CameraInfo } from "@/types";
 
 const POLL_MS = 3000;
@@ -20,6 +21,8 @@ export default function CamerasPage() {
   const [cameras, setCameras] = useState<CameraInfo[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(0); // set after mount (no clock reads during prerender)
+  const [watching, setWatching] = useState<string | null>(null);
+  const closeViewer = useCallback(() => setWatching(null), []);
 
   const load = useCallback(async () => {
     try {
@@ -40,6 +43,8 @@ export default function CamerasPage() {
   }, [load]);
 
   const online = cameras?.filter((c) => c.online).length ?? 0;
+
+  const watchedCamera = watching ? (cameras?.find((c) => c.device_id === watching) ?? null) : null;
 
   return (
     <>
@@ -67,17 +72,35 @@ export default function CamerasPage() {
           )}
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
             {cameras.map((c) => (
-              <CameraCard key={c.device_id} camera={c} now={now} onChanged={load} />
+              <CameraCard
+                key={c.device_id}
+                camera={c}
+                now={now}
+                onChanged={load}
+                onWatch={() => setWatching(c.device_id)}
+              />
             ))}
           </div>
           <AddCamera empty={cameras.length === 0} />
         </div>
       )}
+
+      {watchedCamera && <LiveViewer camera={watchedCamera} onClose={closeViewer} />}
     </>
   );
 }
 
-function CameraCard({ camera: c, now, onChanged }: { camera: CameraInfo; now: number; onChanged: () => void }) {
+function CameraCard({
+  camera: c,
+  now,
+  onChanged,
+  onWatch,
+}: {
+  camera: CameraInfo;
+  now: number;
+  onChanged: () => void;
+  onWatch: () => void;
+}) {
   const [busy, setBusy] = useState(false);
   const act = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -91,7 +114,13 @@ function CameraCard({ camera: c, now, onChanged }: { camera: CameraInfo; now: nu
 
   return (
     <Card className="overflow-hidden p-0">
-      <div className="relative aspect-video bg-bg">
+      <button
+        type="button"
+        onClick={onWatch}
+        disabled={!c.online && !c.has_preview}
+        className="group relative block aspect-video w-full bg-bg text-left disabled:cursor-default"
+        aria-label={`Watch ${c.name ?? c.device_id} live`}
+      >
         {c.has_preview ? (
           // eslint-disable-next-line @next/next/no-img-element -- in-memory preview served by the API
           <img
@@ -116,7 +145,14 @@ function CameraCard({ camera: c, now, onChanged }: { camera: CameraInfo; now: nu
             <Users className="size-3" /> Person in view
           </span>
         )}
-      </div>
+        {c.online && (
+          <span className="absolute inset-0 flex items-center justify-center bg-black/0 opacity-0 transition group-hover:bg-black/40 group-hover:opacity-100 group-focus-visible:bg-black/40 group-focus-visible:opacity-100">
+            <span className="flex items-center gap-2 rounded-full bg-white px-3 py-1.5 text-xs font-medium text-black">
+              <Play className="size-3.5 fill-current" /> Watch live
+            </span>
+          </span>
+        )}
+      </button>
 
       <div className="space-y-3 p-4">
         <div>

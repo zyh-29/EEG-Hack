@@ -68,6 +68,20 @@ async def camera_preview(
     return Response(content=data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
+@router.get("/cameras/{device_id}/live")
+async def camera_live(
+    user_id: UserId,
+    watch: Watch,
+    device_id: Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{1,64}$")],
+) -> Response:
+    """Newest frame from this camera (people blurred). Memory only, never stored.
+    Polling this also asks the camera to send frames faster while you watch."""
+    data = await watch.live(user_id, device_id)
+    if data is None:
+        raise NotFoundError("No live frame from this camera yet.")
+    return Response(content=data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
 @router.delete("/cameras/{device_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def forget_camera(
     user_id: UserId,

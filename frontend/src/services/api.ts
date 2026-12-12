@@ -99,6 +99,15 @@ export const api = {
   /** `version` busts the browser cache when the preview changes. */
   cameraPreviewUrl: (deviceId: string, version: string | number) =>
     `${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/preview?v=${encodeURIComponent(String(version))}`,
+  /** Newest frame for the live view (people blurred), or null if the camera hasn't sent one. */
+  cameraLiveFrame: async (deviceId: string): Promise<Blob | null> => {
+    const res = await fetch(`${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/live`, {
+      cache: "no-store",
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new ApiError(UNREACHABLE, res.status);
+    return res.blob();
+  },
   resetWatch: (deviceId: string) =>
     request<void>(`/api/watch/state?device_id=${encodeURIComponent(deviceId)}`, { method: "DELETE" }),
 

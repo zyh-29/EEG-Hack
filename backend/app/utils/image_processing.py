@@ -81,9 +81,10 @@ def _apply_exif_orientation(data: bytes, fmt: str, width: int, height: int) -> t
         return out.getvalue(), upright.width, upright.height
 
 
-def preview_jpeg(image: ValidatedImage, people: list, max_width: int = 480) -> bytes:
-    """Small JPEG of the frame for the Cameras page, with people blurred."""
-    blurred = blur_regions(image, people) if people else image
+def preview_jpeg(image: ValidatedImage, people: list, max_width: int = 480, keep: list | None = None) -> bytes:
+    """Small JPEG of the frame for the Cameras page, with people blurred
+    (`keep` item boxes stay sharp, as in stored frames)."""
+    blurred = blur_regions(image, people, keep=keep) if people else image
     with Image.open(io.BytesIO(blurred.data)) as src:
         img = src.convert("RGB")
         if img.width > max_width:

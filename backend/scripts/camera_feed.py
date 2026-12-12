@@ -87,6 +87,7 @@ def main() -> int:
     cap: cv2.VideoCapture | None = None
     backoff = 2.0
     last_phase = None
+    watched = False
 
     log.info("Feeding %s -> %s as '%s'", redact(args.source), url, args.name or args.id)
     while running:
@@ -125,12 +126,15 @@ def main() -> int:
             elif body.get("phase") != last_phase:
                 log.info("Phase: %s %s", body.get("phase"), body.get("message", ""))
             last_phase = body.get("phase")
+            watched = bool(body.get("live_viewer"))
         except (requests.RequestException, ValueError) as exc:  # ValueError: non-JSON reply
             log.warning("Backend not reachable or bad reply (%s); retrying", exc.__class__.__name__)
             time.sleep(3)
             continue
 
-        time.sleep(max(0.0, args.interval - (time.monotonic() - started)))
+        # Someone is watching live on the Cameras page: send faster (max 2 fps).
+        interval = min(args.interval, 0.5) if watched else args.interval
+        time.sleep(max(0.0, interval - (time.monotonic() - started)))
 
     if cap is not None:
         cap.release()

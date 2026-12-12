@@ -149,6 +149,7 @@ export interface WatchFrameResponse {
   vision_mode: string;
   vision_status: string;
   message: string;
+  live_viewer: boolean;
 }
 
 export interface CaptureInput {

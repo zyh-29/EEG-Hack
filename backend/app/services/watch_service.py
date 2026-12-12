@@ -54,7 +54,9 @@ from app.utils.spatial import center_distance, containment, describe_position, i
 logger = logging.getLogger(__name__)
 
 MAX_DEVICES = 100  # cameras kept in memory per user; the longest-silent one is dropped first
-DETECTION_RETRY_SECONDS = 30.0  # after a detector error, wait before auto-retrying small changes
+DETECTION_RETRY_SECONDS = 30.0
+LIVE_VIEWER_SECONDS = 5.0  # a live viewer counts as present this long after its last fetch
+LIVE_MAX_WIDTH = 960  # after a detector error, wait before auto-retrying small changes
 ONLINE_SECONDS = 15  # a camera that sent a frame this recently counts as online
 THUMB_SIZE = (160, 120)  # enough resolution to notice an AirPods-sized change
 
@@ -86,6 +88,12 @@ class DeviceState:
     changes_stored: int = 0
     person_present: bool = False
     preview: bytes | None = None
+    # Live view: the newest frame (memory only, never stored) and its blurred JPEG.
+    latest: ValidatedImage | None = None
+    latest_seq: int = 0
+    live_jpeg: tuple[int, bytes] | None = None
+    live_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    viewer_until: float = 0.0  # monotonic; someone watched the live view recently
     generation: int = 0  # bumped by reset(); an analysis started earlier is discarded
     retry_after: float = 0.0  # monotonic time; set after a detector failure
 
@@ -260,6 +268,34 @@ class WatchService:
         out.sort(key=lambda c: (not c.online, (c.name or c.device_id).lower()))
         return CameraList(cameras=out, online_seconds=ONLINE_SECONDS)
 
+    async def live(self, user_id: str, device_id: str) -> bytes | None:
+        """Newest frame as a JPEG for the live view, people blurred.
+
+        Memory only, never stored. Person detection runs here, so it costs
+        nothing unless someone is watching. If blurring is on and detection
+        fails, nothing is returned rather than an unblurred frame."""
+        state = self._devices.get((user_id, device_id))
+        if state is None or state.latest is None:
+            return None
+        state.viewer_until = time.monotonic() + LIVE_VIEWER_SECONDS
+        async with state.live_lock:
+            seq, image = state.latest_seq, state.latest
+            if state.live_jpeg and state.live_jpeg[0] == seq:
+                return state.live_jpeg[1]
+            people: list = []
+            keep: list = []
+            if self.settings.privacy_blur_people:
+                try:
+                    detections = await self.vision.detect_objects(image.data)
+                except Exception:
+                    logger.warning("Live view: person detection failed for %s", device_id, exc_info=True)
+                    return None
+                people = [p.bounding_box for p in self.vision.people(detections) if p.bounding_box]
+                keep = self.vision.sharp_boxes([d for d in detections if d.name != "person"])
+            data = await asyncio.to_thread(preview_jpeg, image, people, LIVE_MAX_WIDTH, keep)
+            state.live_jpeg = (seq, data)
+            return data
+
     def preview(self, user_id: str, device_id: str) -> bytes | None:
         state = self._devices.get((user_id, device_id))
         return state.preview if state else None
@@ -291,6 +327,8 @@ class WatchService:
         state = self._state(user_id, device_id)
         state.last_seen = datetime.now(UTC)
         state.frames_received += 1
+        state.latest = image
+        state.latest_seq += 1
         state.location_name = location_name or state.location_name
         state.name = camera_name or state.name
         if state.lock.locked():
@@ -500,6 +538,7 @@ class WatchService:
             vision_mode=self.vision.name,
             vision_status=self.vision.status,
             message=message,
+            live_viewer=time.monotonic() < state.viewer_until,
         )
 
 

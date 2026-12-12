@@ -6,6 +6,7 @@ import type { ChangeEvent, Frame, TrackedObject, WatchPhase } from "@/types";
 
 const INTERVAL_MS = 1000;
 const ERROR_BACKOFF_MS = 3000;
+const LIVE_INTERVAL_MS = 500; // while someone watches this camera live
 const MAX_WIDTH = 960; // enough for detection, small enough to send every second
 const MAX_LOG = 50;
 
@@ -44,6 +45,7 @@ export function useWatch({ capture, deviceId, locationName, cameraName }: Option
   const [stats, setStats] = useState<WatchStats>({ framesSent: 0, analyses: 0, stored: 0 });
   const [error, setError] = useState<string | null>(null);
   const [lastContact, setLastContact] = useState<number | null>(null);
+  const [liveViewer, setLiveViewer] = useState(false);
 
   const runId = useRef(0);
   const location = useRef(locationName);
@@ -74,6 +76,8 @@ export function useWatch({ capture, deviceId, locationName, cameraName }: Option
           if (runId.current !== id) return;
           setError(null);
           setLastContact(Date.now());
+          if (res.live_viewer) delay = LIVE_INTERVAL_MS;
+          setLiveViewer(res.live_viewer);
           setPhase(res.phase);
           setMotion(res.motion);
           setScene(res.scene);
@@ -122,6 +126,6 @@ export function useWatch({ capture, deviceId, locationName, cameraName }: Option
   }, []);
 
   return {
-    running, phase, motion, scene, personPresent, log, lastFrame, stats, error, lastContact, start, stop, reset,
+    running, phase, motion, scene, personPresent, log, lastFrame, stats, error, lastContact, liveViewer, start, stop, reset,
   };
 }

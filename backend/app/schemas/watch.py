@@ -40,6 +40,9 @@ class WatchFrameResponse(BaseModel):
     vision_mode: str
     vision_status: str
     message: str = ""
+    live_viewer: bool = Field(
+        default=False, description="Someone is watching this camera live; send frames faster"
+    )
 
 
 class WatchStatus(BaseModel):
