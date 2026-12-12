@@ -133,7 +133,8 @@ export const api = {
     request<SearchResponse>("/api/search", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query }),
+      // The browser's time zone, so "today" or "this morning" follow the user's clock.
+      body: JSON.stringify({ query, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
     }),
 
   watchFrame: (image: Blob, deviceId: string, locationName?: string, cameraName?: string,

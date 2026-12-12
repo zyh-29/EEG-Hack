@@ -10,13 +10,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from app.repositories.base import utc_now_iso
 from app.schemas.observations import ObservationOut
-from app.schemas.search import SearchResponse
-from app.services.llm_service import LLMService
+from app.schemas.search import SearchResponse, SearchTimeRange
+from app.services.llm_service import LLMService, _ago, _is_plural
 from app.services.memory_service import MemoryService
+from app.services.time_range import TimeRange, parse_time_range, resolve_timezone
 
 if TYPE_CHECKING:
     from app.services.watch_service import WatchService
@@ -32,17 +34,23 @@ class SearchService:
         self.llm = llm
         self.watch = watch
 
-    async def search(self, user_id: str, query: str) -> SearchResponse:
-        interpretation = await self.llm.interpret_query(query)
+    async def search(
+        self, user_id: str, query: str, timezone: str | None = None, now: datetime | None = None
+    ) -> SearchResponse:
+        now = now or datetime.now(UTC)
+        # "where were my keys yesterday": the time phrase limits which sightings count.
+        subject, time_range = parse_time_range(query, now, resolve_timezone(timezone))
+        interpretation = await self.llm.interpret_query(subject)
         matches = await asyncio.to_thread(
             self.memory.find_matching_objects, user_id, interpretation.keywords
         )
 
-        # Pick the best-scoring object that actually has observations;
-        # ties go to the most recently seen one.
+        # Pick the best-scoring object that actually has observations (in the asked
+        # time, when there is one); ties go to the most recently seen one.
         best_name: str | None = None
         best_history: list[ObservationOut] = []
-        best_key: tuple[float, str] | None = None
+        best_all: list[ObservationOut] = []
+        best_key: tuple[bool, float, str] | None = None
         best_semantic = False
         for match in matches[:5]:
             history = await asyncio.to_thread(
@@ -50,15 +58,27 @@ class SearchService:
             )
             if not history.observations:
                 continue
-            key = (match.score, history.observations[-1].observed_at.isoformat())
+            in_time = (
+                [o for o in history.observations if time_range.contains(o.observed_at)]
+                if time_range
+                else history.observations
+            )
+            newest = (in_time or history.observations)[-1]
+            key = (bool(in_time), match.score, newest.observed_at.isoformat())
             if best_key is None or key > best_key:
-                best_key, best_name, best_history = key, history.object.name, history.observations
+                best_key, best_name = key, history.object.name
+                best_history, best_all = in_time, history.observations
                 best_semantic = match.semantic
 
         latest = best_history[-1] if best_history else None
-        answer = await self.llm.generate_response(
-            query, interpretation, best_name, latest, best_history
-        )
+        if time_range and latest is None and best_all:
+            answer = _not_in_time(best_name or "item", time_range, best_all[-1])
+        else:
+            answer = await self.llm.generate_response(
+                query, interpretation, best_name, latest, best_history
+            )
+            if latest and time_range:
+                answer = f"{time_range.lead()}, {answer[0].lower()}{answer[1:]}"
         if latest and best_semantic:
             answer = (
                 f"Nothing is named exactly that; the closest item I track is \u201c{best_name}\u201d. "
@@ -66,7 +86,11 @@ class SearchService:
             )
         related = list(reversed(best_history[:-1]))[:MAX_RELATED]
 
-        camera = await asyncio.to_thread(self._camera_for, user_id, latest, best_name) if latest else None
+        # What the camera sees now only matters when this is the newest sighting.
+        is_newest = latest is not None and best_all and latest.id == best_all[-1].id
+        camera = (
+            await asyncio.to_thread(self._camera_for, user_id, latest, best_name) if is_newest else None
+        )
         if camera and camera.still_in_view is True:
             answer += f" {camera.name or 'The camera'} still sees it there right now."
         elif camera and camera.still_in_view is False:
@@ -93,6 +117,14 @@ class SearchService:
             llm_mode=self.llm.name,
             related_observations=related,
             camera=camera,
+            time_range=(
+                SearchTimeRange(
+                    label=time_range.label, kind=time_range.kind,
+                    start=time_range.start, end=time_range.end,
+                )
+                if time_range
+                else None
+            ),
         )
         evidence = ([str(latest.id)] if latest else []) + [str(o.id) for o in related]
         await asyncio.to_thread(self._record, user_id, response, evidence)
@@ -123,3 +155,14 @@ class SearchService:
         except Exception:
             # Search history is a log; never fail the search because of it.
             logger.exception("Could not record search history")
+
+
+def _not_in_time(name: str, time_range: TimeRange, newest: ObservationOut) -> str:
+    """The item is known, but no sighting falls in the asked time."""
+    be = "were" if _is_plural(name) else "was"
+    if time_range.kind == "as_of":
+        opener = f"I hadn't seen your {name} yet as of {time_range.label}."
+    else:
+        opener = f"I didn't see your {name} {time_range.label}."
+    where = f" at {newest.location_description}" if newest.location_description else ""
+    return f"{opener} {'They' if be == 'were' else 'It'} {be} last seen{where} {_ago(newest.observed_at)}."

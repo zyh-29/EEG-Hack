@@ -12,4 +12,4 @@ router = APIRouter(tags=["search"])
 
 @router.post("/search", response_model=SearchResponse)
 async def search(body: SearchRequest, user_id: UserId, service: Search) -> SearchResponse:
-    return await service.search(user_id, body.query)
+    return await service.search(user_id, body.query, timezone=body.timezone)

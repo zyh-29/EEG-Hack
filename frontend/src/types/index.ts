@@ -94,6 +94,16 @@ export interface SearchResponse {
   llm_mode: string;
   related_observations: Observation[];
   camera: SightingCamera | null;
+  /** Set when the question named a time ("yesterday", "2 hours ago"); `found` is within it. */
+  time_range: SearchTimeRange | null;
+}
+
+/** "window": sightings between start and end. "as_of": the latest sighting at or before end. */
+export interface SearchTimeRange {
+  label: string;
+  kind: "window" | "as_of";
+  start: string | null;
+  end: string;
 }
 
 /** An alerted item moved or disappeared on a camera. */

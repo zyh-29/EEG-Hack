@@ -114,6 +114,7 @@ camera ──1 frame/s──▶ motion check ──still 2 s──▶ YOLO-World
 - **Search:**
   - First by name and by each item's detector aliases ("earbuds" finds AirPods).
   - Then by meaning with the local CLIP text model ("spectacles" finds glasses). These matches are labelled "Matched by meaning".
+  - A time in the question narrows it down: "where were my keys **yesterday**", "this morning", "last night", "in the last 3 hours", "on Monday", "last week". "**2 hours ago**" answers where the item was at that moment. Days follow the browser's time zone. If the item wasn't seen in that time, the answer says so and gives its last sighting.
 
 ### Tuning (in `backend/.env`; restart the backend after changes)
 
