@@ -192,6 +192,10 @@ export default function DashboardPage() {
           setSelected(null);
           load();
         }}
+        onUpdated={(f) => {
+          setSelected(f);
+          load();
+        }}
       />
     </>
   );
