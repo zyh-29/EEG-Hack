@@ -155,3 +155,26 @@ def test_two_tables_keep_their_identity_between_scans():
     ids = {s.id for s in layout.slabs}
     layout.update(two)
     assert len(ids) == 2 and {s.id for s in layout.slabs} == ids
+
+
+def test_nothing_floats_and_nobody_stands_in_a_table():
+    table = track(1, "table", "furniture", [0, 0, 0], [2.0, 0.74, 0.9])
+    lamp = track(2, "lamp", "furniture", [3, 1.4, 0], [0.4, 1.5, 0.4])  # seen too high, far away
+    cup = track(3, "mug", "item", [0.3, 1.1, 0.1], [0.1, 0.1, 0.1])  # above the tabletop
+    person = track(4, "person", "person", [0.5, 0, 0.1], [0.48, 1.2, 0.3])
+    shelf = track(5, "bookshelf", "furniture", [-3, 0, 0], [0.8, 1.8, 0.3])
+    book = track(6, "book", "item", [-3, 1.0, 0], [0.16, 0.03, 0.23])  # on a middle shelf
+    objects, _ = arrange([table, lamp, cup, person, shelf, book], Layout())
+    by = {t.id: t for t in objects}
+    assert by[2].position[1] == 0.0
+    assert by[3].position[1] == 0.74
+    assert abs(by[4].position[2]) >= 0.45 + 0.2  # moved out to the long edge
+    assert by[6].position[1] == 1.0
+
+
+def test_a_stub_table_at_the_end_of_a_long_one_is_dropped():
+    long = track(1, "table", "furniture", [0, 0, 0], [3.0, 0.74, 0.9])
+    stub = track(2, "table", "furniture", [1.85, 0, 0.3], [0.5, 0.7, 0.5])
+    apart = track(3, "table", "furniture", [5, 0, 0], [0.5, 0.7, 0.5])
+    objects, _ = arrange([long, stub, apart], Layout())
+    assert sorted(t.id for t in objects) == [1, 3]
