@@ -497,7 +497,14 @@ export interface RigTiming {
   frames?: Record<string, {seq: number; age_ms: number; offset_ms?: number; uncertainty_ms?: number;
     transport_ms?: number; rtt_ms?: number; version: string; bytes: number; role: string}>;
 }
+export interface Distances {
+  pairs: Record<string, {m: number; cm: number; signed_m: number | null; abs_m: number | null; relative_pct: number | null}>;
+  n: number; mae_m: number | null; rmse_m: number | null; max_m: number | null;
+}
 export interface SpaceState {
+  distances?: Distances;
+  experiment?: { experiment_id: string; samples: number; limit: number; ended?: string; distances: Distances;
+    mean_error_m?: number; mean_step_m?: number; duplicate_rate?: number };
   timing?: RigTiming | null;
   mode?: string;
   environment_id?: string | null;

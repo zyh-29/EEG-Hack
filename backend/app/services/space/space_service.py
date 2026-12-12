@@ -73,6 +73,7 @@ from app.services.vision_service import VisionService
 from app.utils.spatial import iou
 from app.services.watch_service import LIVE_VIEWER_SECONDS, LiveImage, WatchService
 from app.services.space.recording import Recorder
+from app.services.space.benchmark import Experiment, measure
 
 
 logger = logging.getLogger(__name__)
@@ -149,6 +150,7 @@ class Session:
     recorder: Recorder | None = None
     environment: str | None = None
     sync_mode: str = "best"
+    experiment: Experiment | None = None
     timing: dict = field(default_factory=dict)
     solves: deque = field(default_factory=lambda: deque(maxlen=120))
     last_good: float | None = None
@@ -202,6 +204,8 @@ class SpaceService:
                           fps=(len(recent)-1)/(now-recent[0]) if len(recent)>1 else 0,
                           last_valid_age_s=now-s.last_good if s.last_good else None)
         return SpaceState(
+            experiment=s.experiment.summary() if s.experiment else None,
+            distances=measure(s.map.profiles, {}) if s.environment else None,
             timing=timing, mode="fixed" if s.environment else "handheld", environment_id=s.environment,
             scale_factor=s.frame.scale if s.frame else None,
             scale_objects=s.scale_objects,
@@ -385,6 +389,8 @@ class SpaceService:
             except ValueError as exc:
                 s.status, s.message = "searching", str(exc)
                 s.cameras, s.tracks = [], []
+                if s.experiment:
+                    s.experiment.sample(s, s.message)
             return
         live = self.watch.live_images(user_id)[:MAX_CAMERAS]
         if not live:
@@ -468,6 +474,8 @@ class SpaceService:
             s.status, s.message = "live", ""
         else:
             s.status, s.message = "searching", "Not enough reliable depth to build a surface."
+        if s.experiment:
+            s.experiment.sample(s, None if placed else s.message)
 
     def solve_together(self, s: Session, live: list[LiveImage], detections: list[list[DetectedObject]]):
         """Map and objects from the same frames, in that order: fixed rigs (which

@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Box, Eye, Link2, List, RotateCcw, Search, SlidersHorizontal, Smartphone, Unlink, X } from "lucide-react";
 import { RigDetails } from "./rig-details";
 import { CalibrationLink } from "./calibration-setup";
+import { Benchmark } from "./benchmark";
 import { Diagnostics } from "./diagnostics";
 import { useSpace } from "@/hooks/use-space";
 import { SyncChoice } from "./sync-mode";
@@ -254,6 +255,7 @@ export function SpaceView() {
               <X className="size-4" />
             </button>
           </div>
+          {state?.mode === "fixed" && <Benchmark state={state} />}
           <RigDetails state={state} />
           {state && <Diagnostics state={state} layers={layers} onChange={setLayers} />}
         </aside>

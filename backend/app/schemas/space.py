@@ -121,6 +121,8 @@ class SpaceShelf(BaseModel):
 
 class SpaceState(BaseModel):
     timing: dict | None = None
+    experiment: dict | None = None
+    distances: dict | None = None
     status: SpaceStatus
     message: str = ""
     map_version: int = 0
@@ -142,6 +144,14 @@ class SpaceState(BaseModel):
     shelves: list[SpaceShelf] = Field(default_factory=list)
     layout: SpaceLayout | None = None
     coverage: SpaceCoverage | None = None
+
+
+class ExperimentCommand(BaseModel):
+    action: Literal["measure", "start", "stop", "reset", "json", "csv"]
+    truth: dict[Literal["AB", "AC", "BC"], float] = Field(default_factory=dict)
+    item: str | None = Field(default=None, min_length=1, max_length=100)
+    point: tuple[float, float, float] | None = None
+    model_config = {"allow_inf_nan": False}
 
 
 class RigCommand(BaseModel):

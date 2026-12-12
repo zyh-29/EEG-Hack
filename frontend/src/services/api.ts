@@ -299,6 +299,9 @@ export const api = {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action, environment_id, height_m, device_id, revision, sync_mode }),
     }),
+  benchmark: <T,>(action: string, args: object = {}) => request<T>("/api/space/benchmark", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({action, ...args}),
+  }),
   spaceState: () => request<SpaceState>("/api/space"),
   spaceSurface: async (): Promise<{ version: number; data: ArrayBuffer }> => {
     const res = await authFetch("/api/space/surface");

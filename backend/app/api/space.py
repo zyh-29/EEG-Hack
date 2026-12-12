@@ -7,7 +7,7 @@ import asyncio
 from fastapi import APIRouter, HTTPException, Response, status
 
 from app.api.deps import AppContainer, Space, UserId
-from app.schemas.space import RigCommand, SpaceState
+from app.schemas.space import ExperimentCommand, RigCommand, SpaceState
 
 router = APIRouter(prefix="/space", tags=["space"])
 
@@ -119,3 +119,36 @@ async def calibration(command: RigCommand, user_id: UserId, space: Space, contai
             raise HTTPException(422, str(exc)) from exc
         except cv2.error as exc:
             raise HTTPException(422, "Unusable calibration image. Check focus and board visibility.") from exc
+
+
+@router.post("/benchmark")
+async def benchmark(command: ExperimentCommand, user_id: UserId, space: Space):
+    from app.services.space.benchmark import Experiment, measure, stamp
+    s = space._session(user_id)
+    if not s.environment:
+        raise HTTPException(409, "Start a calibrated fixed rig first.")
+    action = command.action
+    try:
+        distances = measure(s.map.profiles, command.truth)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if action == "measure":
+        return distances
+    if action == "reset":
+        s.experiment = None
+        return {}
+    if action == "start":
+        if s.experiment:
+            raise HTTPException(409, "Export or reset the current experiment first.")
+        if command.point and not command.item:
+            raise HTTPException(422, "Set an item name for position measurements.")
+        s.experiment = Experiment(s, space.settings, command.truth, command.item, command.point)
+    if not s.experiment:
+        raise HTTPException(409, "Start an experiment first.")
+    if action == "stop" and not s.experiment.end:
+        s.experiment.end = stamp()
+    if action in ("json", "csv"):
+        if not s.experiment.end:
+            raise HTTPException(409, "Stop the experiment before exporting.")
+        return {"content": await asyncio.to_thread(s.experiment.export, action)}
+    return s.experiment.summary()
