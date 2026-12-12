@@ -14,6 +14,7 @@ class FramePool:
         self.drops = {}
         self.bytes = 0
         self.versions = {}
+        self.uploads = {}
 
     def _pop(self, key, dropped=True):
         _, frame = self.queues[key].popleft()
@@ -27,6 +28,7 @@ class FramePool:
             self.bytes -= len(frame.image.data)
         self.drops.pop(key, None)
         self.versions.pop(key, None)
+        self.uploads.pop(key, None)
 
     def bind(self, user, profiles):
         for d, profile in profiles.items():
@@ -57,6 +59,7 @@ class FramePool:
             elif last.seq >= frame.seq:
                 self.drops[key] = self.drops.get(key, 0)+1
                 return
+        self.uploads.setdefault(key, deque(maxlen=120)).append((now, len(frame.image.data)))
         q.append((now, frame))
         self.bytes += len(frame.image.data)
         if len(q) > self.cfg.rig_capacity:
@@ -91,7 +94,10 @@ class FramePool:
             pools.append(frames)
             diag[d] = dict(role=profile["config"]["role"], count=len(q), eligible=len(frames),
                            bytes=sum(len(c.image.data) for _, c in q), dropped=self.drops.get(key, 0))
-        info = dict(mode=mode, buffers=diag, capacity=self.cfg.rig_capacity,
+        # Trailing 10 s of accepted analysis payload, excluding preview and HTTP overhead.
+        cutoff = time.monotonic()-10
+        rate = sum(n for d in profiles for t,n in self.uploads.get((user,d),()) if t>=cutoff)/10
+        info = dict(upload_Bps=rate, mode=mode, buffers=diag, capacity=self.cfg.rig_capacity,
                     missing=[v["role"] for v in diag.values() if not v["eligible"]])
         if len(pools) != 3 or info["missing"]:
             return [], info

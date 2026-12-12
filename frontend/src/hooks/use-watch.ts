@@ -181,11 +181,13 @@ export function useWatch({ capture, deviceId, locationName, cameraName, identity
     if (!running || !liveViewer) return;
     const live = new AbortController();
     let alive = true;
+    // Only shed preview load. Full resolution calibration and analysis stay unchanged.
+    let pressure = 0;
     const loop = async () => {
       while (alive) {
         const started = performance.now();
         try {
-          const frame = await capture(LIVE_QUALITY, LIVE_MAX_WIDTH);
+          const frame = await capture(pressure >= 3 ? 0.5 : LIVE_QUALITY, LIVE_MAX_WIDTH);
           if (!alive) return;
           const res = await api.watchLiveFrame(frame.blob, deviceId, live.signal);
           if (!alive) return;
@@ -199,7 +201,8 @@ export function useWatch({ capture, deviceId, locationName, cameraName, identity
           continue;
         }
         const elapsed = performance.now() - started;
-        await new Promise((r) => setTimeout(r, Math.max(0, LIVE_FRAME_MS - elapsed)));
+        pressure = Math.max(0, Math.min(6, pressure + (elapsed > 150 ? 1 : -1)));
+        await new Promise((r) => setTimeout(r, Math.max(0, (pressure >= 3 ? 250 : LIVE_FRAME_MS) - elapsed)));
       }
     };
     void loop();

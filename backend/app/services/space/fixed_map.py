@@ -1,4 +1,5 @@
 """Experimental board-anchored depth. Never run SLAM or reuse a stale scale."""
+import time
 from dataclasses import replace
 from itertools import combinations
 
@@ -102,7 +103,9 @@ class FixedMap(SpaceMap):
             if current is not None and moved(np.array(pose["c2w"]), current) and not (refs and refs.rows):
                 raise ValueError(f"{img.device_id}: Camera or board moved. Recalibrate the shared board.")
             anchors[img.device_id] = (k, uv, pose, error, current)
+        start = time.monotonic()
         predictions = self.model.infer([i.image for i in images])
+        self.depth_ms = (time.monotonic() - start) * 1000
         placed, metrics, failures = {}, {}, []
         for img, raw in zip(images, predictions, strict=True):
             d = img.device_id

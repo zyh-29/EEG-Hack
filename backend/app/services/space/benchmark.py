@@ -128,7 +128,7 @@ class Experiment:
             visible_count=None,
             position=None,
         )
-        if not failure and self.item:
+        if not failure and self.item and not timing.get("performance",{}).get("reused"):
             from app.services.space.layout import arrange
             from app.services.space.space_service import worth_showing
 

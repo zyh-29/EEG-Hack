@@ -13,6 +13,7 @@ export function Benchmark({ state: s }: { state: SpaceState }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const exp = s.experiment, t = s.timing;
+  const perf = t?.performance;
   const d = exp?.distances ?? measured ?? s.distances;
   const pairs = ["AB", "AC", "BC"];
   const coords = ["X", "Y", "Z"];
@@ -53,6 +54,13 @@ export function Benchmark({ state: s }: { state: SpaceState }) {
         <p className="text-warning">{t?.waiting || t?.warning || s.message}</p>
         {t?.rejected && t.waiting && <p>Rejected skew {fmt(t.rejected.capture_skew_ms)} ms</p>}
       </div>
+      {perf && <div>
+        <b>Process · {perf.reused ? "reused" : "full solve"}</b>
+        <p>CPU {fmt(perf.process_cpu_pct)}% · GPU {fmt(perf.gpu_pct)}% · peak {fmt(perf.process_peak_mib)} MiB</p>
+        <p>Analysis {fmt((t?.upload_Bps ?? 0)/1024)} KiB/s · buffer {fmt(perf.buffer_bytes/1024)} KiB</p>
+        <p>Decode + rectify {fmt(perf.rectify_ms)} · detect {fmt(perf.detection_ms)} · depth {fmt(perf.depth_ms)} · fusion {fmt(perf.fusion_ms)} ms</p>
+        <p>Oldest capture to result {fmt(perf.end_to_end_ms)} ms</p>
+      </div>}
       {t?.references && <div>
         <b>Experimental background references</b>
         {Object.entries(t.references).map(([d,r])=><p key={d}>{t.buffers?.[d]?.role ?? d} · {r.state} · {r.points ?? r.inliers ?? "N/A"} points · held-out {fmt(r.held_out_px,2)} px · {fmt(r.translation_m,3)} m / {fmt(r.rotation_deg)}° {r.reason}</p>)}

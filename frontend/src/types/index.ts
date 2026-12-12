@@ -489,6 +489,9 @@ export interface RigStatus {
 
 export type SyncMode = "best" | "synchronized" | "strict";
 export interface RigTiming {
+  upload_Bps?: number;
+  performance?: {reused:boolean; process_cpu_pct:number; process_peak_mib?:number; gpu_pct?:number; buffer_bytes:number;
+    rectify_ms?:number; detection_ms?:number; depth_ms?:number; fusion_ms?:number; end_to_end_ms?:number};
   references?: Record<string,{state:string; points?:number; inliers?:number; held_out_px?:number; rotation_deg?:number; translation_m?:number; reason?:string}>;
   geometry?: {matches: {name:string; views:number; points:number; score:number; initial_px:number; final_px:number; rejected:number; angle_deg:number; depth_delta_m:number}[]; reasons:Record<string, number>; unmatched?:number};
   mode: SyncMode; fps: number; last_valid_age_s: number | null; quality?: string;

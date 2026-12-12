@@ -154,6 +154,8 @@ class Session:
     timing: dict = field(default_factory=dict)
     solves: deque = field(default_factory=lambda: deque(maxlen=120))
     last_good: float | None = None
+    verified_key: tuple | None = None
+    last_group_at: float | None = None
     calibration_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -392,6 +394,7 @@ class SpaceService:
                 await self._fixed_round(user_id, s)
                 s.error_count = 0
             except ValueError as exc:
+                s.verified_key = None
                 s.status, s.message = "searching", str(exc)
                 s.cameras, s.tracks = [], []
                 if s.experiment:
@@ -456,8 +459,10 @@ class SpaceService:
                 if info.get("warning"):
                     s.timing["rejected"] = info
                     raise ValueError(info["warning"])
-                if s.last_good is None or time.monotonic()-s.last_good > self.settings.rig_max_age_ms/1000:
-                    raise ValueError("Waiting for fresh frames from " + ", ".join(info["missing"]))
+                if s.last_group_at is None or time.monotonic()-s.last_group_at > self.settings.rig_max_age_ms/1000:
+                    s.timing["rejected"] = info
+                    s.timing["waiting"] = "Waiting for fresh frames from " + ", ".join(info["missing"])
+                    raise ValueError(s.timing["waiting"])
                 return
             s.timing = info
         else:  # offline sources without a Watch registry
@@ -466,12 +471,36 @@ class SpaceService:
         if not hasattr(self.watch, "rig_pool") and any(s.last_seq.get(c.device_id) == c.seq for c in live):
             return
         s.last_seq = {c.device_id: c.seq for c in live}
-        started = time.monotonic()
+        from app.services.space.performance import report, signature
+        started, cpu = time.monotonic(), time.process_time()
         s.timing["started"] = datetime.now(UTC).isoformat()
+        consecutive = s.last_group_at is not None and started-s.last_group_at <= self.settings.rig_max_age_ms/1000
+        s.last_group_at = started
+        refs = s.map.references
+        reusable = (self.settings.rig_reuse and not s.recorder and (not refs or refs.rows and not refs.moves)
+                    and all(c.source.capture_session_id for c in live))
+        key = await asyncio.to_thread(signature, s, live) if reusable else None
+        if (key and consecutive and s.verified_key == key and s.last_good is not None
+                and started-s.last_good < self.settings.rig_verify_s):
+            s.timing["warning"] = "Identical frames · holding last verified geometry"
+            if refs:
+                s.timing["references"] = dict(refs.status)
+            report(s, started, cpu, {}, reused=True)
+            s.timing["completed"] = datetime.now(UTC).isoformat()
+            if s.experiment:
+                s.experiment.sample(s)
+            return
+        s.verified_key = None
+        decode = time.monotonic()
         corrected = await asyncio.to_thread(rectify, live, s.map.profiles, s.environment)
+        detect = time.monotonic()
         detections = [await self._detect(user_id, c) for c in corrected]
+        solve = time.monotonic()
         s.cameras, s.tracks, placed = await asyncio.to_thread(self.solve_together, s, corrected, detections)
-        s.update_ms = round(1000 * (time.monotonic() - started), 1)
+        report(s, started, cpu, dict(rectify_ms=(detect-decode)*1000, detection_ms=(solve-detect)*1000,
+               depth_ms=s.map.depth_ms, fusion_ms=max(0.,(time.monotonic()-solve)*1000-s.map.depth_ms)))
+        if placed:
+            s.verified_key = key
         s.timing["completed"] = datetime.now(UTC).isoformat()
         if placed:
             s.last_good = time.monotonic()
