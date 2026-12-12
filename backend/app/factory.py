@@ -11,7 +11,21 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api import alerts, billing, camera, features, health, items, memories, objects, search, stats, watch
+from app.api import (
+    alerts,
+    billing,
+    camera,
+    features,
+    health,
+    inventory,
+    items,
+    memories,
+    objects,
+    search,
+    space,
+    stats,
+    watch,
+)
 from app.core.config import Settings, get_settings
 from app.core.container import build_container
 from app.core.errors import RecallError
@@ -49,8 +63,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if settings.watch_retention_days > 0 or (settings.billing_enforced and container.billing)
             else None
         )
+        if container.inventory:
+            container.inventory.start()
         yield
         warmup.cancel()
+        if container.inventory:
+            await container.inventory.close()
+        if container.space:
+            await container.space.close()
         if retention:
             retention.cancel()
 
@@ -71,6 +91,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["*"],
+        expose_headers=["X-Map-Version"],
     )
 
     @app.exception_handler(RecallError)
@@ -89,7 +110,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status_code=500, content={"error": "internal_error", "detail": "Internal server error."}
         )
 
-    for module in (health, stats, camera, watch, objects, memories, search, items, alerts, billing, features):
+    for module in (
+        health, stats, camera, watch, objects, memories, search, items, alerts, space, inventory, billing, features,
+    ):  # fmt: skip
         app.include_router(module.router, prefix="/api")
 
     @app.get("/", include_in_schema=False)

@@ -20,6 +20,11 @@ class NotFoundError(RecallError):
     code = "not_found"
 
 
+class ConflictError(RecallError):
+    status_code = 409
+    code = "conflict"
+
+
 class InvalidImageError(RecallError):
     status_code = 422
     code = "invalid_image"

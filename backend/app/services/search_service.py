@@ -58,7 +58,7 @@ class SearchService:
         best_all: list[ObservationOut] = []
         best_key: tuple[bool, float, str] | None = None
         best_semantic = False
-        for match in matches[:5]:
+        for match in top_matches(matches):
             history = await asyncio.to_thread(
                 self.memory.get_object_history, user_id, match.object["id"]
             )
@@ -172,3 +172,12 @@ def _not_in_time(name: str, time_range: TimeRange, newest: ObservationOut) -> st
         opener = f"I didn't see your {name} {time_range.label}."
     where = f" at {newest.location_description}" if newest.location_description else ""
     return f"{opener} {'They' if be == 'were' else 'It'} {be} last seen{where} {_ago(newest.observed_at)}."
+
+
+def top_matches(matches: list, count: int = 5) -> list:
+    """The best `count` matches plus any that tie with the last of them, so a tie
+    is settled by who was seen last, not by the order objects were saved in."""
+    if len(matches) <= count:
+        return matches
+    cutoff = matches[count - 1].score
+    return [m for m in matches if m.score >= cutoff]

@@ -1,0 +1,558 @@
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { CoverageRing } from "./coverage";
+import { buildModel, disposeTree } from "./models";
+import { Room } from "./room";
+import type { SpaceCamera, SpaceObject, SpaceState } from "@/types";
+
+/** "model": the tidy room. "scan": the raw measured surfaces in real colors. */
+export type SurfaceStyle = "model" | "scan";
+/** "orbit", "top", or a camera's device_id (look through that camera). */
+export type Viewpoint = string;
+
+const BACKGROUND = 0x08080a;
+/** One color per camera, also used in the panel. */
+export const CAMERA_COLORS = ["#7c8cff", "#4ade80", "#fbbf24", "#f472b6", "#38bdf8"];
+const WALKING_SPEED = 0.25; // m/s
+const PATH_SECONDS = 1.6;
+const CUTAWAY = 1.9; // m; ceilings and upper walls are left out of the scan, like a dollhouse
+
+interface Entity {
+  data: SpaceObject;
+  builtAs: string;
+  root: THREE.Group;
+  model: THREE.Group;
+  materials: THREE.MeshStandardMaterial[];
+  target: THREE.Vector3;
+  receivedAt: number;
+  opacity: number;
+  leaving: boolean;
+  label: HTMLButtonElement;
+  path?: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+}
+
+interface CameraMark {
+  root: THREE.Group;
+  data: SpaceCamera;
+  shape: string;
+  target: THREE.Vector3;
+  rotation: THREE.Quaternion;
+  label: HTMLDivElement;
+}
+
+/**
+ * The 3D view itself. Plain three.js, outside React: React hands over each new
+ * state, and this eases everything toward it so motion stays smooth even though
+ * the backend updates only a few times per second.
+ */
+export class SpaceScene {
+  onSelect: (id: number | null) => void = () => {};
+
+  private renderer: THREE.WebGLRenderer;
+  private scene = new THREE.Scene();
+  private camera = new THREE.PerspectiveCamera(45, 1, 0.02, 200);
+  private controls: OrbitControls;
+  private labels: HTMLDivElement;
+  private entities = new Map<number, Entity>();
+  private cameras = new Map<string, CameraMark>();
+  private room = new Room();
+  private coverage = new CoverageRing();
+  private surface: THREE.Mesh | null = null;
+  private surfaceData: { positions: Float32Array; indices: Uint32Array; colors: Uint8Array } | null = null;
+  private style: SurfaceStyle = "model";
+  private viewpoint: Viewpoint = "orbit";
+  private selected: number | null = null;
+  private framed = false;
+  private steered = false; // the user took over the view; stop re-framing it
+  private flight: { position: THREE.Vector3; target: THREE.Vector3 } | null = null;
+  private sun = new THREE.DirectionalLight(0xffffff, 2.4);
+  private lastFrame = performance.now();
+  private observer: ResizeObserver;
+
+  constructor(private host: HTMLElement) {
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.domElement.className = "block size-full touch-none";
+    host.append(this.renderer.domElement);
+
+    this.labels = document.createElement("div");
+    this.labels.className = "pointer-events-none absolute inset-0 overflow-hidden";
+    host.append(this.labels);
+
+    this.scene.background = new THREE.Color(BACKGROUND);
+    this.scene.fog = new THREE.Fog(BACKGROUND, 8, 22);
+    this.scene.add(new THREE.HemisphereLight(0xdfe4ff, 0x23232b, 1.5));
+    this.sun.position.set(3, 7, 4);
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.bias = -0.0004;
+    this.sun.shadow.normalBias = 0.03;
+    this.sun.shadow.intensity = 0.55;
+    this.sun.shadow.radius = 4;
+    Object.assign(this.sun.shadow.camera, { left: -6, right: 6, top: 6, bottom: -6, near: 0.5, far: 25 });
+    this.scene.add(this.sun, this.sun.target);
+
+    const ground = new THREE.Mesh(
+      new THREE.CircleGeometry(60, 64).rotateX(-Math.PI / 2),
+      new THREE.MeshStandardMaterial({ color: 0x15151b, roughness: 1 }),
+    );
+    ground.position.y = -0.04;
+    ground.receiveShadow = true;
+    this.scene.add(ground, this.room.group);
+    this.room.solid.add(this.coverage.group); // the Model view only
+
+    this.camera.position.set(2.5, 2.4, 3.5);
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.08;
+    this.controls.maxPolarAngle = Math.PI * 0.45;
+    this.controls.minDistance = 0.2;
+    this.controls.maxDistance = 25;
+    this.controls.addEventListener("start", () => {
+      this.flight = null;
+      this.steered = true;
+    });
+
+    this.renderer.domElement.addEventListener("click", this.pick);
+    this.observer = new ResizeObserver(this.resize);
+    this.observer.observe(host);
+    this.resize();
+    this.renderer.setAnimationLoop(this.frame);
+  }
+
+  dispose(): void {
+    this.renderer.setAnimationLoop(null);
+    this.observer.disconnect();
+    this.controls.dispose();
+    disposeTree(this.scene);
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+    this.labels.remove();
+  }
+
+  // --- data in ---------------------------------------------------------------
+  update(state: SpaceState, names: Map<string, string>): void {
+    const now = performance.now();
+    const seen = new Set<number>();
+    for (const o of state.objects) {
+      seen.add(o.id);
+      let e = this.entities.get(o.id);
+      if (!e || e.builtAs !== o.name) {
+        const previous = e;
+        if (previous) this.removeEntity(previous);
+        e = this.addEntity(o, previous);
+      }
+      e.data = o;
+      e.target.set(...o.position);
+      e.receivedAt = now;
+      e.leaving = false;
+    }
+    for (const [id, e] of this.entities) if (!seen.has(id)) e.leaving = true;
+
+    this.room.update(state.layout);
+    this.coverage.update(state.coverage ?? null);
+
+    const present = new Set<string>();
+    state.cameras.forEach((c, i) => {
+      if (!c.placed || !c.position) return;
+      present.add(c.device_id);
+      this.updateCamera(c, names.get(c.device_id) ?? c.device_id, CAMERA_COLORS[i % CAMERA_COLORS.length]);
+    });
+    for (const [id, mark] of this.cameras) {
+      if (present.has(id)) continue;
+      this.scene.remove(mark.root);
+      disposeTree(mark.root);
+      mark.label.remove();
+      this.cameras.delete(id);
+    }
+    if (this.viewpoint === "orbit" && !this.steered && state.layout) {
+      this.goHome(!this.framed); // keep the whole scene in frame while it grows
+      this.framed = true;
+    }
+  }
+
+  /** Binary from /api/space/surface: uint32 n, uint32 m, n*3 float32, m*3 uint32, n*3 uint8. */
+  setSurface(buffer: ArrayBuffer): void {
+    if (buffer.byteLength < 8) {
+      this.surfaceData = null;
+      this.framed = false;
+      this.steered = false;
+    } else {
+      const head = new DataView(buffer);
+      const n = head.getUint32(0, true);
+      const m = head.getUint32(4, true);
+      this.surfaceData = {
+        positions: new Float32Array(buffer, 8, n * 3),
+        indices: new Uint32Array(buffer, 8 + n * 12, m * 3),
+        colors: new Uint8Array(buffer, 8 + (n + m) * 12, n * 3),
+      };
+    }
+    this.drawSurface();
+  }
+
+  setStyle(style: SurfaceStyle): void {
+    if (style === this.style) return;
+    this.style = style;
+    this.room.solid.visible = style === "model";
+    this.drawSurface();
+  }
+
+  setSelected(id: number | null): void {
+    this.selected = id;
+  }
+
+  setViewpoint(v: Viewpoint): void {
+    this.viewpoint = v;
+    this.steered = false;
+    const through = this.cameras.has(v);
+    this.controls.enabled = !through;
+    if (through) return;
+    this.camera.fov = 45;
+    this.camera.updateProjectionMatrix();
+    if (v === "top") {
+      const { center, radius } = this.extent();
+      this.flight = {
+        position: center.clone().add(new THREE.Vector3(0, radius * 3, radius * 0.03)),
+        target: center.clone().setY(0),
+      };
+    } else {
+      this.goHome(false);
+    }
+  }
+
+  // --- building ----------------------------------------------------------------
+  private addEntity(o: SpaceObject, previous?: Entity): Entity {
+    const { group: model, materials } = buildModel(o.name, o.kind);
+    const root = new THREE.Group();
+    root.add(model);
+    root.position.copy(previous?.root.position ?? new THREE.Vector3(...o.position));
+    model.rotation.y = o.yaw;
+    model.scale.set(...o.size);
+    root.userData.id = o.id;
+    const label = document.createElement("button");
+    label.type = "button";
+    label.tabIndex = -1; // the same objects are listed, focusable, in the panel
+    label.className =
+      "pointer-events-auto absolute top-0 left-0 rounded-md border px-1.5 py-0.5 text-[11px] leading-tight whitespace-nowrap backdrop-blur-sm will-change-transform";
+    label.addEventListener("click", () => this.onSelect(o.id));
+    this.labels.append(label);
+    const e: Entity = {
+      data: o,
+      builtAs: o.name,
+      root,
+      model,
+      materials,
+      target: new THREE.Vector3(...o.position),
+      receivedAt: performance.now(),
+      opacity: previous?.opacity ?? 0,
+      leaving: false,
+      label,
+    };
+    if (o.kind === "person") {
+      e.path = new THREE.Mesh(
+        new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2).translate(0, 0, 0.5),
+        new THREE.MeshBasicMaterial({ color: 0x7c8cff, transparent: true, opacity: 0, depthWrite: false }),
+      );
+      e.path.position.y = 0.01;
+      root.add(e.path);
+    }
+    this.scene.add(root);
+    this.entities.set(o.id, e);
+    return e;
+  }
+
+  private removeEntity(e: Entity): void {
+    this.scene.remove(e.root);
+    disposeTree(e.root);
+    e.label.remove();
+    this.entities.delete(e.data.id);
+  }
+
+  private updateCamera(c: SpaceCamera, name: string, color: string): void {
+    const shape = `${color}|${c.fov_y?.toFixed(0)}|${c.aspect?.toFixed(2)}`;
+    let mark = this.cameras.get(c.device_id);
+    if (mark && mark.shape !== shape) {
+      this.scene.remove(mark.root);
+      disposeTree(mark.root);
+      mark.label.remove();
+      mark = undefined;
+    }
+    const rotation = new THREE.Quaternion().setFromRotationMatrix(
+      new THREE.Matrix4().makeBasis(
+        new THREE.Vector3(...c.right!),
+        new THREE.Vector3(...c.up!),
+        new THREE.Vector3(...c.forward!).negate(),
+      ),
+    );
+    const position = new THREE.Vector3(...c.position!);
+    if (!mark) {
+      const root = new THREE.Group();
+      root.add(
+        new THREE.Mesh(
+          new THREE.BoxGeometry(...((c.aspect ?? 1) < 1 ? [0.07, 0.14] : [0.14, 0.07]), 0.012),
+          new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.35, roughness: 0.4 }),
+        ),
+      );
+      const reach = 0.42;
+      const h = reach * Math.tan(THREE.MathUtils.degToRad((c.fov_y ?? 50) / 2));
+      const w = h * (c.aspect ?? 1);
+      const corners = [[-w, h], [w, h], [w, -h], [-w, -h]].map(([x, y]) => new THREE.Vector3(x, y, -reach));
+      const o = new THREE.Vector3();
+      const lines = corners.flatMap((p, i) => [o, p, p, corners[(i + 1) % 4]]);
+      root.add(
+        new THREE.LineSegments(
+          new THREE.BufferGeometry().setFromPoints(lines),
+          new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.8 }),
+        ),
+      );
+      const faces = corners.flatMap((p, i) => [o, p, corners[(i + 1) % 4]]);
+      root.add(
+        new THREE.Mesh(
+          new THREE.BufferGeometry().setFromPoints(faces),
+          new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false }),
+        ),
+      );
+      root.position.copy(position);
+      root.quaternion.copy(rotation);
+      this.scene.add(root);
+      const label = document.createElement("div");
+      label.className = "absolute top-0 left-0 text-[11px] font-medium whitespace-nowrap drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]";
+      label.style.color = color;
+      this.labels.append(label);
+      mark = { root, data: c, shape, target: position, rotation, label };
+      this.cameras.set(c.device_id, mark);
+    }
+    mark.data = c;
+    mark.target = position;
+    mark.rotation = rotation;
+    mark.label.textContent = name;
+  }
+
+  private drawSurface(): void {
+    if (this.surface) {
+      this.scene.remove(this.surface);
+      disposeTree(this.surface);
+      this.surface = null;
+    }
+    const d = this.surfaceData;
+    if (!d || !d.indices.length || this.style !== "scan") return;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(d.positions, 3));
+    geometry.setIndex(new THREE.BufferAttribute(d.indices, 1));
+    geometry.computeVertexNormals();
+
+    const n = d.positions.length / 3;
+    const colors = new Float32Array(n * 3);
+    const color = new THREE.Color();
+    for (let i = 0; i < n; i++) {
+      color.setRGB(d.colors[i * 3] / 255, d.colors[i * 3 + 1] / 255, d.colors[i * 3 + 2] / 255, THREE.SRGBColorSpace);
+      color.toArray(colors, i * 3);
+    }
+    geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+
+    const kept: number[] = [];
+    for (let t = 0; t < d.indices.length; t += 3) {
+      const corners = [d.indices[t], d.indices[t + 1], d.indices[t + 2]];
+      if (corners.every((i) => d.positions[i * 3 + 1] < CUTAWAY)) kept.push(...corners);
+    }
+    geometry.setIndex(kept);
+    const mesh = new THREE.Mesh(
+      geometry,
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, side: THREE.DoubleSide }),
+    );
+    mesh.receiveShadow = true;
+    this.surface = mesh;
+    this.scene.add(mesh);
+  }
+
+  // --- viewpoint -----------------------------------------------------------------
+  private extent(): { center: THREE.Vector3; radius: number } {
+    const points = [...this.entities.values()].filter((e) => !e.leaving).map((e) => e.target);
+    for (const m of this.cameras.values()) points.push(m.target);
+    const room = this.room.extent;
+    if (room) {
+      if (points.length < 4) return { center: room.center, radius: THREE.MathUtils.clamp(room.radius * 0.8, 0.9, 5) };
+      // Where things are, with some of the room around them.
+      const middle = points.reduce((sum, p) => sum.add(p), new THREE.Vector3()).divideScalar(points.length);
+      const spread = points.map((p) => Math.hypot(p.x - middle.x, p.z - middle.z)).sort((a, b) => a - b);
+      const things = spread[Math.floor((spread.length - 1) * 0.85)] + 0.6;
+      const radius = THREE.MathUtils.clamp((things + room.radius * 0.8) / 2, 0.9, 5);
+      return { center: middle.lerp(room.center, 0.25).setY(0.4), radius };
+    }
+    const d = points.length < 5 ? this.surfaceData : null; // few objects: frame the surfaces
+    const step = d ? Math.max(1, Math.floor(d.positions.length / 3 / 400)) : 1;
+    for (let i = 0; d && i < d.positions.length / 3; i += step) {
+      if (d.positions[i * 3 + 1] < CUTAWAY) points.push(new THREE.Vector3().fromArray(d.positions, i * 3));
+    }
+    if (!points.length) return { center: new THREE.Vector3(0, 0.6, 0), radius: 1.5 };
+    // Ignore the outer tails: one far-off wall shouldn't shrink everything else.
+    const range = (axis: "x" | "y" | "z") => {
+      const v = points.map((p) => p[axis]).sort((a, b) => a - b);
+      return [v[Math.floor(v.length * 0.08)], v[Math.ceil((v.length - 1) * 0.92)]];
+    };
+    const [x, y, z] = [range("x"), range("y"), range("z")];
+    return {
+      center: new THREE.Vector3((x[0] + x[1]) / 2, (y[0] + y[1]) / 2, (z[0] + z[1]) / 2),
+      radius: THREE.MathUtils.clamp(Math.hypot(x[1] - x[0], z[1] - z[0]) / 2, 0.6, 5),
+    };
+  }
+
+  /** Behind and above the cameras, looking where they look. */
+  private goHome(jump: boolean): void {
+    const { center, radius } = this.extent();
+    const look = new THREE.Vector3();
+    for (const m of this.cameras.values()) look.add(new THREE.Vector3(0, 0, -1).applyQuaternion(m.rotation).setY(0));
+    if (look.lengthSq() < 0.01) look.set(0, 0, -1);
+    look.normalize().applyAxisAngle(new THREE.Vector3(0, 1, 0), 0.45);
+    const position = center.clone().addScaledVector(look, -2.1 * radius).setY(center.y + 1.5 * radius);
+    if (jump) {
+      this.camera.position.copy(position);
+      this.controls.target.copy(center);
+    } else {
+      this.flight = { position, target: center };
+    }
+  }
+
+  private pick = (event: MouseEvent): void => {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    const at = new THREE.Vector2(((event.clientX - r.left) / r.width) * 2 - 1, -((event.clientY - r.top) / r.height) * 2 + 1);
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(at, this.camera);
+    const hits = ray.intersectObjects([...this.entities.values()].map((e) => e.model), true);
+    let o: THREE.Object3D | null = hits[0]?.object ?? null;
+    while (o && o.userData.id === undefined) o = o.parent;
+    this.onSelect(o ? (o.userData.id as number) : null);
+  };
+
+  private resize = (): void => {
+    const { clientWidth: w, clientHeight: h } = this.host;
+    if (!w || !h) return;
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    // Center the scene in the part the side panel doesn't cover.
+    if (w > 900) this.camera.setViewOffset(w, h, -120, 0, w, h);
+    else this.camera.clearViewOffset();
+    this.camera.updateProjectionMatrix();
+  };
+
+  // --- every frame -----------------------------------------------------------------
+  private frame = (): void => {
+    const now = performance.now();
+    const dt = Math.min(0.1, (now - this.lastFrame) / 1000);
+    this.lastFrame = now;
+    const ease = (rate: number) => 1 - Math.exp(-rate * dt);
+
+    for (const e of [...this.entities.values()]) {
+      const { velocity, size, yaw, visible, id } = e.data;
+      const goal = e.target.clone();
+      const speed = Math.hypot(velocity[0], velocity[2]);
+      const walking = e.data.kind === "person" && visible && speed > WALKING_SPEED;
+      if (walking) goal.addScaledVector(new THREE.Vector3(...velocity), Math.min(0.6, (now - e.receivedAt) / 1000));
+      e.root.position.lerp(goal, ease(e.data.kind === "person" ? 7 : 5));
+      const heading = walking ? Math.atan2(velocity[0], velocity[2]) : yaw;
+      const turn = THREE.MathUtils.euclideanModulo(heading - e.model.rotation.y + Math.PI, Math.PI * 2) - Math.PI;
+      e.model.rotation.y += turn * ease(5);
+      e.model.scale.lerp(new THREE.Vector3(...size), ease(5));
+      e.opacity += ((e.leaving ? 0 : visible || e.data.kind === "furniture" ? 1 : 0.35) - e.opacity) * ease(6);
+      for (const m of e.materials) {
+        m.opacity = e.opacity;
+        m.depthWrite = e.opacity > 0.6;
+      }
+      const chosen = id === this.selected;
+      e.materials[0].emissive.setHex(chosen ? 0x7c8cff : 0x000000);
+      e.materials[0].emissiveIntensity = chosen ? 0.45 : 0;
+      if (e.path) {
+        e.path.material.opacity += ((walking ? 0.4 : 0) * e.opacity - e.path.material.opacity) * ease(5);
+        if (walking) {
+          e.path.rotation.y = heading;
+          e.path.scale.set(0.34, 1, speed * PATH_SECONDS);
+        }
+      }
+      if (e.leaving && e.opacity < 0.03) this.removeEntity(e);
+    }
+    for (const m of this.cameras.values()) {
+      m.root.position.lerp(m.target, ease(6));
+      m.root.quaternion.slerp(m.rotation, ease(6));
+    }
+    this.room.animate(ease, this.camera.position);
+    this.coverage.animate(ease, now);
+    this.moveView(ease);
+    this.placeLabels();
+    this.renderer.render(this.scene, this.camera);
+  };
+
+  private moveView(ease: (rate: number) => number): void {
+    const through = this.cameras.get(this.viewpoint);
+    for (const m of this.cameras.values()) m.root.visible = m !== through;
+    if (through) {
+      this.camera.position.lerp(through.root.position, ease(6));
+      this.camera.quaternion.slerp(through.root.quaternion, ease(6));
+      // Fit the real camera's whole picture into this window.
+      const real = THREE.MathUtils.degToRad(through.data.fov_y ?? 50);
+      const aspect = through.data.aspect ?? 1;
+      const half = Math.tan(real / 2) * Math.max(1, aspect / this.camera.aspect);
+      const fov = THREE.MathUtils.radToDeg(2 * Math.atan(half));
+      this.camera.fov += (fov - this.camera.fov) * ease(6);
+      this.camera.updateProjectionMatrix();
+    } else {
+      if (this.flight) {
+        this.camera.position.lerp(this.flight.position, ease(4));
+        this.controls.target.lerp(this.flight.target, ease(4));
+        if (this.camera.position.distanceTo(this.flight.position) < 0.01) this.flight = null;
+      }
+      this.controls.update();
+    }
+    const distance = this.camera.position.distanceTo(this.controls.target);
+    const fog = this.scene.fog as THREE.Fog;
+    fog.near = distance + 5;
+    fog.far = distance + 16;
+    this.sun.target.position.set(this.controls.target.x, 0, this.controls.target.z);
+    this.sun.position.copy(this.sun.target.position).add(new THREE.Vector3(3, 7, 4));
+  }
+
+  /** Labels are HTML (crisp, clickable). Only what a camera sees right now is
+   * labeled, and furniture speaks for itself; everything is in the side list. A
+   * label that would cover another one is hidden. */
+  private placeLabels(): void {
+    const { clientWidth: w, clientHeight: h } = this.host;
+    const taken: [number, number, number, number][] = [];
+    const order = { person: 0, item: 1, furniture: 2 };
+    const all = [...this.entities.values()].sort(
+      (a, b) =>
+        Number(b.data.id === this.selected) - Number(a.data.id === this.selected) ||
+        Number(b.data.visible) - Number(a.data.visible) ||
+        order[a.data.kind] - order[b.data.kind] ||
+        a.data.id - b.data.id,
+    );
+    const spot = (p: THREE.Vector3) => {
+      p.project(this.camera);
+      return p.z < 1 && Math.abs(p.x) < 1.05 && Math.abs(p.y) < 1.05 ? [((p.x + 1) / 2) * w, ((1 - p.y) / 2) * h] : null;
+    };
+    for (const e of all) {
+      const chosen = e.data.id === this.selected;
+      const quiet = !chosen && (!e.data.visible || e.data.kind === "furniture");
+      const at = e.leaving || quiet ? null : spot(e.root.position.clone().setY(e.root.position.y + e.model.scale.y + 0.03));
+      const text = e.data.name;
+      if (e.label.textContent !== text) e.label.textContent = text;
+      const lw = text.length * 6.4 + 14;
+      const x = at ? at[0] - lw / 2 : 0;
+      const y = at ? at[1] - 24 : 0;
+      const free = at && (chosen || !taken.some(([tx, ty, tw, th]) => x < tx + tw && x + lw > tx && y < ty + th && y + 20 > ty));
+      e.label.style.display = free ? "" : "none";
+      if (!free) continue;
+      taken.push([x, y, lw, 20]);
+      e.label.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+      e.label.style.opacity = e.data.visible ? "1" : "0.55";
+      e.label.style.borderColor = chosen ? "#7c8cff" : "rgba(255,255,255,0.12)";
+      e.label.style.background = chosen ? "rgba(124,140,255,0.35)" : "rgba(15,15,18,0.72)";
+    }
+    for (const m of this.cameras.values()) {
+      const at = m.root.visible ? spot(m.root.position.clone().add(new THREE.Vector3(0, 0.1, 0))) : null;
+      m.label.style.display = at ? "" : "none";
+      if (at) m.label.style.transform = `translate(${at[0].toFixed(1)}px, ${(at[1] - 18).toFixed(1)}px) translateX(-50%)`;
+    }
+  }
+}

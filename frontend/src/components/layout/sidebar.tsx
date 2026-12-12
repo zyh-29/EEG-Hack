@@ -2,8 +2,22 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Box, Camera, Cctv, CreditCard, Images, LayoutDashboard, Lock, Search, ShieldAlert, Tag } from "lucide-react";
+import {
+  Box,
+  Camera,
+  Cctv,
+  CreditCard,
+  Images,
+  LayoutDashboard,
+  Lock,
+  LogOut,
+  Package,
+  Search,
+  ShieldAlert,
+  Tag,
+} from "lucide-react";
 import { useHealth } from "@/hooks/use-health";
+import { useAuth } from "@/hooks/use-auth";
 import { usePlan } from "@/hooks/use-plan";
 import { PlanBadge } from "@/components/billing/plan-badge";
 import { cn } from "@/lib/cn";
@@ -15,6 +29,8 @@ const NAV: { href: string; label: string; icon: typeof Camera; feature?: string 
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
   { href: "/camera", label: "Camera", icon: Camera },
   { href: "/cameras", label: "Cameras", icon: Cctv },
+  { href: "/inventory", label: "Inventory", icon: Package },
+  { href: "/space", label: "3D space", icon: Box },
   { href: "/memories", label: "Memories", icon: Images },
   { href: "/items", label: "My items", icon: Tag, feature: "my_items" },
   { href: "/search", label: "Search", icon: Search },
@@ -50,7 +66,9 @@ function PlanSummary() {
 }
 
 function isActive(pathname: string, href: string) {
-  return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
+  return href === "/"
+    ? pathname === "/"
+    : pathname === href || pathname.startsWith(`${href}/`);
 }
 
 function BackendStatus() {
@@ -108,6 +126,32 @@ function BackendStatus() {
   );
 }
 
+function AccountRow({ compact = false }: { compact?: boolean }) {
+  const { enabled, email, signOut } = useAuth();
+  if (!enabled) return null;
+  return (
+    <div
+      className={cn(
+        "flex items-center gap-2 text-xs text-muted",
+        compact ? "" : "mb-2 px-2",
+      )}
+    >
+      {!compact && (
+        <span className="min-w-0 flex-1 truncate" title={email ?? undefined}>
+          {email}
+        </span>
+      )}
+      <button
+        type="button"
+        onClick={() => void signOut()}
+        className="flex items-center gap-1 hover:text-fg"
+      >
+        <LogOut className="size-3.5" /> Sign out
+      </button>
+    </div>
+  );
+}
+
 export function Sidebar() {
   const pathname = usePathname();
   const isLocked = useLocked();
@@ -128,7 +172,9 @@ export function Sidebar() {
                 aria-current={active ? "page" : undefined}
                 className={cn(
                   "flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors",
-                  active ? "bg-white/[0.07] text-fg" : "text-muted hover:bg-white/[0.04] hover:text-fg",
+                  active
+                    ? "bg-white/[0.07] text-fg"
+                    : "text-muted hover:bg-white/[0.04] hover:text-fg",
                 )}
               >
                 <Icon className="size-4" strokeWidth={1.75} />
@@ -139,6 +185,7 @@ export function Sidebar() {
           })}
         </nav>
         <div className="mt-auto">
+          <AccountRow />
           <PlanSummary />
           <BackendStatus />
         </div>
@@ -150,6 +197,9 @@ export function Sidebar() {
           <Link href="/">
             <Logo />
           </Link>
+          <div className="ml-auto">
+            <AccountRow compact />
+          </div>
         </div>
         <nav className="flex gap-1 overflow-x-auto px-3 pb-2" aria-label="Main">
           {NAV.map(({ href, label, icon: Icon, feature }) => {

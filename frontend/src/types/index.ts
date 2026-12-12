@@ -361,3 +361,125 @@ export interface PlaceholderFeature {
   message: string;
   objects: { name: string; location: string | null; box: BoundingBox | null; last_seen: string | null }[];
 }
+
+/** Live 3D model. Meters, y up, floor (or lowest surface) at y = 0. */
+export type Vec3 = [number, number, number];
+
+export interface SpaceCamera {
+  device_id: string;
+  name: string | null;
+  location_name: string | null;
+  /** Its position in the model is known and verified. */
+  placed: boolean;
+  matched_with: string[];
+  position: Vec3 | null;
+  right: Vec3 | null;
+  up: Vec3 | null;
+  forward: Vec3 | null;
+  fov_y: number | null;
+  aspect: number | null;
+  moving: boolean;
+}
+
+export interface SpaceObject {
+  id: number;
+  name: string;
+  kind: "person" | "furniture" | "item";
+  /** Center of its base. */
+  position: Vec3;
+  /** Width, height, depth. */
+  size: Vec3;
+  /** Radians around y; the front faces +z at 0. */
+  yaw: number;
+  velocity: Vec3;
+  confidence: number;
+  /** False: in no camera's view now; shown where it was last seen. */
+  visible: boolean;
+  cameras: string[];
+  seconds_since_seen: number;
+}
+
+/** The tidy room read out of the scan: what the "Model" view draws. */
+export interface SpaceLayout {
+  /** Heading of the room's walls, radians around y. */
+  yaw: number;
+  floor_center: [number, number];
+  floor_size: [number, number];
+  walls: { id: number; start: [number, number]; end: [number, number] }[];
+  /** Tabletops no detected table accounts for. */
+  tables: { id: number; position: Vec3; size: Vec3; yaw: number }[];
+}
+
+/** Which directions around the room's middle have been scanned. */
+export interface SpaceCoverage {
+  /** x, z of the room's middle. */
+  center: [number, number];
+  /** Equal slices; slice i spans bearings i..i+1 times 2π / length, a bearing
+   * being the angle from +x toward +z. */
+  seen: boolean[];
+  /** Meters from the middle to the room's edge, mid-slice. */
+  reach: number[];
+  /** Share of slices seen, 0-1. */
+  scanned: number;
+  /** Middle of the widest unseen stretch, radians. */
+  gap_bearing: number | null;
+  gap_slices: number;
+}
+
+export interface SpaceState {
+  status: "off" | "loading" | "no_cameras" | "searching" | "live" | "error";
+  message: string;
+  map_version: number;
+  scale_source: "objects" | "assumed";
+  scale_references: number;
+  update_ms: number | null;
+  cameras: SpaceCamera[];
+  objects: SpaceObject[];
+  layout: SpaceLayout | null;
+  /** Missing from older backends. */
+  coverage?: SpaceCoverage | null;
+}
+
+/** Normalized box on a camera's image (0-1). */
+export type Zone = { x: number; y: number; width: number; height: number };
+export type StockStatus = "ok" | "low" | "empty";
+export type PhotoKind = "full" | "empty";
+
+/** One product's area on a camera's view. */
+export interface Shelf {
+  id: string;
+  product: string;
+  device_id: string;
+  camera_name: string | null;
+  zone: Zone;
+  /** Low when this percent full or less. */
+  low_at: number;
+  has_full: boolean;
+  has_empty: boolean;
+  /** What the check is doing now; `status` and `level` are the last known stock. */
+  state: "setup" | "checking" | "live" | "blocked" | "view_changed" | "offline" | "unavailable";
+  status: StockStatus | null;
+  level: number | null;
+  checked_at: string | null;
+}
+
+export interface Inventory {
+  recognition: "not_loaded" | "ready" | "error" | "disabled";
+  shelves: Shelf[];
+}
+
+export interface StockEvent {
+  id: string;
+  shelf_id: string;
+  product: string;
+  camera_name: string | null;
+  /** "ok" means restocked. */
+  status: StockStatus;
+  level: number;
+  at: string;
+}
+
+export interface StockEvents {
+  events: StockEvent[];
+  cursor: string | null;
+}

@@ -72,6 +72,11 @@ class Settings(BaseSettings):
     item_recognition: bool = True
     # Meaning-based search fallback with the local CLIP text model (yolo_world only).
     semantic_search: bool = True
+    # Live 3D model of the surroundings (Space page). Loads its models on first
+    # use and runs only while the page is open.
+    space_3d: bool = True
+    # Inventory: seconds between stock checks of the marked shelves.
+    stock_check_seconds: float = Field(default=2.0, ge=0.5, le=3600)
     # Per-item overrides for small/hard objects: "airpods=0.15,keys=0.15"
     vision_class_thresholds: str = "airpods=0.2,keys=0.18,pen=0.18,id card=0.18,charging cable=0.18"
     vision_device: str = "auto"  # auto | mps | cpu | cuda
@@ -158,7 +163,8 @@ class Settings(BaseSettings):
     @field_validator("frontend_url", "whop_api_base")
     @classmethod
     def _strip_slash(cls, value: str) -> str:
-        return value.rstrip("/")
+        # One origin, or several separated by commas (e.g. production + preview).
+        return ",".join(v.strip().rstrip("/") for v in value.split(",") if v.strip())
 
     @property
     def dev_auth_enabled(self) -> bool:
@@ -203,7 +209,7 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins(self) -> list[str]:
-        origins = {self.frontend_url}
+        origins = set(self.frontend_url.split(","))
         if self.app_env != "production":
             origins.update({"http://localhost:3000", "http://127.0.0.1:3000"})
         return sorted(origins)

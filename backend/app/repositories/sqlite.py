@@ -133,9 +133,38 @@ CREATE TABLE IF NOT EXISTS webhook_events (
     type TEXT,
     received_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS shelves (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    camera_name TEXT,
+    product TEXT NOT NULL,
+    zone TEXT NOT NULL,
+    low_at INTEGER NOT NULL,
+    full_path TEXT,
+    empty_path TEXT,
+    status TEXT,
+    level INTEGER,
+    checked_at TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_shelves_user ON shelves (user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS stock_events (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    shelf_id TEXT NOT NULL REFERENCES shelves (id) ON DELETE CASCADE,
+    product TEXT NOT NULL,
+    camera_name TEXT,
+    status TEXT NOT NULL,
+    level INTEGER NOT NULL,
+    at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_stock_events_user_at ON stock_events (user_id, at DESC);
 """
 
-JSON_COLUMNS = {"metadata", "nearby_objects", "bounding_box", "related_observation_ids", "embedding"}
+JSON_COLUMNS = {"metadata", "nearby_objects", "bounding_box", "related_observation_ids", "embedding", "zone"}
 
 
 class LocalDatabase:

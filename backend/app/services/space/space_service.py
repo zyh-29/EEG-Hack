@@ -1,0 +1,487 @@
+"""The live 3D space: cameras in, one shared model of the surroundings out.
+
+Runs only while someone has the Space page open (the page polls `state`, which
+keeps the loop alive); otherwise it costs nothing. Everything stays in memory:
+no images, maps or people are stored.
+
+Each round:
+  1. newest image from every online camera
+  2. detector: people, furniture, items (plus the user's own items)
+  3. geometry network: depth + pose per camera, aligned to the keyframe map
+  4. detections lifted to 3D, merged across cameras, tracked over time
+People are left out of the mapped surfaces and appear only as plain figures.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import logging
+import struct
+import time
+from collections import deque
+from dataclasses import dataclass, field
+
+import numpy as np
+from PIL import Image
+
+from app.core.config import Settings
+from app.schemas.space import SpaceCamera, SpaceCoverage, SpaceLayout, SpaceObject, SpaceState, SpaceTable, SpaceWall
+from app.schemas.vision import DetectedObject
+from app.services.item_recognizer import ItemRecognizer
+from app.services.space import coverage
+from app.services.space.geometry import (
+    Similarity,
+    estimate_up,
+    floor_level,
+    scale_from_sizes,
+    upright_rotation,
+)
+from app.services.space.geometry_model import GeometryModel, View
+from app.services.space.layout import Layout, Slab, arrange
+from app.services.space.mapper import CameraImage, SpaceMap, Surface
+from app.services.space.objects import (
+    FURNITURE,
+    Sighting,
+    Tracker,
+    clean_detections,
+    face_tables,
+    fully_in_frame,
+    lift,
+    longest_side,
+    merge_sightings,
+)
+from app.services.vision_service import VisionService
+from app.services.watch_service import LiveImage, WatchService
+
+logger = logging.getLogger(__name__)
+
+VIEWER_SECONDS = 6.0  # keep updating this long after the page's last request
+MAX_CAMERAS = 5  # solved together per round
+MAP_SECONDS = 3.0  # rebuild the surface map at most this often
+ROUND_SECONDS = 0.15  # shortest round, so the GPU also serves Watch mode
+RESTART_SECONDS = 4.0  # no camera recognizes a barely started map for this long: start over
+KEEP_SECONDS = 600.0  # a scanned room is kept much longer (the Rebuild button drops it at once)
+ORPHAN_SECONDS = 12.0  # ...unless no camera that is still sending was ever placed on it
+KEEP_KEYFRAMES = 5
+MAX_SESSIONS = 4
+PEOPLE_MASK_CONFIDENCE = 0.12  # hide anything that might be a person from the map
+BLINK_SECONDS = 1.2  # the detector misses things for a moment; still "in view" until then
+ASSUMED_DEPTH = 1.6  # meters to the middle of the scene when nothing gives the scale
+SCALE_VOTES = 160
+TABLE_HEIGHT = 0.74  # used when a table is the lowest thing any camera sees
+
+# Room-sized things the Watch detector doesn't track but a 3D model needs.
+SCENE_CLASSES = (
+    "chair=chair|office chair,couch=couch|sofa,table=table|desk,bed,monitor=computer monitor|tv screen,"
+    "keyboard=computer keyboard,cabinet=cabinet|drawer,bookshelf,potted plant,trash can,"
+    "soda can=soda can|drink can,box=cardboard box,lamp,teddy bear"
+)
+SCENE_CONFIDENCE = 0.35
+
+
+@dataclass
+class Session:
+    map: SpaceMap
+    tracker: Tracker = field(default_factory=Tracker)
+    layout: Layout = field(default_factory=Layout)
+    frame: Similarity | None = None  # map -> space
+    origin: np.ndarray | None = None  # map point that stays at x = z = 0
+    forward: np.ndarray | None = None  # map direction that stays at -z
+    votes: deque = field(default_factory=lambda: deque(maxlen=SCALE_VOTES))
+    scale_references: int = 0
+    table_tops: deque = field(default_factory=lambda: deque(maxlen=12))
+    above_floor: float = 0.0  # height of the lowest visible surface over the real floor
+    viewer_until: float = 0.0
+    task: asyncio.Task | None = None
+    last_seq: dict[str, int] = field(default_factory=dict)
+    last_placed_at: float = 0.0
+    mapped_by: set[str] = field(default_factory=set)  # cameras placed on this map at some point
+    last_map_at: float = 0.0
+    map_dirty: bool = False
+    map_version: int = 0
+    map_bytes: bytes = b""
+    coverage: SpaceCoverage | None = None  # recomputed with the map, not per request
+    cameras: list[SpaceCamera] = field(default_factory=list)
+    tracks: list = field(default_factory=list)
+    status: str = "loading"
+    message: str = "Starting"
+    update_ms: float | None = None
+    error_count: int = 0
+
+
+class SpaceService:
+    def __init__(
+        self,
+        settings: Settings,
+        watch: WatchService,
+        vision: VisionService | None,
+        model: GeometryModel | None,
+        recognizer: ItemRecognizer | None = None,
+    ) -> None:
+        self.settings = settings
+        self.watch = watch
+        self.vision = vision
+        self.model = model
+        self.recognizer = recognizer
+        self._sessions: dict[str, Session] = {}
+
+    @property
+    def enabled(self) -> bool:
+        return self.vision is not None and self.model is not None
+
+    # --- API ------------------------------------------------------------------------
+    def state(self, user_id: str) -> SpaceState:
+        """Current model; calling it keeps the model updating."""
+        if not self.enabled:
+            return SpaceState(
+                status="off", message="The 3D view needs the real detector: set VISION_MODE=yolo_world and SPACE_3D=true."
+            )
+        s = self._session(user_id)
+        s.viewer_until = time.monotonic() + VIEWER_SECONDS
+        if s.task is None or s.task.done():
+            s.task = asyncio.create_task(self._run(user_id, s))
+        now = time.monotonic()
+        objects, tables = arrange([t for t in s.tracks if worth_showing(t)], s.layout)
+        return SpaceState(
+            status=s.status,  # type: ignore[arg-type]
+            message=s.message,
+            map_version=s.map_version,
+            scale_source="objects" if s.scale_references else "assumed",
+            scale_references=s.scale_references,
+            update_ms=s.update_ms,
+            cameras=s.cameras,
+            objects=[_object_out(t, now) for t in objects],
+            layout=_layout_out(s.layout, tables),
+            coverage=s.coverage,
+        )
+
+    def surface(self, user_id: str) -> tuple[int, bytes]:
+        s = self._sessions.get(user_id)
+        return (s.map_version, s.map_bytes) if s else (0, b"")
+
+    def reset(self, user_id: str) -> None:
+        """Forget the model; it is rebuilt from the next images."""
+        s = self._sessions.get(user_id)
+        if s is not None:
+            self._restart(s)
+
+    async def close(self) -> None:
+        for s in self._sessions.values():
+            if s.task:
+                s.task.cancel()
+
+    def _session(self, user_id: str) -> Session:
+        s = self._sessions.get(user_id)
+        if s is None:
+            if len(self._sessions) >= MAX_SESSIONS:
+                idle = [u for u, x in self._sessions.items() if x.task is None or x.task.done()]
+                if idle:
+                    del self._sessions[min(idle, key=lambda u: self._sessions[u].viewer_until)]
+            s = self._sessions[user_id] = Session(SpaceMap(self.model))
+        return s
+
+    def _restart(self, s: Session) -> None:
+        # Replaced, not cleared: a round still running in a thread keeps the old objects.
+        s.map, s.tracker, s.layout = SpaceMap(self.model), Tracker(), Layout()
+        s.frame = s.origin = s.forward = None
+        s.votes.clear()
+        s.table_tops.clear()
+        s.above_floor = 0.0
+        s.scale_references, s.last_map_at, s.map_dirty = 0, 0.0, False
+        s.map_bytes, s.map_version, s.coverage = b"", s.map_version + 1, None
+        s.tracks, s.cameras, s.last_seq = [], [], {}
+        s.mapped_by = set()
+        s.last_placed_at = time.monotonic()
+
+    # --- loop ------------------------------------------------------------------------
+    async def _run(self, user_id: str, s: Session) -> None:
+        s.last_placed_at = time.monotonic()
+        while time.monotonic() < s.viewer_until:
+            started = time.monotonic()
+            try:
+                if not await self._ready(s):
+                    await asyncio.sleep(0.5)
+                    continue
+                await self._round(user_id, s)
+                s.error_count = 0
+            except Exception:
+                s.error_count += 1
+                logger.exception("3D space update failed")
+                if s.error_count >= 3:
+                    s.status, s.message = "error", "Updating the 3D model keeps failing. See the backend log."
+                await asyncio.sleep(min(10, s.error_count))
+            await asyncio.sleep(max(0.03, ROUND_SECONDS - (time.monotonic() - started)))
+
+    async def _ready(self, s: Session) -> bool:
+        for part, label in ((self.model, "3D model"), (self.vision, "detector")):
+            if part.status == "ready":
+                continue
+            if part.status == "error":
+                s.status, s.message = "error", part.error or f"The {label} could not be loaded."
+                return False
+            s.status = "loading"
+            s.message = f"Loading the {label}"
+            if part.status == "not_loaded":
+                load = asyncio.create_task(asyncio.to_thread(part.load))
+                while not load.done():
+                    if part.status == "downloading":
+                        s.message = "Downloading the 3D model (137 MB, first time only)"
+                    await asyncio.sleep(0.3)
+                await load
+                if part is self.vision and self.recognizer is not None:
+                    names = await asyncio.to_thread(self.recognizer.repos.items.distinct_names)
+                    await asyncio.to_thread(self.vision.add_classes, names)
+            return False
+        return True
+
+    async def _round(self, user_id: str, s: Session) -> None:
+        live = self.watch.live_images(user_id)[:MAX_CAMERAS]
+        if not live:
+            s.status, s.message = "no_cameras", "No camera is online."
+            s.cameras = []
+            s.last_placed_at = time.monotonic()
+            return
+        if all(s.last_seq.get(c.device_id) == c.seq for c in live):
+            return  # nothing new
+        s.last_seq = {c.device_id: c.seq for c in live}
+        started = time.monotonic()
+        tracker = s.tracker
+        detections = [await self._detect(user_id, c) for c in live]
+        result = await asyncio.to_thread(self._solve, s, live, detections)
+        if s.tracker is not tracker:
+            return  # reset while this round was running
+        s.cameras, s.tracks, placed = result
+        s.mapped_by.update(c.device_id for c in s.cameras if c.placed)
+        if placed:
+            s.last_placed_at = time.monotonic()
+            s.status, s.message = "live", ""
+        elif not s.map.keyframes:
+            s.status, s.message = "searching", "Hold the camera steady to start the model."
+        else:
+            s.status, s.message = "searching", "No camera sees the mapped area right now."
+            # The cameras that built the map have stopped sending: the map may show
+            # another place (or came from bad first images) and nothing would ever
+            # be placed. A phone that was on the map and is only lost keeps it.
+            orphaned = not s.mapped_by & {c.device_id for c in live}
+            patience = restart_after(len(s.map.keyframes), orphaned)
+            if time.monotonic() - s.last_placed_at > patience:
+                logger.info("3D map: no camera recognized it for %.0f s; starting over", patience)
+                self._restart(s)
+        took = (time.monotonic() - started) * 1000
+        s.update_ms = round(took if s.update_ms is None else 0.8 * s.update_ms + 0.2 * took, 1)
+
+    async def _detect(self, user_id: str, camera: LiveImage) -> list[DetectedObject]:
+        found = await self.vision.detect_objects(camera.image.data)
+        if self.recognizer is not None:
+            found = await self.recognizer.refine(user_id, camera.image.data, found)
+        return found
+
+    def _solve(self, s: Session, live: list[LiveImage], detections: list[list[DetectedObject]]):
+        """The numeric part of a round; runs in a worker thread."""
+        images = []
+        for c, found in zip(live, detections, strict=True):
+            with Image.open(io.BytesIO(c.image.data)) as img:
+                rgb = img.convert("RGB")
+            people = [
+                (b.x, b.y, b.width, b.height)
+                for d in found
+                if d.name == "person" and d.confidence >= PEOPLE_MASK_CONFIDENCE and (b := d.bounding_box)
+            ]
+            images.append(CameraImage(c.device_id, rgb, people))
+        space_map, tracker, layout = s.map, s.tracker, s.layout
+        result = space_map.update(images)
+        s.map_dirty |= result.map_changed
+
+        kept = [clean_detections([d for d in found if self._reportable(d)]) for found in detections]
+        self._collect_scale(s, live, kept, result.placed)
+        now = time.monotonic()
+        if result.placed and (s.frame is None or (s.map_dirty and now - s.last_map_at > MAP_SECONDS)):
+            self._rebuild(s, space_map, tracker, layout)
+            s.last_map_at, s.map_dirty = now, False
+
+        views: dict[str, View] = {}
+        per_camera = []
+        for c, found in zip(live, kept, strict=True):
+            p = result.placed.get(c.device_id)
+            if p is None or s.frame is None:
+                continue
+            view = views[c.device_id] = p.view.moved(s.frame.pose(p.view.c2w), s.frame.scale)
+            per_camera.append([x for d in found if (x := lift(d, view, c.device_id)) is not None])
+        self._check_floor(s, per_camera)
+        tracks = tracker.tracks
+        if views:
+            seen = merge_sightings(per_camera)
+            face_tables(seen)
+            tracks = tracker.update(seen, list(views.values()), now)
+        else:
+            tracks = [t for t in tracks if t.confirmed and t.kind != "person"]
+            for t in tracks:  # nothing is in view while no camera knows where it is
+                t.visible, t.cameras = False, set()
+        cameras = [_camera_out(c, views.get(c.device_id), result.placed.get(c.device_id)) for c in live]
+        return cameras, list(tracks), bool(views)
+
+    def _reportable(self, d: DetectedObject) -> bool:
+        if d.name == "person":
+            return d.confidence >= self.settings.person_confidence
+        return d.confidence >= (SCENE_CONFIDENCE if d.name in FURNITURE else self.vision.min_confidence(d.name))
+
+    # --- frame: gravity, scale, floor ----------------------------------------------------
+    def _collect_scale(self, s: Session, live, kept, placed) -> None:
+        for c, found in zip(live, kept, strict=True):
+            p = placed.get(c.device_id)
+            if p is not None:
+                s.votes.extend(
+                    (d.name, longest_side(d, p.view), d.confidence)
+                    for d in found
+                    if fully_in_frame(d) and d.confidence >= 0.35
+                )
+
+    @staticmethod
+    def _check_floor(s: Session, per_camera: list[list[Sighting]]) -> None:
+        """Cameras often see only a tabletop. Then the lowest surface is the table,
+        not the floor: a "table" with its top at ground level gives that away."""
+        s.table_tops.extend(x.position[1] + x.size[1] for found in per_camera for x in found if x.name == "table")
+        if len(s.table_tops) < 3:
+            return
+        top = float(np.median(s.table_tops))
+        if s.above_floor == 0.0 and top < 0.2:
+            s.above_floor = TABLE_HEIGHT
+        elif s.above_floor and top > 1.6 * TABLE_HEIGHT:
+            s.above_floor = 0.0  # the real floor has come into view since
+        else:
+            return
+        s.table_tops.clear()
+        s.map_dirty = True
+        s.last_map_at = 0.0
+        s.tracker.tracks.clear()  # heights were judged against the wrong floor
+
+    def _rebuild(self, s: Session, space_map: SpaceMap, tracker: Tracker, layout: Layout) -> None:
+        """Re-derive the space frame from the whole map, then redraw the surfaces.
+        Origin and heading stay fixed so the view never jumps."""
+        surface = space_map.surface()
+        points = surface.vertices
+        if len(points) < 100:
+            return
+        poses = space_map.camera_poses()
+        up, _ = estimate_up(points, poses)
+        scale, references = scale_from_sizes(list(s.votes))
+        if scale is None:
+            scale = ASSUMED_DEPTH / float(np.median(np.linalg.norm(points - poses[0][:3, 3], axis=1)))
+        elif s.frame is not None and s.scale_references:
+            scale = s.frame.scale * float(np.clip(scale / s.frame.scale, 0.85, 1.15))  # ease toward it
+        if s.origin is None:
+            s.origin, s.forward = np.median(points, axis=0), poses[0][:3, 2].copy()
+        rotation = upright_rotation(up, s.forward)
+        level = floor_level((points @ rotation.T)[:, 1])
+        shift = -scale * (rotation @ s.origin)
+        shift[1] = s.above_floor - scale * level
+        frame = Similarity(scale, rotation, shift)
+        if s.frame is not None:
+            tracker.transform(s.frame.inverse().then(frame))
+        s.frame, s.scale_references = frame, references
+        placed = Surface(frame.points(points), surface.colors, surface.triangles)
+        layout.update(placed, tracker.tracks)
+        cameras = np.array([frame.points(p[:3, 3]) for p in poses])
+        s.coverage = _coverage_out(coverage.measure(placed, cameras, layout))
+        s.map_bytes = pack_surface(placed)
+        s.map_version += 1
+
+
+def pack_surface(s: Surface) -> bytes:
+    """Little-endian: uint32 vertices n, uint32 triangles m, n*3 float32 positions,
+    m*3 uint32 indices, n*3 uint8 colors."""
+    return b"".join(
+        (
+            struct.pack("<II", len(s.vertices), len(s.triangles)),
+            s.vertices.astype("<f4").tobytes(),
+            s.triangles.astype("<u4").tobytes(),
+            s.colors.astype(np.uint8).tobytes(),
+        )
+    )
+
+
+def _vec(v: np.ndarray) -> tuple[float, float, float]:
+    return (round(float(v[0]), 4), round(float(v[1]), 4), round(float(v[2]), 4))
+
+
+def _camera_out(c: LiveImage, view: View | None, placement) -> SpaceCamera:
+    out = SpaceCamera(device_id=c.device_id, name=c.name, location_name=c.location_name, placed=view is not None)
+    if view is None:
+        return out
+    h, w = view.depth.shape
+    out.position = _vec(view.c2w[:3, 3])
+    out.right, out.up, out.forward = _vec(view.c2w[:3, 0]), _vec(-view.c2w[:3, 1]), _vec(view.c2w[:3, 2])
+    out.fov_y = round(float(np.degrees(2 * np.arctan(h / 2 / view.k[1, 1]))), 1)
+    out.aspect = round(w / h, 4)
+    out.matched_with = sorted(placement.matched_with)
+    out.moving = placement.moving
+    return out
+
+
+def restart_after(keyframes: int, orphaned: bool = False) -> float:
+    """How long a map may go unrecognized before it is started over. A map no
+    camera still sending was ever placed on is given up quickly, however big."""
+    patience = KEEP_SECONDS if keyframes >= KEEP_KEYFRAMES else RESTART_SECONDS * keyframes
+    return min(patience, ORPHAN_SECONDS) if orphaned else patience
+
+
+def worth_showing(t) -> bool:
+    """Wait until a thing has been seen a few times; one-off detections flicker.
+    Once shown it stays, even if its confidence dips."""
+    t.shown = t.shown or t.kind == "person" or t.hits >= (4 if t.confidence >= 0.4 else 10)
+    return t.shown
+
+
+def _layout_out(layout: Layout, tables: list[Slab]) -> SpaceLayout | None:
+    if layout.heading is None or layout.floor is None:
+        return None
+
+    def point(x: float, z: float) -> tuple[float, float]:
+        p = layout.to_space(np.array([x, z]))
+        return round(float(p[0]), 3), round(float(p[1]), 3)
+
+    lo, hi = layout.floor
+    out = SpaceLayout(
+        yaw=round(-layout.heading, 4), floor_center=point(*(lo + hi) / 2), floor_size=tuple(np.round(hi - lo, 3).tolist())
+    )
+    for w in layout.walls:
+        ends = [(w.offset, w.lo), (w.offset, w.hi)]
+        a, b = ends if w.axis == 0 else [e[::-1] for e in ends]
+        out.walls.append(SpaceWall(id=w.id, start=point(*a), end=point(*b)))
+    for t in tables:
+        x, z = point(*(t.lo + t.hi) / 2)
+        size = (round(float(t.hi[0] - t.lo[0]), 3), round(t.height, 3), round(float(t.hi[1] - t.lo[1]), 3))
+        out.tables.append(SpaceTable(id=t.id, position=(x, 0.0, z), size=size, yaw=out.yaw))
+    return out
+
+
+def _coverage_out(c: coverage.Coverage | None) -> SpaceCoverage | None:
+    if c is None:
+        return None
+    gap = c.biggest_gap()
+    return SpaceCoverage(
+        center=(round(float(c.center[0]), 3), round(float(c.center[1]), 3)),
+        seen=[bool(x) for x in c.seen],
+        reach=[round(float(r), 3) for r in c.reach],
+        scanned=round(c.scanned, 3),
+        gap_bearing=None if gap is None else round(gap[0], 4),
+        gap_slices=0 if gap is None else gap[1],
+    )
+
+
+def _object_out(t, now: float) -> SpaceObject:
+    visible = t.visible or (t.kind != "person" and now - t.last_seen < BLINK_SECONDS)
+    return SpaceObject(
+        id=t.id,
+        name=t.name,
+        kind=t.kind,
+        position=_vec(t.position),
+        size=_vec(t.size),
+        yaw=round(float(t.yaw), 3),
+        velocity=_vec(t.velocity if t.visible else np.zeros(3)),
+        confidence=round(min(1.0, t.confidence), 3),
+        visible=visible,
+        cameras=sorted(t.cameras or t.seen_by) if visible else [],
+        seconds_since_seen=round(max(0.0, now - t.last_seen), 1),
+    )

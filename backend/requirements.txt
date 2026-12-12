@@ -13,6 +13,10 @@ pillow==13.0.0
 # Supabase (Postgres + Storage)
 supabase==2.34.1
 
+# Verifying Supabase Auth access tokens (ES256 via the project's JWKS)
+pyjwt[crypto]==2.15.1
+cryptography==51.0.1
+
 # Frame differencing for watch mode
 numpy==2.5.5
 

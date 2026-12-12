@@ -22,7 +22,8 @@ export function LiveViewer({ camera, onClose }: { camera: ViewerCamera; onClose:
   const [status, setStatus] = useState<"connecting" | "live" | "waiting">("connecting");
   const [attempt, setAttempt] = useState(0);
   const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const src = `${api.cameraStreamUrl(camera.device_id)}?n=${attempt}`;
+  const base = api.cameraStreamUrl(camera.device_id);
+  const src = `${base}${base.includes("?") ? "&" : "?"}n=${attempt}`;
 
   // Reconnect before the backend closes the stream.
   useEffect(() => {

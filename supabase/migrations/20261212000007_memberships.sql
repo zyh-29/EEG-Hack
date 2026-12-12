@@ -4,7 +4,7 @@
 create table if not exists public.whop_memberships (
   membership_id        text primary key,           -- Whop mem_... (or dev:<user> in development)
   user_id              uuid not null,
-  tier                 text not null check (tier in ('free', 'plus', 'pro')),
+  tier                 text not null check (tier in ('free', 'home', 'pro')),
   status               text not null,              -- Whop status: active, trialing, canceled, expired, ...
   plan_id              text,
   whop_user_id         text,
@@ -50,3 +50,14 @@ create policy question_usage_owner_read on public.question_usage for select to a
 drop policy if exists watchlist_owner_read on public.watchlist;
 create policy watchlist_owner_read on public.watchlist for select to authenticated
   using ((select auth.uid()) = user_id);
+
+-- This file was first numbered 0005 and allowed 'plus' instead of 'home'; it is
+-- safe to run again on a database that already has the tables.
+alter table public.whop_memberships drop constraint if exists whop_memberships_tier_check;
+alter table public.whop_memberships add constraint whop_memberships_tier_check
+  check (tier in ('free', 'home', 'pro'));
+
+-- Newer Supabase projects don't grant table privileges automatically.
+grant select, insert, update, delete on table
+  public.whop_memberships, public.question_usage, public.watchlist, public.webhook_events
+to service_role;

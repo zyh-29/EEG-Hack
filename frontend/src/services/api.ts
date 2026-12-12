@@ -8,19 +8,25 @@ import type {
   CaptureResponse,
   Frame,
   HealthResponse,
+  Inventory,
   ItemList,
   ItemSample,
   MemoryPage,
   MemorySource,
   ObjectHistory,
   ObjectList,
+  PhotoKind,
   PlaceholderFeature,
   Plan,
   SearchResponse,
+  Shelf,
+  SpaceState,
   Stats,
+  StockEvents,
   TierId,
   WatchFrameResponse,
   Watchlist,
+  Zone,
 } from "@/types";
 
 // Empty = same origin: requests go to /api/* and Next proxies them to the
@@ -65,12 +71,39 @@ function messageFrom(body: ErrorBody | null, status: number): string {
 }
 
 const NETWORK_ERROR = "Cannot reach Recall. Check Wi-Fi, the station HTTPS address and the computer’s firewall.";
+
+// Signed-in user's access token (set by AuthProvider; null in local dev).
+let accessToken: string | null = null;
+let onUnauthorized: (() => void) | null = null;
+
+export function setAccessToken(token: string | null) {
+  accessToken = token;
+}
+
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  onUnauthorized = handler;
+}
+
+/** API URLs used directly by <img> (frames, item photos, live stream) can't
+ *  send headers, so the token goes in the query string (GET only). */
+export function withToken(url: string): string {
+  const isApi = url.startsWith(`${API_URL}/api/`) || url.startsWith("/api/");
+  if (!accessToken || !isApi) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}access_token=${encodeURIComponent(accessToken)}`;
+}
+
 const UNREACHABLE = `Cannot reach the backend${API_URL ? ` at ${API_URL}` : ""}. Is it running on port 8000?`;
+
+function authFetch(path: string, init?: RequestInit): Promise<Response> {
+  const headers = new Headers(init?.headers);
+  if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
+  return fetch(`${API_URL}${path}`, { cache: "no-store", ...init, headers });
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(`${API_URL}${path}`, { cache: "no-store", ...init });
+    res = await authFetch(path, init);
   } catch {
     if (init?.signal?.aborted) throw new ApiError("Upload interrupted or timed out. Retrying…", 0);
     throw new ApiError(NETWORK_ERROR, 0);
@@ -79,6 +112,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const body = (await res.json().catch(() => null)) as ErrorBody | null;
     // The dev proxy answers 500 with a non-JSON body when FastAPI is down.
     if (!body && res.status >= 500) throw new ApiError(UNREACHABLE, res.status);
+    if (res.status === 401 && accessToken) onUnauthorized?.();
     const error = new ApiError(messageFrom(body, res.status), res.status, body?.required_tier ?? null);
     if (error.isUpgrade && typeof window !== "undefined") {
       window.dispatchEvent(
@@ -110,7 +144,7 @@ async function upload<T>(path: string, body: FormData, run?: AbortSignal): Promi
 /** Local-mode image URLs are relative API paths; Supabase signed URLs are absolute. */
 export function resolveImageUrl(url: string | null | undefined): string | null {
   if (!url) return null;
-  return url.startsWith("/") ? `${API_URL}${url}` : url;
+  return url.startsWith("/") ? withToken(`${API_URL}${url}`) : url;
 }
 
 export const api = {
@@ -132,6 +166,30 @@ export const api = {
   removeAlertRule: (name: string) =>
     request<void>(`/api/alerts/rules/${encodeURIComponent(name)}`, { method: "DELETE" }),
 
+  // Inventory (shelf areas and how full they are)
+  inventory: () => request<Inventory>("/api/inventory"),
+  addShelf: (shelf: { device_id: string; product: string; zone: Zone; low_at: number }) =>
+    request<Shelf>("/api/inventory", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(shelf),
+    }),
+  editShelf: (id: string, values: { product: string; low_at: number }) =>
+    request<Shelf>(`/api/inventory/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(values),
+    }),
+  deleteShelf: (id: string) => request<void>(`/api/inventory/${id}`, { method: "DELETE" }),
+  /** Use the camera's current view as the shelf's full or empty photo. */
+  takeShelfPhoto: (id: string, kind: PhotoKind) =>
+    request<Shelf>(`/api/inventory/${id}/photos/${kind}`, { method: "POST" }),
+  shelfPhotoUrl: (id: string, kind: PhotoKind, version: string | number) =>
+    withToken(`${API_URL}/api/inventory/${id}/photos/${kind}?v=${encodeURIComponent(String(version))}`),
+  /** Without `since`: the latest events. With it: only newer ones. */
+  stockEvents: (since?: string | null) =>
+    request<StockEvents>(`/api/inventory/events${since ? `?since=${encodeURIComponent(since)}` : ""}`),
+
   // My items (recognizing the user's own things)
   listItems: () => request<ItemList>("/api/items"),
   addItemPhoto: (name: string, image: Blob) => {
@@ -149,7 +207,7 @@ export const api = {
   deleteItemSample: (id: string) => request<void>(`/api/items/samples/${id}`, { method: "DELETE" }),
   deleteItem: (name: string) => request<void>(`/api/items/${encodeURIComponent(name)}`, { method: "DELETE" }),
   /** Item sample image URLs come back relative to the API. */
-  itemImageUrl: (path: string) => `${API_URL}${path}`,
+  itemImageUrl: (path: string) => withToken(`${API_URL}${path}`),
   getMemory: (id: string) => request<Frame>(`/api/memories/${id}`),
   deleteMemory: (id: string) => request<void>(`/api/memories/${id}`, { method: "DELETE" }),
 
@@ -195,7 +253,7 @@ export const api = {
     request<Watchlist>(`/api/watchlist/${encodeURIComponent(name)}`, { method: "DELETE" }),
   room3d: () => request<PlaceholderFeature>("/api/features/room-3d"),
   theftCheck: () => request<PlaceholderFeature>("/api/features/theft-check"),
-  exportUrl: () => `${API_URL}/api/export`,
+  exportUrl: () => withToken(`${API_URL}/api/export`),
 
   /** kind: "browser" (Camera page) or "station" (phone-as-camera); plans limit both. */
   watchFrame: (image: Blob, deviceId: string, locationName?: string, cameraName?: string,
@@ -217,14 +275,26 @@ export const api = {
     return upload<{ live_viewer: boolean }>("/api/watch/live-frame", form, run);
   },
   /** MJPEG stream URL of a camera's live view (play it in an <img>). */
-  cameraStreamUrl: (deviceId: string) => `${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/stream`,
+  cameraStreamUrl: (deviceId: string) => withToken(`${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/stream`),
   listCameras: () => request<CameraList>("/api/watch/cameras"),
   forgetCamera: (deviceId: string) =>
     request<void>(`/api/watch/cameras/${encodeURIComponent(deviceId)}`, { method: "DELETE" }),
   /** `version` busts the browser cache when the preview changes. */
   cameraPreviewUrl: (deviceId: string, version: string | number, sourceTime?: string) =>
-    `${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/preview?v=${encodeURIComponent(String(version))}${sourceTime ? `&source_received_at=${encodeURIComponent(sourceTime)}` : ""}`,
-  /** Newest frame for the live view (people blurred), or null if the camera hasn't sent one. */
+    withToken(`${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/preview?v=${encodeURIComponent(String(version))}${sourceTime ? `&source_received_at=${encodeURIComponent(sourceTime)}` : ""}`),
+
+  /** One current frame (people blurred). */
+  cameraLiveUrl: (deviceId: string, version: string | number) =>
+    withToken(`${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/live?v=${encodeURIComponent(String(version))}`),
+
+  // 3D space (polling the state keeps the model updating)
+  spaceState: () => request<SpaceState>("/api/space"),
+  spaceSurface: async (): Promise<{ version: number; data: ArrayBuffer }> => {
+    const res = await authFetch("/api/space/surface");
+    if (!res.ok) throw new ApiError(UNREACHABLE, res.status);
+    return { version: Number(res.headers.get("X-Map-Version") ?? 0), data: await res.arrayBuffer() };
+  },
+  resetSpace: () => request<void>("/api/space", { method: "DELETE" }),
 
   resetWatch: (deviceId: string) =>
     request<void>(`/api/watch/state?device_id=${encodeURIComponent(deviceId)}`, { method: "DELETE" }),

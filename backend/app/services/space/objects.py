@@ -1,0 +1,467 @@
+"""Turn 2D detections into 3D objects, merge what several cameras see, track them.
+
+* lift:  box + depth map -> position, size and heading in the space frame
+* merge: the same thing seen by two cameras becomes one object
+* track: stable IDs, smoothing, walking direction; things no camera currently
+  sees stay where they were last seen instead of vanishing
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from itertools import count
+from typing import Literal
+
+import numpy as np
+
+from app.schemas.vision import DetectedObject
+from app.services.space.geometry import Similarity, in_frame, project, sample
+from app.services.space.geometry_model import View
+from app.utils.spatial import containment, iou
+
+Kind = Literal["person", "furniture", "item"]
+
+# Typical width, height, depth (m) at rest. Measured size only stretches these
+# within limits: one view sees a single side, so raw extents are unreliable.
+TYPICAL_SIZE: dict[str, tuple[float, float, float]] = {
+    "laptop": (0.33, 0.22, 0.24), "phone": (0.075, 0.01, 0.15), "tablet": (0.25, 0.01, 0.18),
+    "airpods": (0.06, 0.03, 0.05), "headphones": (0.18, 0.08, 0.20), "computer mouse": (0.065, 0.04, 0.115),
+    "keyboard": (0.40, 0.03, 0.14), "monitor": (0.58, 0.44, 0.18), "remote control": (0.05, 0.02, 0.17),
+    "watch": (0.05, 0.02, 0.08), "wallet": (0.11, 0.02, 0.09), "keys": (0.08, 0.015, 0.06),
+    "glasses": (0.14, 0.04, 0.12), "sunglasses": (0.14, 0.04, 0.12), "id card": (0.086, 0.004, 0.054),
+    "passport": (0.09, 0.008, 0.125), "pen": (0.14, 0.012, 0.012), "book": (0.16, 0.03, 0.23),
+    "notebook": (0.18, 0.02, 0.25), "water bottle": (0.07, 0.23, 0.07), "mug": (0.11, 0.10, 0.085),
+    "soda can": (0.066, 0.122, 0.066), "backpack": (0.32, 0.46, 0.20), "handbag": (0.32, 0.28, 0.14),
+    "umbrella": (0.08, 0.08, 0.60), "laptop charger": (0.07, 0.03, 0.07), "charging cable": (0.14, 0.015, 0.14),
+    "chair": (0.52, 0.92, 0.54), "potted plant": (0.35, 0.55, 0.35), "trash can": (0.30, 0.42, 0.30),
+    "lamp": (0.24, 0.48, 0.24), "teddy bear": (0.25, 0.32, 0.22), "box": (0.35, 0.28, 0.28),
+}  # fmt: skip
+# Big things whose size varies: use the measured extents, with a minimum depth.
+MEASURED = {"table": 0.45, "couch": 0.75, "bed": 1.2, "cabinet": 0.35, "bookshelf": 0.28}
+FURNITURE = {*MEASURED, "chair", "potted plant", "trash can", "lamp", "monitor"}
+STANDS_ON_FLOOR = {"chair", "trash can"}
+ELONGATED = {*MEASURED, "laptop", "keyboard", "monitor", "book", "notebook", "phone", "tablet", "pen", "remote control", "umbrella"}
+
+MIN_POINTS = 12
+PERSON_GONE_SECONDS = 1.2
+ITEM_GONE_SECONDS = 4.0
+MISSES_TO_REMOVE = 5
+WALKING_SPEED = 0.25  # m/s before a heading is shown
+
+
+@dataclass
+class Sighting:
+    """One detection placed in 3D. `position` is the center of its base."""
+
+    name: str
+    confidence: float
+    position: np.ndarray
+    size: np.ndarray  # width, height, depth
+    yaw: float  # radians around y; the front faces +z at yaw 0
+    distance: float  # from the camera
+    cameras: set[str]
+
+    @property
+    def kind(self) -> Kind:
+        return "person" if self.name == "person" else "furniture" if self.name in FURNITURE else "item"
+
+    @property
+    def center(self) -> np.ndarray:
+        return self.position + [0, self.size[1] / 2, 0]
+
+
+def box_pixels(det: DetectedObject, shape: tuple[int, ...], inner: float = 0.0) -> tuple[slice, slice]:
+    b = det.bounding_box
+    h, w = shape[:2]
+    x0, x1 = b.x + inner * b.width, b.x + (1 - inner) * b.width
+    y0, y1 = b.y + inner * b.height, b.y + (1 - inner) * b.height
+    col, row = int(x0 * w), int(y0 * h)
+    return slice(row, max(row + 1, int(np.ceil(y1 * h)))), slice(col, max(col + 1, int(np.ceil(x1 * w))))
+
+
+def object_depth(det: DetectedObject, view: View) -> float:
+    """Distance of the object itself, not the wall behind it: the middle of its
+    box, leaning toward the nearer surfaces."""
+    return float(np.percentile(view.depth[box_pixels(det, view.depth.shape, 0.25)], 40))
+
+
+def longest_side(det: DetectedObject, view: View) -> float:
+    """Longest box side at the object's depth, in the view's units."""
+    h, w = view.depth.shape
+    z = object_depth(det, view)
+    return max(det.bounding_box.width * w / view.k[0, 0], det.bounding_box.height * h / view.k[1, 1]) * z
+
+
+def fully_in_frame(det: DetectedObject, margin: float = 0.01) -> bool:
+    b = det.bounding_box
+    return b.x > margin and b.y > margin and b.x + b.width < 1 - margin and b.y + b.height < 1 - margin
+
+
+def clean_detections(detections: list[DetectedObject]) -> list[DetectedObject]:
+    """One label per thing: drop weaker boxes on the same spot, and a "keyboard"
+    that is part of a laptop."""
+    kept: list[DetectedObject] = []
+    for d in sorted(detections, key=lambda d: -d.confidence):
+        if not d.bounding_box:
+            continue
+        if any(_same_box(k, d) for k in kept):
+            continue
+        kept.append(d)
+    laptops = [d for d in kept if d.name == "laptop"]
+    return [
+        d for d in kept
+        if not (d.name == "keyboard" and any(containment(d.bounding_box, l.bounding_box) > 0.7 for l in laptops))
+    ]  # fmt: skip
+
+
+def _same_box(strong: DetectedObject, weak: DetectedObject) -> bool:
+    if (strong.name == "person") != (weak.name == "person"):
+        return False
+    a, b = strong.bounding_box, weak.bounding_box
+    if strong.name == weak.name and strong.name != "person":
+        return iou(a, b) > 0.3 or containment(b, a) > 0.75
+    return iou(a, b) > 0.6
+
+
+def lift(det: DetectedObject, view: View, camera: str) -> Sighting | None:
+    """`view` must be in the space frame (y up, meters)."""
+    h, w = view.depth.shape
+    z = object_depth(det, view)
+    region = box_pixels(det, view.depth.shape, 0.04)
+    depth, pts = view.depth[region], view.points()[region]
+    wide, tall = det.bounding_box.width * w / view.k[0, 0] * z, det.bounding_box.height * h / view.k[1, 1] * z
+    reach = max(0.12 * z, 0.6 * max(wide, tall))
+    body = pts[np.abs(depth - z) < reach]
+    if len(body) < MIN_POINTS:
+        return None
+    eye = view.c2w[:3, 3]
+    middle = np.median(body, axis=0)
+    away = middle - eye
+    away[1] = 0
+    away /= np.linalg.norm(away) + 1e-9
+    distance = float(np.linalg.norm(middle - eye))
+    if det.name == "person":
+        return _person(det, body, middle, away, distance, camera)
+
+    yaw = _heading(body, -away, det.name in ELONGATED)
+    local = _rotate(body - middle, -yaw)
+    lo, hi = np.percentile(local, [4, 96], axis=0)
+    extent = hi - lo
+    if det.name in MEASURED:
+        size = np.maximum(extent, [0.3, 0.05, MEASURED[det.name]])
+        base = middle + _rotate((lo + hi) / 2, yaw)
+        if det.name == "table":  # mostly the top is visible; legs reach the floor
+            top = float(np.percentile(body[:, 1], 75))
+            size[1] = max(top, 0.04)
+            position = np.array([base[0], 0.0 if top > 0.25 else top - size[1], base[2]])
+            return Sighting(det.name, det.confidence, position, size, yaw, distance, {camera})
+        position = np.array([base[0], middle[1] + lo[1], base[2]])
+        return Sighting(det.name, det.confidence, position, size, yaw, distance, {camera})
+
+    if det.name in STANDS_ON_FLOOR:
+        top = float(np.percentile(body[:, 1], 95))
+        typical = np.array(TYPICAL_SIZE[det.name])
+        if 0.55 * typical[1] < top < 1.5 * typical[1]:  # its legs may be hidden; its top isn't
+            size = np.array([typical[0], top, typical[2]])
+            center = middle + away * 0.3 * size[2]
+            return Sighting(
+                det.name, det.confidence, np.array([center[0], 0.0, center[2]]), size, yaw, distance, {camera}
+            )
+
+    if det.name in TYPICAL_SIZE:
+        typical = np.array(TYPICAL_SIZE[det.name])
+        size = typical * float(np.clip(max(wide, tall) / typical.max(), 0.7, 1.4))
+    else:  # user-named items and anything unlisted: trust the box
+        side = float(np.clip(min(wide, tall), 0.02, 1.5))
+        size = np.array([min(wide, 2.0), min(tall, 2.0), side])
+    # Cameras see the near side; the middle of the object is a bit further back.
+    center = middle + away * 0.3 * min(size[0], size[2])
+    position = center - [0, size[1] / 2, 0]
+    position[1] = max(position[1], 0.0)  # nothing sinks into the floor
+    return Sighting(det.name, det.confidence, position, size, yaw, distance, {camera})
+
+
+def _person(
+    det: DetectedObject, body: np.ndarray, middle: np.ndarray, away: np.ndarray, distance: float, camera: str
+) -> Sighting:
+    """Head height is usually visible even when legs are behind a table, so a
+    person stands (or sits) from the floor up to the top of their head."""
+    head = float(np.percentile(body[:, 1], 98))
+    height = float(np.clip(head, 0.9, 2.05))
+    center = middle + away * 0.1
+    return Sighting(
+        "person", det.confidence, np.array([center[0], 0.0, center[2]]), np.array([0.48, height, 0.3]),
+        float(np.arctan2(-away[0], -away[2])), distance, {camera},
+    )  # fmt: skip
+
+
+def _heading(body: np.ndarray, toward_camera: np.ndarray, elongated: bool) -> float:
+    """Yaw of the front. Long things align to their long side, facing the camera."""
+    front = toward_camera
+    if elongated and len(body) >= 30:
+        flat = body[:, [0, 2]] - np.median(body[:, [0, 2]], axis=0)
+        values, vectors = np.linalg.eigh(flat.T @ flat / len(flat))
+        if values[1] > 1.5 * values[0]:
+            side = vectors[:, 1]
+            normal = np.array([-side[1], side[0]])
+            if normal @ toward_camera[[0, 2]] < 0:
+                normal = -normal
+            front = np.array([normal[0], 0, normal[1]])
+    return float(np.arctan2(front[0], front[2]))
+
+
+def _rotate(p: np.ndarray, yaw: float) -> np.ndarray:
+    c, s = np.cos(yaw), np.sin(yaw)
+    x, z = p[..., 0], p[..., 2]
+    return np.stack([c * x + s * z, p[..., 1], -s * x + c * z], -1)
+
+
+def face_tables(sightings: list[Sighting], reach: float = 1.1) -> None:
+    """A chair next to a table faces it. From one view the front can't be seen,
+    and a chair turned the wrong way would stick through the tabletop."""
+    tables = [s for s in sightings if s.name == "table"]
+    for chair in sightings:
+        if chair.name != "chair" or not tables:
+            continue
+        # Nearest point of each tabletop, in that table's own axes.
+        best = None
+        for t in tables:
+            half = t.size[[0, 2]] / 2
+            local = _rotate(chair.position - t.position, -t.yaw)
+            edge = np.clip(local[[0, 2]], -half, half)
+            inside = bool(np.all(np.abs(local[[0, 2]]) < half))
+            gap = -1.0 if inside else float(np.linalg.norm(local[[0, 2]] - edge))
+            if gap < reach and (best is None or gap < best[0]):
+                best = (gap, t, local, half)
+        if best is None:
+            continue
+        _, t, local, half = best
+        # Sit at whichever long or short edge is closest, backrest outside.
+        over = np.abs(local[[0, 2]]) - half
+        axis = int(np.argmax(over))
+        out = np.zeros(3)
+        out[2 * axis] = np.sign(local[2 * axis]) or 1.0
+        least = half[axis] + 0.12 * chair.size[2]
+        if abs(local[2 * axis]) < least:
+            local[2 * axis] = out[2 * axis] * least
+        place = t.position + _rotate(local, t.yaw)
+        chair.position = np.array([place[0], chair.position[1], place[2]])
+        inward = _rotate(-out, t.yaw)
+        chair.yaw = float(np.arctan2(inward[0], inward[2]))
+
+
+# --- merging across cameras ------------------------------------------------------------
+def same_thing(a: Sighting, b: Sighting) -> bool:
+    if (a.name == "person") != (b.name == "person"):
+        return False
+    apart = float(np.linalg.norm((a.center - b.center)[[0, 2]] if a.name == "person" else a.center - b.center))
+    blur = 0.06 * max(a.distance, b.distance)  # depth error grows with range
+    if a.name == "person":
+        return apart < 0.45 + blur
+    size = min(float(a.size.max()), float(b.size.max()))
+    if a.name == b.name:
+        return apart < 0.6 * size + 0.04 + blur
+    # Two cameras can disagree on the name; then position and size must agree closely.
+    ratio = float(a.size.max() / b.size.max())
+    return a.kind == b.kind and 0.6 < ratio < 1.6 and apart < 0.35 * size
+
+
+def merge_sightings(per_camera: list[list[Sighting]]) -> list[Sighting]:
+    """The same object seen by several cameras -> one sighting. Nearest pairs
+    first; two detections from one camera are never merged."""
+    groups: list[list[Sighting]] = []
+    for sightings in per_camera:
+        pairs = sorted(
+            (
+                (min(float(np.linalg.norm(s.center - g.center)) for g in group), i, j)
+                for i, s in enumerate(sightings)
+                for j, group in enumerate(groups)
+                if any(same_thing(s, g) for g in group)
+            ),
+            key=lambda p: p[0],
+        )
+        used_s: set[int] = set()
+        used_g: set[int] = set()
+        for _, i, j in pairs:
+            if i in used_s or j in used_g:
+                continue
+            groups[j].append(sightings[i])
+            used_s.add(i)
+            used_g.add(j)
+        groups += [[s] for i, s in enumerate(sightings) if i not in used_s]
+    return [_combine(g) for g in groups]
+
+
+def _combine(group: list[Sighting]) -> Sighting:
+    if len(group) == 1:
+        return group[0]
+    best = max(group, key=lambda s: s.confidence)
+    weight = np.array([s.confidence / max(s.distance, 0.2) ** 2 for s in group])
+    weight /= weight.sum()
+    return Sighting(
+        best.name,
+        # Independent views agreeing makes it more certain than either alone.
+        float(1 - np.prod([1 - s.confidence for s in group])),
+        sum(w * s.position for w, s in zip(weight, group, strict=True)),
+        sum(w * s.size for w, s in zip(weight, group, strict=True)),
+        min(group, key=lambda s: s.distance).yaw,
+        min(s.distance for s in group),
+        set().union(*(s.cameras for s in group)),
+    )
+
+
+# --- tracking ------------------------------------------------------------------------------
+@dataclass
+class Track:
+    id: int
+    name: str
+    kind: Kind
+    position: np.ndarray
+    size: np.ndarray
+    yaw: float
+    confidence: float
+    cameras: set[str]
+    first_seen: float
+    last_seen: float
+    hits: int = 1
+    misses: int = 0
+    visible: bool = True
+    velocity: np.ndarray = field(default_factory=lambda: np.zeros(3))
+    measured: np.ndarray | None = None  # last raw position; speed comes from this, not the smoothed one
+    names: dict[str, float] = field(default_factory=dict)
+    seen_by: set[str] = field(default_factory=set)  # cameras at the last sighting
+    shown: bool = False  # has been seen often enough to appear in the model
+
+    @property
+    def center(self) -> np.ndarray:
+        return self.position + [0, self.size[1] / 2, 0]
+
+    @property
+    def confirmed(self) -> bool:
+        return self.hits >= 2
+
+
+class Tracker:
+    def __init__(self) -> None:
+        self.tracks: list[Track] = []
+        self._ids = count(1)
+
+    def transform(self, change: Similarity) -> None:
+        """Follow a correction of the space frame (scale or gravity refined)."""
+        for t in self.tracks:
+            t.position = change.points(t.position)
+            t.measured = None if t.measured is None else change.points(t.measured)
+            t.velocity = change.scale * (change.rotation @ t.velocity)
+
+    def update(self, sightings: list[Sighting], views: list[View], now: float) -> list[Track]:
+        """`views` are the cameras that looked this time (space frame)."""
+        pairs = []
+        for i, s in enumerate(sightings):
+            for j, t in enumerate(self.tracks):
+                gap = self._gap(t, s, now)
+                if gap is not None:
+                    pairs.append((gap, i, j))
+        used_s: set[int] = set()
+        used_t: set[int] = set()
+        for _, i, j in sorted(pairs):
+            if i not in used_s and j not in used_t:
+                used_s.add(i)
+                used_t.add(j)
+                self._follow(self.tracks[j], sightings[i], now)
+        for j, t in enumerate(self.tracks):
+            if j not in used_t:
+                t.visible = False
+                t.cameras = set()
+                if self._should_be_visible(t, views):
+                    t.misses += 1
+        self.tracks = [t for t in self.tracks if not self._gone(t, now)]
+        self._join_duplicates()
+        for i, s in enumerate(sightings):
+            if i not in used_s:
+                self.tracks.append(
+                    Track(next(self._ids), s.name, s.kind, s.position.copy(), s.size.copy(), s.yaw, s.confidence,
+                          set(s.cameras), now, now, measured=s.position.copy(), names={s.name: s.confidence},
+                          seen_by=set(s.cameras))
+                )  # fmt: skip
+        return [t for t in self.tracks if t.confirmed]
+
+    def _join_duplicates(self) -> None:
+        """Two labels on one thing can start two tracks; keep the better-seen one."""
+        kept: list[Track] = []
+        for t in sorted(self.tracks, key=lambda t: (-t.hits, t.id)):
+            twin = next(
+                (
+                    k for k in kept
+                    if k.kind == t.kind
+                    and np.linalg.norm(k.center - t.center)
+                    < (0.35 if t.kind == "person" else 0.3 * min(k.size.max(), t.size.max()))
+                    and (k.kind == "person" or k.size.max() < 2 * t.size.max())
+                ),
+                None,
+            )  # fmt: skip
+            if twin is None:
+                kept.append(t)
+            else:
+                twin.cameras |= t.cameras
+                twin.visible |= t.visible
+                twin.last_seen = max(twin.last_seen, t.last_seen)
+        self.tracks = sorted(kept, key=lambda t: t.id)
+
+    @staticmethod
+    def _gap(t: Track, s: Sighting, now: float) -> float | None:
+        """How far a sighting is from where this track should be (None: not it)."""
+        if t.kind != s.kind:
+            return None
+        dt = min(now - t.last_seen, 1.5)
+        if t.kind == "person":
+            gap = float(np.linalg.norm((t.position + t.velocity * dt - s.position)[[0, 2]]))
+            return gap if gap < 0.6 + 1.2 * dt else None
+        gap = float(np.linalg.norm(t.center - s.center))
+        size = min(float(t.size.max()), float(s.size.max()))
+        if s.name in t.names:
+            return gap if gap < 0.8 * size + 0.08 + 0.06 * s.distance else None
+        return gap + 0.05 if gap < 0.35 * size else None  # same spot, other label
+
+    @staticmethod
+    def _follow(t: Track, s: Sighting, now: float) -> None:
+        dt = max(now - t.last_seen, 1e-3)
+        if t.kind == "person":
+            step = (s.position - (t.position if t.measured is None else t.measured)) / dt
+            t.velocity = 0.6 * t.velocity + 0.4 * np.clip(step, -3, 3)
+            t.velocity[1] = 0
+            t.measured = s.position.copy()
+            blend = 0.6
+        else:
+            # Still things barely move; let a real move through quickly.
+            blend = 0.2 if np.linalg.norm(s.position - t.position) < 0.5 * t.size.max() else 0.6
+        t.position = (1 - blend) * t.position + blend * s.position
+        t.size = 0.85 * t.size + 0.15 * s.size
+        turn = (s.yaw - t.yaw + np.pi) % (2 * np.pi) - np.pi
+        t.yaw += 0.15 * turn
+        for n in t.names:
+            t.names[n] *= 0.95
+        t.names[s.name] = t.names.get(s.name, 0.0) + s.confidence
+        t.name = max(t.names, key=t.names.__getitem__)
+        t.confidence = 0.7 * t.confidence + 0.3 * s.confidence
+        t.cameras = set(s.cameras)
+        t.seen_by = set(s.cameras)
+        t.last_seen, t.visible, t.misses = now, True, 0
+        t.hits += 1
+
+    @staticmethod
+    def _should_be_visible(t: Track, views: list[View]) -> bool:
+        """Is some camera looking at its spot with nothing in front of it?"""
+        for view in views:
+            u, v, z = project(t.center, view.k, view.c2w)
+            if in_frame(u, v, z, view.depth.shape) and sample(view.depth, u, v) > 0.88 * z:
+                return True
+        return False
+
+    @staticmethod
+    def _gone(t: Track, now: float) -> bool:
+        unseen = now - t.last_seen
+        if t.kind == "person":
+            return unseen > PERSON_GONE_SECONDS
+        if not t.confirmed:
+            return unseen > 1.5
+        return t.misses >= MISSES_TO_REMOVE and unseen > ITEM_GONE_SECONDS
