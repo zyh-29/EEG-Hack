@@ -154,6 +154,7 @@ interface Batches {
   ceilingGlow: Batch;
 }
 
+const hsl = (hue: number, sat: number, light: number) => new THREE.Color().setHSL(hue / 360, sat, light);
 const C = (hex: number | string) => (typeof hex === "number" ? new THREE.Color(hex) : color(hex));
 
 export class StoreScene3D {
@@ -706,7 +707,7 @@ export class StoreScene3D {
     // Department colour bands along the back wall above the fridges.
     for (const d of L.departments) for (const z of d.zones) {
       if (z.y > 2) continue;
-      B.paint.slab(z.x + 0.2, T, z.w - 0.4, 0.03, 4.4, 1.1, C(`hsl(${d.hue} 45% 46%)`));
+      B.paint.slab(z.x + 0.2, T, z.w - 0.4, 0.03, 4.4, 1.1, hsl(d.hue, 0.45, 0.46));
     }
     // Front: a low storefront base with a dark "section cut" cap, glazing mullions stubs.
     const doors = [...L.doors].sort((a, b) => a.x - b.x);
@@ -726,13 +727,13 @@ export class StoreScene3D {
 
   /** Sliding glass doors with frames and a lit sign; they open when someone is near. */
   private buildDoors(L: StoreLayout, B: Batches) {
-    const frame = C(0x3a3d42);
+    const frame = C(0x8e9298);
     const z = L.h - 0.25;
     for (const d of L.doors) {
       const H = 4.4;
       B.metal.slab(d.x - 0.1, L.h - 0.5, 0.2, 0.5, 0, H, frame);
       B.metal.slab(d.x + d.w - 0.1, L.h - 0.5, 0.2, 0.5, 0, H, frame);
-      B.metal.slab(d.x - 0.1, L.h - 0.5, d.w + 0.2, 0.5, H, 0.5, frame);
+      B.metal.slab(d.x - 0.1, L.h - 0.5, d.w + 0.2, 0.5, H, 0.3, frame);
       // Track on the floor.
       B.metal.slab(d.x, L.h - 0.32, d.w, 0.14, 0, 0.03, C(0x8e9197));
       const entrance = d.kind === "entrance";
@@ -925,7 +926,7 @@ export class StoreScene3D {
       this.statics.add(menu);
       for (let i = 0; i < 3; i++) {
         const [lx, lz] = at(F, len * (0.2 + i * 0.3), 0);
-        B.metal.cyl(lx, 3.2, lz, 0.01, CEIL_H - 3.2, C(0x222222));
+        B.ceiling.cyl(lx, 3.2, lz, 0.01, CEIL_H - 3.2, C(0x222222));
         B.paint.cyl(lx, 2.95, lz, 0.22, 0.28, C(0x2a2b2f), 0.06);
         B.glow.cyl(lx, 2.93, lz, 0.18, 0.03, C(0xffe2a8));
       }
@@ -983,7 +984,7 @@ export class StoreScene3D {
       B.screen.box(sx, 2.25, sz - (F.vertical ? 0 : back * 0.035), F.vertical ? 0.07 : 0.5, 0.32, F.vertical ? 0.5 : 0.07, C(0xffffff));
       staffAt(a, electronics ? "#2c5a7a" : "#2c5a7a");
     }
-    if (label) this.hangingSign(label.toUpperCase(), cx, cz, 5.6, { bg: "#22262c", fg: "#ffffff" });
+    if (label) this.hangingSign(label.toUpperCase(), cx, cz, 5.6, { bg: "#22262c", fg: "#ffffff", h: 0.6 });
   }
 
   /** A two-sided sign hanging from the ceiling on cables, tilted up a little to read from above. */
@@ -995,16 +996,21 @@ export class StoreScene3D {
     const panel = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.06), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
     panel.rotation.x = -(o.tilt ?? 0.35);
     g.add(panel);
+    g.position.set(x, y, z);
+    if (o.yaw) g.rotation.y = o.yaw;
+    this.statics.add(g);
+    // Cables up to the ceiling only show with the ceiling (not in the cutaway from above).
+    const cables = new THREE.Group();
     const cable = new THREE.CylinderGeometry(0.012, 0.012, CEIL_H - y, 4).translate(0, (CEIL_H - y) / 2, 0);
     const cm = new THREE.MeshBasicMaterial({ color: 0x444444 });
     for (const s of [-1, 1]) {
       const c = new THREE.Mesh(s < 0 ? cable : cable.clone(), cm);
       c.position.set(s * w * 0.4, h / 2 - 0.05, 0);
-      g.add(c);
+      cables.add(c);
     }
-    g.position.set(x, y, z);
-    if (o.yaw) g.rotation.y = o.yaw;
-    this.statics.add(g);
+    cables.position.copy(g.position);
+    cables.rotation.copy(g.rotation);
+    this.ceiling.add(cables);
   }
 
   private buildShelf(s: Shelf, L: StoreLayout, B: Batches, prods: ProdInst[][], tags: THREE.Matrix4[]) {
@@ -1096,7 +1102,7 @@ export class StoreScene3D {
       for (const a of [0, len - 0.08]) fbox(B.paint, F, a, a + 0.08, -t / 2, t / 2, 0, H, cabinet);
       fbox(B.paint, F, 0, len, -t / 2, t / 2, 0, 0.3, cabinet);
       fbox(B.paint, F, -0.02, len + 0.02, -t / 2, t / 2 + 0.06, H - 0.4, H, cabinet);
-      fbox(B.paint, F, 0.1, len - 0.1, f * (t / 2 + 0.06), f * (t / 2 + 0.07), H - 0.34, H - 0.06, C(`hsl(${hue} 50% 40%)`));
+      fbox(B.paint, F, 0.1, len - 0.1, f * (t / 2 + 0.06), f * (t / 2 + 0.07), H - 0.34, H - 0.06, hsl(hue, 0.5, 0.4));
       fbox(B.glow, F, 0.1, len - 0.1, -f * 0.1, f * 0.3, H - 0.42, H - 0.4, C(0xf4fbff));
       // Wire shelves.
       for (const ly of levels.slice(1)) fbox(B.metal, F, 0.08, len - 0.08, -f * (t / 2 - 0.1), f * (t / 2 - 0.12), ly - 0.03, ly, metal);
@@ -1136,7 +1142,7 @@ export class StoreScene3D {
       fbox(B.metal, F, 0, len, -0.09, 0.09, H, H + 0.06, metal);
       // End caps at both ends: a panel in the department colour and promo stock facing the cross aisle.
       if (len >= 3) {
-        const capC = C(`hsl(${hue} 52% 44%)`);
+        const capC = hsl(hue, 0.52, 0.44);
         for (const e of [-1, 1]) {
           const a0 = e < 0 ? -0.42 : len;
           const a1 = e < 0 ? 0 : len + 0.42;
@@ -1203,12 +1209,13 @@ export class StoreScene3D {
               const dd = rows === 1 ? depth * 0.9 : (depth / 2) * 0.88;
               const [x, z] = at(F, a, c);
               const tint = new THREE.Color().setScalar(0.92 + ((k * 7 + li * 3 + row) % 5) * 0.025);
+              const variant = (tile + [0, 9, 0, 23, 41][(li + (k > per / 2 ? 1 : 0)) % 5]) % 64;
               for (let st = 0; st < stack; st++) {
                 const y = ly + st * (h + 0.01);
-                if (shape === BOX) order.push(addP(BOX, x, y, z, F.vertical ? dd : step * 0.9, h, F.vertical ? step * 0.9 : dd, 0, tile, tint));
+                if (shape === BOX) order.push(addP(BOX, x, y, z, F.vertical ? dd : step * 0.9, h, F.vertical ? step * 0.9 : dd, 0, variant, tint));
                 else {
                   const d = Math.min(step * 0.92, dd, w);
-                  order.push(addP(shape, x, y, z, d, h, d, (k * 1.7) % 6.28, tile, tint));
+                  order.push(addP(shape, x, y, z, d, h, d, (k * 1.7) % 6.28, variant, tint));
                 }
               }
             }
@@ -1288,14 +1295,14 @@ export class StoreScene3D {
       this.hangingSign(d.name.toUpperCase(), z.x + z.w / 2, big ? z.y - 0.6 : z.y + z.h / 2, big ? 7.6 : 6.6, {
         bg: `hsl(${d.hue} 52% 38%)`,
         fg: "#ffffff",
-        h: 1.3,
+        h: 1.7,
         tilt: 0.55,
       });
     }
     for (const a of aisleLabelSpots(L)) {
       const info = L.aisles.find((x) => x.id === a.aisle);
       const code = info?.code || String(a.aisle);
-      this.hangingSign(code, a.x, a.bottom + 0.6, 5.4, { bg: theme.accent, fg: "#ffffff", sub: info?.name, h: 1.0, tilt: 0.55 });
+      this.hangingSign(code, a.x, a.bottom + 0.6, 5.4, { bg: theme.accent, fg: "#ffffff", sub: info?.name, h: 1.4, tilt: 0.55 });
     }
   }
 
@@ -1374,14 +1381,17 @@ export class StoreScene3D {
         // Dome: rod to the ceiling, mounting box, white base, smoked bubble.
         const rodLen = CEIL_H - CAM_H;
         const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, rodLen, 6), rodMat);
-        rod.position.y = rodLen / 2 + 0.2;
+        rod.position.set(cam.x, CAM_H + rodLen / 2 + 0.2, cam.y);
+        this.ceiling.add(rod);
+        const stub = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.5, 8), rodMat.clone());
+        stub.position.y = 0.45;
         const base = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.36, 0.16, 20), housing));
         base.position.y = 0.12;
         const dome = tag(new THREE.Mesh(new THREE.SphereGeometry(0.28, 18, 10, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), smoke));
         dome.position.y = 0.05;
         const led = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 6), ledMat);
         led.position.set(Math.cos(a) * 0.3, 0.1, Math.sin(a) * 0.3);
-        g.add(rod, base, dome, led);
+        g.add(stub, base, dome, led);
       }
       this.statics.add(g);
 
