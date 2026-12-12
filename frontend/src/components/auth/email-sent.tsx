@@ -13,10 +13,12 @@ export function EmailSent({
   children,
   resend,
   onDone,
+  doneLabel = "Done",
 }: {
   children: ReactNode;
   resend: () => Promise<{ error: Error | null }>;
   onDone: () => void;
+  doneLabel?: string;
 }) {
   const [wait, setWait] = useState(WAIT_SECONDS);
   const [busy, setBusy] = useState(false);
@@ -46,7 +48,7 @@ export function EmailSent({
       <FormError>{error}</FormError>
       <div className="space-y-1">
         <Button variant="primary" className="w-full" onClick={onDone}>
-          Done
+          {doneLabel}
         </Button>
         <Button variant="ghost" className="w-full tabular-nums" loading={busy} disabled={wait > 0} onClick={() => void again()}>
           {wait > 0 ? `Send again in ${wait} s` : "Send again"}

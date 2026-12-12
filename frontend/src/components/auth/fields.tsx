@@ -29,11 +29,29 @@ function Field({ label, onChange, trailing, ...props }: FieldProps) {
       <input
         id={id}
         onChange={(e) => onChange(e.target.value)}
-        className="h-12 min-w-0 flex-1 bg-transparent pr-4 text-sm text-fg placeholder:text-subtle focus:outline-none"
+        className="h-12 min-w-0 flex-1 bg-transparent pr-4 text-sm text-fg placeholder:text-subtle focus:outline-none!"
         {...props}
       />
       {trailing}
     </div>
+  );
+}
+
+export function NameField(props: { value: string; onChange: (v: string) => void; invalid?: boolean }) {
+  return (
+    <Field
+      label="Name"
+      type="text"
+      name="name"
+      autoComplete="name"
+      autoCapitalize="words"
+      spellCheck={false}
+      maxLength={80}
+      placeholder="First and last"
+      value={props.value}
+      onChange={props.onChange}
+      aria-invalid={props.invalid || undefined}
+    />
   );
 }
 
@@ -60,12 +78,14 @@ export function EmailField(props: { value: string; onChange: (v: string) => void
 export function PasswordField({
   label = "Password",
   kind,
+  name = `${kind}-password`,
   invalid,
   describedBy,
   ...props
 }: {
   label?: string;
   kind: "current" | "new";
+  name?: string;
   value: string;
   onChange: (v: string) => void;
   placeholder?: string;
@@ -78,7 +98,7 @@ export function PasswordField({
     <Field
       label={label}
       type={shown ? "text" : "password"}
-      name={`${kind}-password`}
+      name={name}
       autoComplete={`${kind}-password`}
       autoCapitalize="none"
       autoCorrect="off"
@@ -89,7 +109,7 @@ export function PasswordField({
         <button
           type="button"
           onClick={() => setShown(!shown)}
-          aria-label={shown ? "Hide password" : "Show password"}
+          aria-label={`${shown ? "Hide" : "Show"} ${label.toLowerCase()}`}
           className="flex size-12 shrink-0 items-center justify-center rounded-2xl text-subtle hover:text-fg"
         >
           <Icon className="size-5" strokeWidth={1.75} />

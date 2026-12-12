@@ -46,7 +46,7 @@ function Connection() {
 
 function Account() {
   const pathname = usePathname();
-  const { enabled, email } = useAuth();
+  const { enabled, name, email } = useAuth();
   if (!enabled) return null;
   return (
     <Link
@@ -59,7 +59,7 @@ function Account() {
       )}
     >
       <CircleUserRound className="size-[1.15rem] shrink-0 text-subtle" strokeWidth={1.9} />
-      <span className="truncate">{email ?? "Account"}</span>
+      <span className="truncate">{name ?? email ?? "Account"}</span>
     </Link>
   );
 }

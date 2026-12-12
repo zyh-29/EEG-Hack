@@ -14,7 +14,7 @@ import { supabase } from "@/lib/supabase";
 type Sheet = "password" | "delete" | null;
 
 export function AccountView() {
-  const { enabled, email, hasPassword, signOut } = useAuth();
+  const { enabled, name, email, hasPassword, signOut } = useAuth();
   const [sheet, setSheet] = useState<Sheet>(null);
   const [error, setError] = useState<string | null>(null);
   const [changed, setChanged] = useState(false);
@@ -34,6 +34,7 @@ export function AccountView() {
       ) : (
         <div className="space-y-8">
           <ListGroup title="Signed in as" footer={<span role="status">{changed ? "Your password was changed." : null}</span>}>
+            {name && <ListRow label={name} />}
             <ListRow label={email ?? "Your account"} />
             {hasPassword && <ListAction label="Change Password" onClick={() => setSheet("password")} />}
           </ListGroup>

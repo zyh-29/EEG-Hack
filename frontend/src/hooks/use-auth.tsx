@@ -5,12 +5,14 @@ import { usePathname } from "next/navigation";
 import { isAuthRetryableFetchError, type Session } from "@supabase/supabase-js";
 import { ChooseNewPassword, SignIn } from "@/components/auth/sign-in";
 import { SignedOutPrivacy } from "@/components/auth/signed-out-privacy";
+import { SignUp } from "@/components/auth/sign-up";
 import { Spinner } from "@/components/ui/spinner";
 import { authEnabled, openedFromResetLink, supabase } from "@/lib/supabase";
 import { api, setAccessToken, setUnauthorizedHandler } from "@/services/api";
 
 interface AuthValue {
   enabled: boolean;
+  name: string | null;
   email: string | null;
   /** False for people who only use Sign in with Apple. */
   hasPassword: boolean;
@@ -21,6 +23,7 @@ interface AuthValue {
 
 const AuthContext = createContext<AuthValue>({
   enabled: false,
+  name: null,
   email: null,
   hasPassword: false,
   signOut: async () => undefined,
@@ -82,6 +85,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AuthValue>(
     () => ({
       enabled: authEnabled,
+      name: (user?.user_metadata.full_name as string | undefined) || null,
       email: user?.email ?? null,
       hasPassword: user?.identities?.some((i) => i.provider === "email") ?? false,
       signOut,
@@ -99,7 +103,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       );
     }
     // Shown on its own: the layout's menus need an account.
-    if (!session) return pathname === "/privacy" ? <SignedOutPrivacy /> : <SignIn notice={notice} />;
+    if (!session) {
+      if (pathname === "/privacy") return <SignedOutPrivacy />;
+      return pathname === "/signup" ? <SignUp /> : <SignIn notice={notice} />;
+    }
     if (choosingPassword) return <ChooseNewPassword email={user?.email ?? ""} onDone={() => setChoosingPassword(false)} />;
   }
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
