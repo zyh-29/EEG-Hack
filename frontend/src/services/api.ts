@@ -5,16 +5,21 @@ import type {
   CaptureResponse,
   Frame,
   HealthResponse,
+  Inventory,
   ItemList,
   ItemSample,
   MemoryPage,
   MemorySource,
   ObjectHistory,
   ObjectList,
+  PhotoKind,
   SearchResponse,
+  Shelf,
   SpaceState,
   Stats,
+  StockEvents,
   WatchFrameResponse,
+  Zone,
 } from "@/types";
 
 // Empty = same origin: requests go to /api/* and Next proxies them to the
@@ -88,6 +93,30 @@ export const api = {
   removeAlertRule: (name: string) =>
     request<void>(`/api/alerts/rules/${encodeURIComponent(name)}`, { method: "DELETE" }),
 
+  // Inventory (shelf areas and how full they are)
+  inventory: () => request<Inventory>("/api/inventory"),
+  addShelf: (shelf: { device_id: string; product: string; zone: Zone; low_at: number }) =>
+    request<Shelf>("/api/inventory", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(shelf),
+    }),
+  editShelf: (id: string, values: { product: string; low_at: number }) =>
+    request<Shelf>(`/api/inventory/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(values),
+    }),
+  deleteShelf: (id: string) => request<void>(`/api/inventory/${id}`, { method: "DELETE" }),
+  /** Use the camera's current view as the shelf's full or empty photo. */
+  takeShelfPhoto: (id: string, kind: PhotoKind) =>
+    request<Shelf>(`/api/inventory/${id}/photos/${kind}`, { method: "POST" }),
+  shelfPhotoUrl: (id: string, kind: PhotoKind, version: string | number) =>
+    `${API_URL}/api/inventory/${id}/photos/${kind}?v=${encodeURIComponent(String(version))}`,
+  /** Without `since`: the latest events. With it: only newer ones. */
+  stockEvents: (since?: string | null) =>
+    request<StockEvents>(`/api/inventory/events${since ? `?since=${encodeURIComponent(since)}` : ""}`),
+
   // My items (recognizing the user's own things)
   listItems: () => request<ItemList>("/api/items"),
   addItemPhoto: (name: string, image: Blob) => {
@@ -143,6 +172,10 @@ export const api = {
   /** `version` busts the browser cache when the preview changes. */
   cameraPreviewUrl: (deviceId: string, version: string | number) =>
     `${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/preview?v=${encodeURIComponent(String(version))}`,
+
+  /** One current frame (people blurred). */
+  cameraLiveUrl: (deviceId: string, version: string | number) =>
+    `${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/live?v=${encodeURIComponent(String(version))}`,
 
   // 3D space (polling the state keeps the model updating)
   spaceState: () => request<SpaceState>("/api/space"),

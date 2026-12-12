@@ -98,6 +98,21 @@ class ItemRecognizer:
         out = out / out.norm(dim=1, keepdim=True)
         return out.cpu().numpy().astype(np.float32)
 
+    def patches(self, images: list[Image.Image], grid: tuple[int, int]) -> np.ndarray:
+        """L2-normalized features of each patch in a columns x rows grid
+        (images x patches x d, row by row). Images are stretched to the grid."""
+        cols, rows = grid
+        size = (cols * 14, rows * 14)  # the model's patch is 14 px
+        with self._lock:
+            torch = self._torch
+            normalize = self._prep.transforms[-1]
+            pixels = np.stack([np.asarray(i.convert("RGB").resize(size, Image.Resampling.BICUBIC)) for i in images])
+            batch = normalize(torch.from_numpy(pixels).permute(0, 3, 1, 2).float() / 255)
+            with torch.no_grad():
+                out = self._model.forward_features(batch)["x_norm_patchtokens"].float()
+        out = out / out.norm(dim=2, keepdim=True)
+        return out.cpu().numpy().astype(np.float32)
+
     # --- gallery ----------------------------------------------------------
     def invalidate(self, user_id: str) -> None:
         self._gallery.pop(user_id, None)

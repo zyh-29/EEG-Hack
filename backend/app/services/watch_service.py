@@ -116,6 +116,17 @@ class LiveImage:
     image: ValidatedImage
 
 
+@dataclass(frozen=True)
+class CameraFrame:
+    """Newest frame of one online camera of any user (for background checks)."""
+
+    user_id: str
+    device_id: str
+    name: str | None
+    seen_at: datetime
+    image: ValidatedImage
+
+
 @dataclass
 class SceneDiff:
     scene: list[Tracked]
@@ -355,6 +366,15 @@ class WatchService:
             st.viewer_until = time.monotonic() + LIVE_VIEWER_SECONDS
             out.append(LiveImage(device_id, st.name, st.location_name, st.latest_seq, st.latest))
         return out
+
+    def newest_frames(self) -> list[CameraFrame]:
+        """Newest frame of every online camera, without counting as a live viewer."""
+        now = datetime.now(UTC)
+        return [
+            CameraFrame(user_id, device_id, st.name, st.last_seen, st.latest)
+            for (user_id, device_id), st in self._devices.items()
+            if st.latest is not None and st.last_seen and (now - st.last_seen).total_seconds() <= ONLINE_SECONDS
+        ]
 
     async def stream(self, user_id: str, device_id: str):
         """Yield each new live-view JPEG as it arrives (for an MJPEG stream).

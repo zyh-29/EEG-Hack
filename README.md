@@ -2,6 +2,7 @@
 
 **A search engine for the physical world.** A camera watches a space. When something is put down, picked up or moved, Recall saves a snapshot and remembers where each item is. Later you ask "where are my keys?" and it shows you the last place it saw them, with the photo.
 
+- Stores can use the same cameras for **inventory**: mark shelves on a camera's view and Recall tells you what is running low.
 - Detection runs on your own machine with YOLO-World, an open-vocabulary object detector. No cloud AI is used and nothing is sent anywhere.
 - People are detected so they aren't counted as objects, and they are **blurred in every saved image**.
 - Storage is local SQLite plus image files by default, or Supabase.
@@ -103,6 +104,30 @@ cd backend && caffeinate -is .venv/bin/uvicorn app.main:app --host 127.0.0.1 --p
 ```
 
 Only changes are stored, so a quiet room uses almost no disk. Each camera is re-checked every 5 minutes (`WATCH_HEARTBEAT_SECONDS`). After a backend restart, each camera's first frame becomes its new baseline.
+
+## Inventory (know what to restock)
+
+Recall watches store shelves through your cameras and tells you when a product runs low or runs out.
+
+1. Fix a camera in place so it sees the shelf, and start it (**Cameras**).
+2. Open **Inventory → Add shelf**, drag a box around one product's place, name it and choose when it counts as low (30% full by default).
+3. Take two photos from that card, in any order: one with the shelf **full**, one with it **empty**.
+
+Each shelf then shows how full it is. Anything low or empty appears under **Restock now**, and every open Recall page shows an alert (a system notification if the tab is in the background).
+
+```
+newest frame per camera (every 2 s) ──▶ shelf changed? ──▶ someone in front? ──▶ DINOv2: each patch looks
+                                         no: skip           yes: wait             like the product or the empty shelf?
+                                              ──▶ level ──▶ 3 readings agree ──▶ ok / low / empty + alert
+```
+
+- **No false alarms from shoppers:** nothing is measured while a person stands in front, and one odd reading never changes a status.
+- **Moved camera:** if the camera no longer sees the shelf, the card says so instead of reporting "empty".
+- **It is a level, not a count.** A camera sees only the front row. Exact stock needs your sales and delivery data.
+- **Accuracy:** 3% average error (8% at the 90th percentile) on 600 test images made from real shelf photos with a known number of products removed. It hasn't been measured in a real store yet.
+- **Stored:** the two shelf photos (only the marked area, never with a person in front), the level and a log of changes.
+
+Supabase users: apply `supabase/migrations/20261212000006_inventory.sql` first.
 
 ## 3D space (a live model of your surroundings)
 

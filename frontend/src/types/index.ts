@@ -286,3 +286,47 @@ export interface SpaceState {
   cameras: SpaceCamera[];
   objects: SpaceObject[];
 }
+
+/** Normalized box on a camera's image (0-1). */
+export type Zone = { x: number; y: number; width: number; height: number };
+export type StockStatus = "ok" | "low" | "empty";
+export type PhotoKind = "full" | "empty";
+
+/** One product's area on a camera's view. */
+export interface Shelf {
+  id: string;
+  product: string;
+  device_id: string;
+  camera_name: string | null;
+  zone: Zone;
+  /** Low when this percent full or less. */
+  low_at: number;
+  has_full: boolean;
+  has_empty: boolean;
+  /** What the check is doing now; `status` and `level` are the last known stock. */
+  state: "setup" | "checking" | "live" | "blocked" | "view_changed" | "offline" | "unavailable";
+  status: StockStatus | null;
+  level: number | null;
+  checked_at: string | null;
+}
+
+export interface Inventory {
+  recognition: "not_loaded" | "ready" | "error" | "disabled";
+  shelves: Shelf[];
+}
+
+export interface StockEvent {
+  id: string;
+  shelf_id: string;
+  product: string;
+  camera_name: string | null;
+  /** "ok" means restocked. */
+  status: StockStatus;
+  level: number;
+  at: string;
+}
+
+export interface StockEvents {
+  events: StockEvent[];
+  cursor: string | null;
+}

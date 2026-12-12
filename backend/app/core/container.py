@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from app.core.config import Settings
 from app.core.errors import ConfigurationError
 from app.repositories import Repositories, build_repositories
+from app.services.inventory_service import InventoryService
 from app.services.llm_service import LLMService, build_llm_service
 from app.services.memory_service import MemoryService
 from app.services.item_recognizer import ItemRecognizer
@@ -39,6 +40,7 @@ class Container:
     recognizer: ItemRecognizer | None = None
     watch: WatchService | None = None
     space: SpaceService | None = None
+    inventory: InventoryService | None = None
     matcher: TextMatcher | None = None
     config_errors: list[str] = field(default_factory=list)
 
@@ -56,6 +58,11 @@ class Container:
         if self.space is None:
             raise ConfigurationError("; ".join(self.config_errors) or "Storage is not configured.")
         return self.space
+
+    def require_inventory(self) -> InventoryService:
+        if self.inventory is None:
+            raise ConfigurationError("; ".join(self.config_errors) or "Storage is not configured.")
+        return self.inventory
 
     def require_search(self) -> SearchService:
         if self.search is None:
@@ -89,6 +96,9 @@ def build_container(settings: Settings) -> Container:
             container.recognizer = ItemRecognizer(container.repos)
             container.watch.recognizer = container.recognizer
         container.space = _build_space(settings, container)
+        container.inventory = InventoryService(
+            settings, container.repos, container.storage, container.watch, container.vision, container.recognizer
+        )
         container.search = SearchService(container.memory, container.llm, container.watch)
     else:
         logger.warning("Running without storage: %s", container.config_errors)
