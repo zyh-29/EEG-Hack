@@ -47,6 +47,7 @@ RELOCATE_SECONDS = 20.0
 UNPLACED_EVERY = 3  # rounds between attempts to place an unmatched camera
 STILL_DISTANCE = 0.03  # pose change (fraction of scene depth) treated as "not moving"
 STILL_DEGREES = 2.0
+SAME_PICTURE = 0.9  # share of unchanged pixels that proves a camera stood still
 SURE_FEATURES = 60  # this many agreeing features settle a position at once
 MIN_SHARPNESS = 25.0  # variance of the Laplacian; below this an image is motion-blurred
 SURFACE_STEP = 5  # pixels between surface vertices
@@ -124,12 +125,7 @@ class SpaceMap:
                 or self._round % UNPLACED_EVERY == 0
             )
         ]
-        result = UpdateResult({}, aligned=False)
-        for batch in [*self._by_shared_view(known), *([i] for i in unknown)]:
-            part = self._solve_batch(batch)
-            result.placed.update(part.placed)
-            result.map_changed |= part.map_changed
-            result.aligned |= part.aligned
+        result = _merge([self._solve_batch(b) for b in [*self._by_shared_view(known), *([i] for i in unknown)]])
         self._placed_at.update(dict.fromkeys(result.placed, now))
         self._find_shared_views(result.placed)
         return result
@@ -152,6 +148,12 @@ class SpaceMap:
         solved, current = views[: len(anchors)], views[len(anchors) :]
         fit, error = self._align(solved, anchors)
         aligned = error <= MAX_ALIGN_ERROR
+        if not aligned and len(images) > 1:
+            # Solved together, cameras far apart (a fixed camera and a phone walking
+            # off) can confuse the network. Each alone usually aligns fine, which
+            # beats placing them all from features.
+            logger.debug("3D map: joint pass rejected (alignment error %.3f), solving apart", error)
+            return _merge([self._solve_batch([i]) for i in images])
         if not aligned:  # the network contradicts the map; features may still place the cameras
             logger.debug("3D map: pass rejected (alignment error %.3f)", error)
 
@@ -300,7 +302,10 @@ class SpaceMap:
         else:
             shift = np.linalg.norm(view.c2w[:3, 3] - before.view.c2w[:3, 3]) / reach
             turn = rotation_angle(before.view.c2w[:3, :3].T @ view.c2w[:3, :3])
-            same_picture = shift < 0.2 and turn < 12 and unchanged_share(before.view, view) > 0.6
+            unchanged = unchanged_share(before.view, view)
+            # A nearly identical picture means the camera didn't move, however far
+            # the network's guess jumped (walking cameras stay below ~0.85).
+            same_picture = unchanged > SAME_PICTURE or (shift < 0.2 and turn < 12 and unchanged > 0.6)
             if same_picture or (shift < STILL_DISTANCE and turn < STILL_DEGREES):
                 # Standing still: hold the pose (tiny estimate jitter would shake everything).
                 moving = False
@@ -504,6 +509,16 @@ def people_mask(
         y0, y1 = (y - margin * bh) * h, (y + bh * (1 + margin)) * h
         mask[max(0, int(y0)) : max(0, int(np.ceil(y1))), max(0, int(x0)) : max(0, int(np.ceil(x1)))] = True
     return mask
+
+
+def _merge(parts: list[UpdateResult]) -> UpdateResult:
+    """One result for several passes: aligned if any pass aligned."""
+    out = UpdateResult({}, aligned=False)
+    for part in parts:
+        out.placed.update(part.placed)
+        out.map_changed |= part.map_changed
+        out.aligned |= part.aligned
+    return out
 
 
 def _component(links: dict[int, set[int]], start: int) -> set[int]:
