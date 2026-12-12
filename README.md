@@ -172,6 +172,46 @@ Set `VISION_MODE=mock` to run without the detector and its 1 GB install. Only ma
 
 **Frames saved before blurring existed:** `cd backend && .venv/bin/python scripts/blur_existing_frames.py` lists the frames that still show people. Add `--apply` to blur them; originals are backed up to `data/originals-backup/` first. This works with local storage only.
 
+## Deploying (free)
+
+Everything runs on free tiers:
+
+| Piece | Where | Notes |
+|---|---|---|
+| Website | **Vercel** (Hobby) | Project root directory: `frontend` |
+| Sign-in, database, saved frames | **Supabase** (Free) | 500 MB database, 1 GB storage; set `WATCH_RETENTION_DAYS` to stay under it |
+| Backend (models, cameras, live view) | **Hugging Face Space** (Docker, CPU basic, free) | 2 vCPU / 16 GB RAM, about 1 s per analysis; sleeps after 48 h without requests |
+
+With sign-in configured, the deployed backend only answers requests carrying a valid Supabase session token, and each user sees only their own data. The development user is never enabled in production.
+
+**1. Supabase:** apply the migrations (asks for the database password), then in the dashboard set **Authentication → URL Configuration → Site URL** to your Vercel URL.
+
+```bash
+supabase link --project-ref <project-ref>
+supabase db push
+```
+
+**2. Backend on Hugging Face:** create a Space (SDK **Docker**, hardware **CPU basic**, visibility **Public**: browsers can't call a private Space). In its **Settings → Variables and secrets** add:
+
+| Name | Kind | Value |
+|---|---|---|
+| `SUPABASE_URL` | variable | `https://<project-ref>.supabase.co` |
+| `SUPABASE_SECRET_KEY` | **secret** | the project's service role / secret key |
+| `FRONTEND_URL` | variable | your Vercel URL(s), comma-separated |
+| `WATCH_RETENTION_DAYS` | variable | e.g. `7` |
+
+Then publish the committed backend code (never `.env`, `data/` or models):
+
+```bash
+HF_TOKEN=hf_... scripts/deploy-hf-space.sh <hf-username>/<space-name>
+```
+
+The first build downloads the models into the image (about 10 minutes). The backend URL is `https://<hf-username>-<space-name>.hf.space`.
+
+**3. Vercel:** in the project's environment variables set `NEXT_PUBLIC_API_URL` (the Space URL), `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` (public values), then redeploy. Phones open `https://<your-app>.vercel.app/station` and sign in; no certificates or same-Wi-Fi needed.
+
+Never put the Supabase secret/service role key in Vercel or any `NEXT_PUBLIC_` variable.
+
 ## Tests and checks
 
 ```bash

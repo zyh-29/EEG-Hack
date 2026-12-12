@@ -43,12 +43,34 @@ function messageFrom(body: ErrorBody | null, status: number): string {
   return `Request failed with status ${status}`;
 }
 
+// Signed-in user's access token (set by AuthProvider; null in local dev).
+let accessToken: string | null = null;
+let onUnauthorized: (() => void) | null = null;
+
+export function setAccessToken(token: string | null) {
+  accessToken = token;
+}
+
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  onUnauthorized = handler;
+}
+
+/** API URLs used directly by <img> (frames, item photos, live stream) can't
+ *  send headers, so the token goes in the query string (GET only). */
+export function withToken(url: string): string {
+  const isApi = url.startsWith(`${API_URL}/api/`) || url.startsWith("/api/");
+  if (!accessToken || !isApi) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}access_token=${encodeURIComponent(accessToken)}`;
+}
+
 const UNREACHABLE = `Cannot reach the backend${API_URL ? ` at ${API_URL}` : ""}. Is it running on port 8000?`;
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(`${API_URL}${path}`, { cache: "no-store", ...init });
+    const headers = new Headers(init?.headers);
+    if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
+    res = await fetch(`${API_URL}${path}`, { cache: "no-store", ...init, headers });
   } catch {
     throw new ApiError(UNREACHABLE, 0);
   }
@@ -56,6 +78,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const body = (await res.json().catch(() => null)) as ErrorBody | null;
     // The dev proxy answers 500 with a non-JSON body when FastAPI is down.
     if (!body && res.status >= 500) throw new ApiError(UNREACHABLE, res.status);
+    if (res.status === 401 && accessToken) onUnauthorized?.();
     throw new ApiError(messageFrom(body, res.status), res.status);
   }
   if (res.status === 204) return undefined as T;
@@ -65,7 +88,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 /** Local-mode image URLs are relative API paths; Supabase signed URLs are absolute. */
 export function resolveImageUrl(url: string | null | undefined): string | null {
   if (!url) return null;
-  return url.startsWith("/") ? `${API_URL}${url}` : url;
+  return url.startsWith("/") ? withToken(`${API_URL}${url}`) : url;
 }
 
 export const api = {
@@ -104,7 +127,7 @@ export const api = {
   deleteItemSample: (id: string) => request<void>(`/api/items/samples/${id}`, { method: "DELETE" }),
   deleteItem: (name: string) => request<void>(`/api/items/${encodeURIComponent(name)}`, { method: "DELETE" }),
   /** Item sample image URLs come back relative to the API. */
-  itemImageUrl: (path: string) => `${API_URL}${path}`,
+  itemImageUrl: (path: string) => withToken(`${API_URL}${path}`),
   getMemory: (id: string) => request<Frame>(`/api/memories/${id}`),
   deleteMemory: (id: string) => request<void>(`/api/memories/${id}`, { method: "DELETE" }),
 
@@ -135,13 +158,13 @@ export const api = {
     return request<{ live_viewer: boolean }>("/api/watch/live-frame", { method: "POST", body: form });
   },
   /** MJPEG stream URL of a camera's live view (play it in an <img>). */
-  cameraStreamUrl: (deviceId: string) => `${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/stream`,
+  cameraStreamUrl: (deviceId: string) => withToken(`${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/stream`),
   listCameras: () => request<CameraList>("/api/watch/cameras"),
   forgetCamera: (deviceId: string) =>
     request<void>(`/api/watch/cameras/${encodeURIComponent(deviceId)}`, { method: "DELETE" }),
   /** `version` busts the browser cache when the preview changes. */
   cameraPreviewUrl: (deviceId: string, version: string | number) =>
-    `${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/preview?v=${encodeURIComponent(String(version))}`,
+    withToken(`${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/preview?v=${encodeURIComponent(String(version))}`),
   /** Newest frame for the live view (people blurred), or null if the camera hasn't sent one. */
 
   resetWatch: (deviceId: string) =>

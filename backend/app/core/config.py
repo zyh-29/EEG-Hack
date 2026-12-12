@@ -113,7 +113,8 @@ class Settings(BaseSettings):
     @field_validator("frontend_url")
     @classmethod
     def _strip_slash(cls, value: str) -> str:
-        return value.rstrip("/")
+        # One origin, or several separated by commas (e.g. production + preview).
+        return ",".join(v.strip().rstrip("/") for v in value.split(",") if v.strip())
 
     @property
     def dev_auth_enabled(self) -> bool:
@@ -154,7 +155,7 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins(self) -> list[str]:
-        origins = {self.frontend_url}
+        origins = set(self.frontend_url.split(","))
         if self.app_env != "production":
             origins.update({"http://localhost:3000", "http://127.0.0.1:3000"})
         return sorted(origins)
