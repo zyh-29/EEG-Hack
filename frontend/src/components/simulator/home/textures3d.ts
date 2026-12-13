@@ -35,6 +35,33 @@ function finish(c: HTMLCanvasElement, ft: number): THREE.CanvasTexture {
   return t;
 }
 
+/** Draw something that may cross the edges of a repeating size x size tile, so it carries on at the other side. */
+function wrapped(g: CanvasRenderingContext2D, size: number, draw: () => void) {
+  for (const dx of [-size, 0, size]) {
+    for (const dy of [-size, 0, size]) {
+      g.save();
+      g.translate(dx, dy);
+      draw();
+      g.restore();
+    }
+  }
+}
+
+/** Soft round blotches, seamless across the tile. */
+function blotches(g: CanvasRenderingContext2D, size: number, n: number, r: () => number, min: number, color: () => string) {
+  for (let i = 0; i < n; i++) {
+    g.fillStyle = color();
+    const x = r() * size;
+    const y = r() * size;
+    const rad = min + r() * 40;
+    wrapped(g, size, () => {
+      g.beginPath();
+      g.arc(x, y, rad, 0, Math.PI * 2);
+      g.fill();
+    });
+  }
+}
+
 /** Hardwood boards running along x. 4 ft square. */
 export function woodTexture(base: number, seed = 1): THREE.CanvasTexture {
   const [c, g] = canvas(512);
@@ -42,28 +69,32 @@ export function woodTexture(base: number, seed = 1): THREE.CanvasTexture {
   const rows = 10; // 0.4 ft (5 in) boards
   const rh = 512 / rows;
   for (let i = 0; i < rows; i++) {
-    let x = -r() * 300;
-    while (x < 512) {
-      const len = 180 + r() * 260;
-      g.fillStyle = shade(base, 0.86 + r() * 0.24);
-      g.fillRect(x, i * rh, len, rh);
-      // grain
-      g.globalAlpha = 0.12;
-      for (let k = 0; k < 5; k++) {
+    // Two boards per row, starting at a random point and wrapping round the tile's edge.
+    const start = r() * 512;
+    const first = 190 + r() * 132;
+    const board = (x: number, len: number) => {
+      const fill = shade(base, 0.86 + r() * 0.24);
+      const grain = Array.from({ length: 5 }, () => i * rh + 4 + r() * (rh - 8));
+      for (const at of [x - 512, x]) {
+        g.fillStyle = fill;
+        g.fillRect(at, i * rh, len, rh);
+        g.globalAlpha = 0.12;
         g.strokeStyle = shade(base, 0.6);
         g.lineWidth = 1;
-        g.beginPath();
-        const y0 = i * rh + 4 + r() * (rh - 8);
-        g.moveTo(x, y0);
-        for (let s = 0; s <= len; s += 40) g.lineTo(x + s, y0 + Math.sin(s / 37 + k) * 2);
-        g.stroke();
+        grain.forEach((y0, k) => {
+          g.beginPath();
+          g.moveTo(at, y0);
+          for (let s = 0; s <= len; s += 40) g.lineTo(at + s, y0 + Math.sin(s / 37 + k) * 2);
+          g.stroke();
+        });
+        g.globalAlpha = 0.55;
+        g.fillStyle = shade(base, 0.5);
+        g.fillRect(at, i * rh, 2, rh);
+        g.globalAlpha = 1;
       }
-      g.globalAlpha = 0.55;
-      g.fillStyle = shade(base, 0.5);
-      g.fillRect(x, i * rh, 2, rh);
-      g.globalAlpha = 1;
-      x += len;
-    }
+    };
+    board(start, first);
+    board((start + first) % 512, 512 - first);
     g.fillStyle = shade(base, 0.55);
     g.globalAlpha = 0.6;
     g.fillRect(0, i * rh, 512, 1.5);
@@ -111,13 +142,8 @@ export function concreteTexture(base: number, joints = true, seed = 4): THREE.Ca
   const r = rng(seed);
   g.fillStyle = shade(base, 1);
   g.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 60; i++) {
-    g.globalAlpha = 0.05;
-    g.fillStyle = shade(base, 0.7 + r() * 0.6);
-    g.beginPath();
-    g.arc(r() * 256, r() * 256, 10 + r() * 40, 0, Math.PI * 2);
-    g.fill();
-  }
+  g.globalAlpha = 0.05;
+  blotches(g, 256, 60, r, 10, () => shade(base, 0.7 + r() * 0.6));
   g.globalAlpha = 1;
   for (let i = 0; i < 4000; i++) {
     g.fillStyle = shade(base, 0.8 + r() * 0.35);
@@ -153,13 +179,15 @@ export function sidingTexture(base: number): THREE.CanvasTexture {
 export function shingleTexture(base: number, seed = 5): THREE.CanvasTexture {
   const [c, g] = canvas(256);
   const r = rng(seed);
-  const rows = 9;
+  // An even number of rows and a whole number of tabs, so the half-tab offset still works across the repeat.
+  const rows = 8;
   const rh = 256 / rows;
   for (let i = 0; i < rows; i++) {
-    const off = (i % 2) * 18;
-    for (let x = -off; x < 256; x += 36) {
+    g.fillStyle = shade(base, 0.6);
+    g.fillRect(0, i * rh, 256, rh);
+    for (let x = (i % 2) * 16; x < 256; x += 32) {
       g.fillStyle = shade(base, 0.8 + r() * 0.35);
-      g.fillRect(x, i * rh, 35, rh);
+      for (const at of [x - 256, x]) g.fillRect(at, i * rh, 31, rh);
     }
     g.fillStyle = shade(base, 0.45);
     g.fillRect(0, (i + 1) * rh - 3, 256, 3);
@@ -173,13 +201,8 @@ export function grassTexture(seed = 6): THREE.CanvasTexture {
   const r = rng(seed);
   g.fillStyle = "#7fa25e";
   g.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 40; i++) {
-    g.globalAlpha = 0.08;
-    g.fillStyle = r() > 0.5 ? "#5f8a43" : "#9ab873";
-    g.beginPath();
-    g.arc(r() * 256, r() * 256, 12 + r() * 40, 0, Math.PI * 2);
-    g.fill();
-  }
+  g.globalAlpha = 0.08;
+  blotches(g, 256, 40, r, 12, () => (r() > 0.5 ? "#5f8a43" : "#9ab873"));
   g.globalAlpha = 1;
   for (let i = 0; i < 9000; i++) {
     g.fillStyle = r() > 0.5 ? "#6b9350" : "#93b46c";
@@ -195,8 +218,9 @@ export function hatchTexture(): THREE.CanvasTexture {
   g.lineWidth = 7;
   for (let d = -64; d <= 128; d += 32) {
     g.beginPath();
-    g.moveTo(d, 64);
-    g.lineTo(d + 64, 0);
+    // Past both edges: a line ending on the edge leaves a notch in the stripe at every repeat.
+    g.moveTo(d - 16, 80);
+    g.lineTo(d + 80, -16);
     g.stroke();
   }
   return finish(c, 2.5);

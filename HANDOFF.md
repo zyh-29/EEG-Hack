@@ -76,6 +76,9 @@ Files per sim:
 - **Login on the user's site:** the dev site on port 3000 has Supabase login on. For headless screenshots, run your own `next dev` on another port without the Supabase env vars, which turns login off. Use your own Chrome profile and debug port, and never attach to a port you didn't start.
 - **Siren:** the browser won't play the store siren until the page has been tapped or clicked once.
 
+- **Flickering surfaces (3D):** two parts whose faces share a plane flicker through each other. Keep visible faces at least 0.01 units apart, and keep calling `fitNear` (`components/simulator/depth.ts`) each frame: it moves the near plane out with zoom, which is what keeps thin gaps stable from far away.
+- **Repeating textures:** anything drawn across a tile's edge has to continue on the other side. Use `wrapped()` in `home/textures3d.ts` and `warehouse/textures3d.ts`.
+
 ## Known issues
 - **Untested:** the siren's sound, real iPad touch, and 40 shoppers at once on the GPU.
 - **Store:**

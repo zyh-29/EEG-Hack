@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { fitNear } from "../depth";
 
 export interface Pose {
   pos: THREE.Vector3;
@@ -139,5 +140,6 @@ export class ExtraViews {
     v.camera.aspect = aspect;
     v.camera.updateProjectionMatrix();
     if (v.controls.enabled) v.controls.update();
+    fitNear(v.camera, v.controls.target, this.o.near);
   }
 }

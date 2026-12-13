@@ -11,6 +11,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { buildModel, disposeTree, fade } from "@/lib/space/models";
+import { fitNear } from "../depth";
 import {
   CAMERAS,
   CEILING,
@@ -385,6 +386,7 @@ export class HouseScene {
       if (t >= 1) this.flight = null;
     }
     this.controls.update();
+    fitNear(this.camera, this.controls.target, 0.5);
 
     this.updatePeople(sim, now);
     this.updateItems(sim, o);

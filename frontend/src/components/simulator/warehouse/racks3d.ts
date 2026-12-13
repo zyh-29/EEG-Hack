@@ -215,8 +215,13 @@ export function buildRacks(s: SimState, dark: boolean): RackScene {
   if (shelves.length) group.add(instanced(unit(), std(0xffffff, { roughness: 0.55, metalness: 0.4 }), shelves));
   if (decks.length) {
     const dg = new THREE.PlaneGeometry(BAY_W - 0.1, 0.95).rotateX(-Math.PI / 2);
-    const dm = std(0xffffff, { map: wireDeckTexture(), alphaTest: 0.4, side: THREE.DoubleSide, metalness: 0.5, roughness: 0.5 });
-    group.add(instanced(dg, dm, decks, true, true));
+    // Blended, not alpha-tested: a hard cut-off breaks thin wires into dots from a distance.
+    const map = wireDeckTexture();
+    const dm = std(0xffffff, { map, transparent: true, depthWrite: false, side: THREE.DoubleSide, metalness: 0.5, roughness: 0.5 });
+    const mesh = instanced(dg, dm, decks, true, true);
+    // Shadows can't blend, so they still use the cut-off.
+    mesh.customDepthMaterial = new THREE.MeshDepthMaterial({ map, alphaTest: 0.4, side: THREE.DoubleSide });
+    group.add(mesh);
   }
   let pick: THREE.InstancedMesh | null = null;
   if (pickBoxes.length) {
@@ -316,7 +321,7 @@ export function buildRacks(s: SimState, dark: boolean): RackScene {
           }
           if (c >= 4 && nw < wraps.instanceMatrix.count) {
             const full = Math.floor(c / 4);
-            M.compose(W(pa, 0, slot.base + PALLET_H + (full * th) / 2), Q, Sz(0.8, full * th + 0.01, 1.0));
+            M.compose(W(pa, 0, slot.base + PALLET_H + (full * th) / 2), Q, Sz(0.81, full * th + 0.01, 1.01));
             wraps.setMatrixAt(nw++, M);
           }
         }

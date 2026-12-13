@@ -124,6 +124,18 @@ function cylGeo(topRatio: number) {
   return g;
 }
 
+/**
+ * A flat board with its texture on the front and back. The four thin edges take one
+ * plain spot of the texture; a normal box squeezes the whole picture onto them.
+ */
+export function boardGeometry(w: number, h: number, d: number): THREE.BoxGeometry {
+  const g = new THREE.BoxGeometry(w, h, d);
+  const uv = g.attributes.uv;
+  // Faces go +x, -x, +y, -y, +z, -z with four corners each.
+  for (let i = 0; i < 16; i++) uv.setXY(i, 0.5, 0.04);
+  return g;
+}
+
 /** Turn a batch into a mesh with the given material (null if empty). */
 export function batchMesh(b: Batch, mat: THREE.Material, opts: { cast?: boolean; receive?: boolean } = {}): THREE.Mesh | null {
   const g = b.build();
