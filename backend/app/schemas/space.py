@@ -131,8 +131,8 @@ class CameraHeight(BaseModel):
 
 
 class CameraHeightCommand(BaseModel):
-    device_id: str | None = Field(default=None, max_length=200)
-    height_m: float | None = Field(default=None, gt=0.1, le=5.0, description="Leave out to forget it")
+    device_id: str | None = Field(default=None, max_length=200, description="Leave out to forget every height")
+    height_m: float | None = Field(default=None, gt=0.1, le=5.0, description="Leave out to forget this camera's")
 
 
 class SpaceState(BaseModel):
@@ -154,7 +154,7 @@ class SpaceState(BaseModel):
     supports: list[SpaceTable] = Field(default_factory=list)
     scale_source: ScaleSource = "assumed"
     scale_references: int = Field(default=0, description="How many known-size objects the scale is based on")
-    camera_height: CameraHeight | None = None
+    camera_heights: list[CameraHeight] = Field(default_factory=list, description="Automatic mode: measured camera heights")
     update_ms: float | None = None
     cameras: list[SpaceCamera] = Field(default_factory=list)
     objects: list[SpaceObject] = Field(default_factory=list)

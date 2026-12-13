@@ -138,3 +138,124 @@ def test_fixed_cameras_cannot_be_given_a_height():
     s.environment = "demo"
     with pytest.raises(ValueError):
         service.set_camera_height("u", "cam-a", 1.2)
+
+
+# --- several measured cameras, and the guess when nothing is measured ------------------
+class Rig(FakeMap):
+    """Several placed cameras; the room's floor faces up, as a scanned floor does."""
+
+    def __init__(self, cameras: dict[str, np.ndarray], units: float = UNITS):
+        room = full_room()
+        super().__init__(Surface(room.vertices, room.colors, room.triangles[:, ::-1]), next(iter(cameras.values())), units)
+        self.cameras = cameras
+        self.placements = {d: SimpleNamespace(view=SimpleNamespace(c2w=self._scaled(c))) for d, c in cameras.items()}
+        self.keyframes = [SimpleNamespace(device_id=d, view=SimpleNamespace(c2w=self._scaled(c))) for d, c in cameras.items()]
+
+    def _scaled(self, pose):
+        pose = pose.copy()
+        pose[:3, 3] /= self.units
+        return pose
+
+    def camera_poses(self):
+        return [self._scaled(c) for c in self.cameras.values()]
+
+
+def fresh(space_map):
+    service = SpaceService(None, None, None, None)  # type: ignore[arg-type]
+    service._sessions["u"] = s = Session(space_map)  # type: ignore[arg-type]
+    return service, s
+
+
+def test_without_measurements_phones_are_guessed_at_a_typical_height():
+    # A phone on a stand 1.3 m up, looking across the room: the old guess (the
+    # scene 1.6 m away) made the room much too small.
+    space_map = Rig({"cam-a": camera(height=1.3)})
+    service, s = fresh(space_map)
+    rebuild(service, s, space_map)
+    assert s.scale_kind == "assumed"
+    assert s.frame.scale == pytest.approx(UNITS, rel=0.05)
+    distance_guess = 1.6 / float(np.median(np.linalg.norm(
+        space_map.surface().vertices - space_map.camera_poses()[0][:3, 3], axis=1)))
+    assert abs(distance_guess / UNITS - 1) > 0.2
+
+
+def test_several_measured_heights_take_the_median():
+    space_map = Rig({"a": camera(height=1.2), "b": camera(height=1.0), "c": camera(height=1.5)})
+    service, s = fresh(space_map)
+    service.set_camera_height("u", "a", 1.2)
+    service.set_camera_height("u", "b", 1.0)
+    service.set_camera_height("u", "c", 3.0)  # a typo: 3.0 for 1.5
+    rebuild(service, s, space_map)
+    assert s.scale_kind == "measured"
+    assert s.frame.scale == pytest.approx(UNITS, rel=0.03)  # the typo is outvoted
+    assert s.camera_heights == {"a": 1.2, "b": 1.0, "c": 3.0}
+
+
+def test_forgetting_heights_one_by_one_or_all():
+    space_map = Rig({"a": camera(), "b": camera(height=1.0)})
+    service, s = fresh(space_map)
+    service.set_camera_height("u", "a", 1.2)
+    service.set_camera_height("u", "b", 1.0)
+    service.set_camera_height("u", "a", None)
+    assert s.camera_heights == {"b": 1.0}
+    service.set_camera_height("u", None, None)
+    assert s.camera_heights == {} and s.scale_kind != "measured"
+
+
+# --- floor corrections keep what was found; tables are looked for a little wider ----
+def track(name, position, size, kind="item"):
+    from app.services.space.objects import Track
+
+    return Track(0, name, kind, np.array(position, float), np.array(size, float), 0.0, .9, {"cam-a"}, 0.0, 0.0)
+
+
+def test_finding_the_real_floor_keeps_the_objects_and_moves_them():
+    from app.services.space.space_service import TABLE_HEIGHT
+
+    space_map = Rig({"cam-a": camera(height=1.3)})
+    service, s = fresh(space_map)
+    rebuild(service, s, space_map)
+    # Cameras that see only a desk took its top for the floor: the "table" is flat on
+    # the ground and a mug sits on the ground.
+    table = track("table", [0, 0, 0], [1.2, .02, .6], "furniture")
+    mug = track("cup", [.1, .02, 0], [.08, .1, .08])
+    s.tracker.tracks = [table, mug]
+    from app.services.space.objects import Sighting
+
+    flat = Sighting("table", .9, np.zeros(3), np.array([1.2, .02, .6]), 0.0, 2.0, {"cam-a"})
+    for _ in range(3):
+        service._check_floor(s, [[flat]])
+    assert s.above_floor == TABLE_HEIGHT
+    assert s.tracker.tracks == [table, mug]  # not cleared
+    rebuild(service, s, space_map)
+    # (The test room's lowest surface really is its floor, so the guessed scale moves
+    # a little too; what matters is where things stand relative to each other.)
+    assert table.position[1] == 0.0 and table.size[1] > .6  # the desk stands on the real floor
+    assert mug.position[1] == pytest.approx(table.size[1], abs=.05)  # and the mug is on the desk
+
+
+def level_patch(y, size=(1.0, .6), step=.05):
+    xs, zs = np.meshgrid(np.arange(0, size[0], step), np.arange(0, size[1], step))
+    xz = np.c_[xs.ravel(), zs.ravel()]
+    return xz, np.full(len(xz), y), np.full(len(xz), step * step)
+
+
+def test_a_guessed_size_looks_for_tables_a_little_wider():
+    from app.services.space.layout import GUESSED_TABLE_HEIGHTS, TABLE_HEIGHTS, find_slabs
+
+    xz, y, areas = level_patch(1.12)  # a 0.95 m counter, with the size guessed 18% too big
+    assert find_slabs(xz, y, areas) == []
+    assert find_slabs(xz, y, areas, heights=GUESSED_TABLE_HEIGHTS["assumed"])
+    assert GUESSED_TABLE_HEIGHTS["objects"][0] > GUESSED_TABLE_HEIGHTS["assumed"][0] >= .4 > TABLE_HEIGHTS[0] - .15
+
+
+def test_the_table_window_follows_where_the_size_comes_from():
+    from app.services.space.layout import GUESSED_TABLE_HEIGHTS, TABLE_HEIGHTS
+
+    space_map = Rig({"cam-a": camera(height=1.3)})
+    service, s = fresh(space_map)
+    rebuild(service, s, space_map)
+    assert s.layout.table_heights == GUESSED_TABLE_HEIGHTS["assumed"]
+    service.set_camera_height("u", "cam-a", 1.3)
+    rebuild(service, s, space_map)
+    assert s.scale_kind == "measured" and s.layout.table_heights == TABLE_HEIGHTS

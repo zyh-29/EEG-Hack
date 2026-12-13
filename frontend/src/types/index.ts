@@ -538,8 +538,8 @@ export interface SpaceState {
   map_version: number;
   scale_source: "objects" | "assumed" | "board" | "landmarks" | "measured";
   scale_references: number;
-  /** Automatic mode: one camera's tape-measured height above the floor. */
-  camera_height?: { device_id: string; height_m: number } | null;
+  /** Automatic mode: cameras' measured heights above the floor; the scale follows their median. */
+  camera_heights?: { device_id: string; height_m: number }[];
   update_ms: number | null;
   cameras: SpaceCamera[];
   objects: SpaceObject[];

@@ -53,9 +53,9 @@ from app.services.space.geometry import (
     upright_rotation,
 )
 from app.services.space.geometry_model import GeometryModel, View
-from app.services.space.handheld_frame import SteadyUp, better, scale_from_height, steady_scale
+from app.services.space.handheld_frame import TYPICAL_CAMERA_HEIGHT, SteadyUp, better, scale_from_height, steady_scale
 from app.services.space.look import FRONT_PAINTED, TOP_PAINTED, encode, hex_color, main_color, paint_front, paint_top, surface_color
-from app.services.space.layout import Layout, Slab, arrange
+from app.services.space.layout import GUESSED_TABLE_HEIGHTS, TABLE_HEIGHTS, Layout, Slab, arrange
 from app.services.space.mapper import CameraImage, SpaceMap, Surface
 from app.services.space.objects import (
     FURNITURE,
@@ -124,7 +124,7 @@ class Session:
     scale_references: int = 0
     scale_kind: str | None = None  # where the handheld scale comes from: assumed, objects or measured
     up: SteadyUp = field(default_factory=SteadyUp)
-    camera_height: tuple[str, float] | None = None  # (device, meters above the floor), tape-measured
+    camera_heights: dict[str, float] = field(default_factory=dict)  # device -> meters above the floor, measured
     table_tops: deque = field(default_factory=lambda: deque(maxlen=12))
     floor: FloorMemory = field(default_factory=FloorMemory)
     above_floor: float = 0.0  # height of the lowest visible surface over the real floor
@@ -233,7 +233,7 @@ class SpaceService:
             message=s.message,
             map_version=s.map_version,
             scale_source="landmarks" if s.environment and "landmarks" in s.map.sources.values() else "board" if s.environment else s.scale_kind or "assumed",
-            camera_height=None if s.environment or s.camera_height is None else CameraHeight(device_id=s.camera_height[0], height_m=s.camera_height[1]),
+            camera_heights=[] if s.environment else [CameraHeight(device_id=d, height_m=h) for d, h in s.camera_heights.items()],
             scale_references=s.scale_references,
             update_ms=s.update_ms,
             cameras=cameras,
@@ -750,7 +750,9 @@ class SpaceService:
         s.table_tops.clear()
         s.map_dirty = True
         s.last_map_at = 0.0
-        s.tracker.tracks.clear()  # heights were judged against the wrong floor
+        # Keep what was found: the rebuild this forces moves every track with the
+        # frame (Tracker.transform), which also stands tables and chairs back on the
+        # real floor. Clearing them made everything vanish for a few seconds.
 
     def _rebuild(self, s: Session, space_map: SpaceMap, tracker: Tracker, layout: Layout) -> None:
         """Re-derive the space frame from the whole map, then redraw the surfaces.
@@ -789,49 +791,80 @@ class SpaceService:
         self._publish_surface(s, space_map, placed, poses, tracker, layout)
 
     def _handheld_scale(self, s, space_map, rotation, unit, triangles, poses) -> tuple[float, str]:
-        """Meters per map unit, and where that comes from. A tape-measured camera
-        height beats known-size objects, which beat the assumed distance. The
-        scale only moves for a real change, so the room doesn't breathe."""
+        """Meters per map unit, and where that comes from. Tape-measured camera
+        heights beat known-size objects, which beat a guess. The scale only moves
+        for a real change, so the room doesn't breathe."""
         votes, s.scale_references = scale_from_sizes(list(s.votes))
+        distance = ASSUMED_DEPTH / float(np.median(np.linalg.norm(unit - rotation @ poses[0][:3, 3], axis=1)))
+        provisional = s.frame.scale if s.frame else votes or distance
         if votes is not None:
             target, kind = votes, "objects"
         else:
-            target, kind = ASSUMED_DEPTH / float(np.median(np.linalg.norm(unit - rotation @ poses[0][:3, 3], axis=1))), "assumed"
-        if s.camera_height is not None:
-            measured = self._scale_from_camera(s, space_map, rotation, unit, triangles, s.frame.scale if s.frame else target)
+            # A guess. Phones stand or are held about TYPICAL_CAMERA_HEIGHT above the
+            # floor wherever they look; how far the scene is depends on the room, so
+            # that is only the last resort (a camera across a room shrank it by half).
+            placed = getattr(space_map, "placements", {}).keys()
+            target = self._scale_from_heights(s, space_map, rotation, unit, triangles, provisional,
+                                              dict.fromkeys(placed, TYPICAL_CAMERA_HEIGHT), floor_seen=True) or distance
+            kind = "assumed"
+        if s.camera_heights:
+            measured = self._scale_from_heights(s, space_map, rotation, unit, triangles, provisional, s.camera_heights)
             if measured is not None:
                 target, kind = measured, "measured"
         previous = s.frame.scale if s.frame else None
         if previous is not None and not better(kind, s.scale_kind):
-            return previous, s.scale_kind  # e.g. the measured camera is out of view this time
+            return previous, s.scale_kind  # e.g. the measured cameras are out of view this time
         return steady_scale(previous, s.scale_kind, target, kind), kind
 
     @staticmethod
-    def _scale_from_camera(s, space_map, rotation, unit, triangles, provisional) -> float | None:
-        device, height = s.camera_height
-        placement = getattr(space_map, "placements", {}).get(device)
-        c2w = placement.view.c2w if placement else next(
-            (k.view.c2w for k in reversed(space_map.keyframes) if getattr(k, "device_id", None) == device), None)
-        if c2w is None or s.above_floor:  # the lowest surface is a table, not the floor
-            return None
+    def _scale_from_heights(s, space_map, rotation, unit, triangles, provisional, heights, floor_seen=False) -> float | None:
+        """The scale that puts cameras at the given heights above the floor: the
+        median over the cameras that can tell, so one wrong reading can't skew it.
+        `floor_seen`: only trust a clear, level floor surface (for a guess)."""
+        if s.above_floor:  # the lowest surface is a table, not the floor
+            if not floor_seen:
+                return None  # a tape measure counts from the real floor; don't mix in a guess
+            heights = {d: h - s.above_floor for d, h in heights.items()}  # a guess stays a guess, from the table
         upright = provisional * unit
         level = floor_height(upright, triangles)
-        level = floor_level(upright[:, 1]) if level is None else level  # as the rebuild itself does
-        return scale_from_height(height, provisional * float((rotation @ c2w[:3, 3])[1]), level, provisional)
+        if level is None:
+            if floor_seen:
+                return None
+            level = floor_level(upright[:, 1])  # as the rebuild itself does
+        placements = getattr(space_map, "placements", {})
+        scales = []
+        for device, height in heights.items():
+            placement = placements.get(device)
+            c2w = placement.view.c2w if placement else next(
+                (k.view.c2w for k in reversed(space_map.keyframes) if getattr(k, "device_id", None) == device), None)
+            if c2w is not None:
+                scale = scale_from_height(height, provisional * float((rotation @ c2w[:3, 3])[1]), level, provisional)
+                if scale is not None:
+                    scales.append(scale)
+        return float(np.median(scales)) if scales else None
 
     def set_camera_height(self, user_id: str, device_id: str | None, height_m: float | None) -> None:
-        """Automatic mode: how high one camera is above the floor (tape-measured),
-        which gives the room its true size. None clears it."""
+        """Automatic mode: how high a camera is above the floor (tape-measured or
+        a good estimate), which gives the room its true size. Several cameras can
+        have one; the scale follows their median. No height forgets that camera's,
+        no camera forgets them all."""
         s = self._session(user_id)
         if s.environment:
             raise ValueError("Fixed cameras take their size from the calibration board.")
-        s.camera_height = (device_id, float(height_m)) if device_id and height_m else None
-        if s.camera_height is None and s.scale_kind == "measured":
+        if device_id is None:
+            s.camera_heights.clear()
+        elif height_m:
+            s.camera_heights[device_id] = float(height_m)
+        else:
+            s.camera_heights.pop(device_id, None)
+        if not s.camera_heights and s.scale_kind == "measured":
             s.scale_kind = None  # fall back to the next best source at once
         s.last_map_at, s.map_dirty = 0.0, True
 
     def _publish_surface(self, s, space_map, placed, poses, tracker, layout):
         s.triangles = getattr(space_map, "triangles_by_device", {}).copy()
+        if not s.environment:
+            layout.table_heights = GUESSED_TABLE_HEIGHTS.get(s.scale_kind or "assumed", TABLE_HEIGHTS)
         layout.update(placed, tracker.tracks)
         cameras = np.array([s.frame.points(p[:3, 3]) for p in poses])
         s.coverage = _coverage_out(coverage.measure(placed, cameras, layout))

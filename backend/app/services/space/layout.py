@@ -36,6 +36,9 @@ MIN_WALL_TOP = 1.45  # lower things are furniture
 MAX_GAP = 1.0  # a hole in a wall this wide is an unseen part, not a door
 CORNER_REACH = 0.9  # walls that nearly meet are joined
 TABLE_HEIGHTS = (0.5, 1.05)
+# Automatic mode with a size that is only estimated: a real table can sit a little
+# outside the usual heights, so look a little wider rather than miss it.
+GUESSED_TABLE_HEIGHTS = {"objects": (0.45, 1.15), "assumed": (0.4, 1.25)}
 MIN_TABLE_AREA = 0.3
 MIN_TABLE_SIDE = 0.4
 MIN_JOINED_TABLE = 1.0  # m2
@@ -77,6 +80,7 @@ class Layout:
     slabs: list[Slab] = field(default_factory=list)
     floor: tuple[np.ndarray, np.ndarray] | None = None  # lo, hi (room axes)
     fixed: bool = False
+    table_heights: tuple[float, float] = TABLE_HEIGHTS  # where tabletops are looked for (m)
     nudges: dict[int, np.ndarray] = field(default_factory=dict)  # track id -> move that made room for it
     patches: np.ndarray = field(default_factory=lambda: np.empty((0, 3)))  # middles of all level surface, seen from any camera
     patch_areas: np.ndarray = field(default_factory=lambda: np.empty(0))
@@ -123,7 +127,7 @@ class Layout:
         self.patches, self.patch_areas = centers[big], areas[big]
         chairs = [t.position[[0, 2]] for t in tracks if t.name == "chair" and t.hits >= 3]
         chairs = self.to_room(np.array(chairs)) if chairs else None
-        slabs = find_slabs(xz[level], centers[level, 1], areas[level], chairs)
+        slabs = find_slabs(xz[level], centers[level, 1], areas[level], chairs, self.table_heights)
         self.slabs = self._carry(self.slabs, slabs, same_slab, ease_slab)
         self.floor = self._floor_extent(xz, centers[:, 1], areas)
 
@@ -249,12 +253,13 @@ def join_corners(walls: list[Wall]) -> list[Wall]:
     return out
 
 
-def find_slabs(xz: np.ndarray, y: np.ndarray, areas: np.ndarray, chairs: np.ndarray | None = None) -> list[Slab]:
+def find_slabs(xz: np.ndarray, y: np.ndarray, areas: np.ndarray, chairs: np.ndarray | None = None,
+               heights: tuple[float, float] = TABLE_HEIGHTS) -> list[Slab]:
     """Tabletops: level patches at table height, as rectangles in room axes.
     `chairs` (n x 2, room axes) stand around tables, never inside one."""
     import cv2
 
-    ok = (y > TABLE_HEIGHTS[0]) & (y < TABLE_HEIGHTS[1])
+    ok = (y > heights[0]) & (y < heights[1])
     if areas[ok].sum() < MIN_TABLE_AREA:
         return []
     xz, y, areas = xz[ok], y[ok], areas[ok]
