@@ -5,7 +5,7 @@ cancellation; the backend listens to Whop webhooks and unlocks the app per plan.
 
 | | Free trial | Home | Business (for stores and warehouses) |
 |---|---|---|---|
-| Price | $0 for 3 days, no card | $9.99/mo | $199.99/mo |
+| Price | $0 for 3 days, no card | $9.99/mo | $49.99/mo |
 | Cameras, objects, questions, history | Unlimited | Unlimited | Unlimited |
 | Search by meaning, My items, alerts, Station, IP cameras | Yes | Yes | Yes |
 | 3D room, export, multiple rooms | Yes | Yes | Yes |
@@ -45,7 +45,7 @@ date, any CVC), then repeat on whop.com for real payments.
 1. **Product "Recall"** with two recurring monthly plans, no Whop free trial
    (the trial is handled by Recall, without a card):
    - Home $9.99/month
-   - Business $199.99/month
+   - Business $49.99/month
    Copy each plan id (`plan_...`). Archive any older plans.
 2. **API key.** Dashboard → Developer → Create API key (create checkout
    configurations, read memberships).
@@ -86,4 +86,4 @@ outside production).
 
 **Who is it for:** people who lose everyday things (Home), and shops that want
 theft detection and guided item finding (Business). **How it makes money:** $9.99/mo
-Home and $199.99/mo Business memberships sold through Whop, after a no-card trial.
+Home and $49.99/mo Business memberships sold through Whop, after a no-card trial.
