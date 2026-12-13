@@ -70,6 +70,7 @@ import {
 } from "./panels";
 import { AngleCountPicker, AngleGrid, type AngleCount, type AngleOption } from "../shared/angles";
 import { FitBox, FullscreenButton, SimFrame } from "../shared/sim-frame";
+import { FreeMoveKeys, FreeMoveOverlay } from "../shared/free-move-overlay";
 import { ColourKey, OptionRow, OptionsMenu, OptionSwitch } from "../shared/options-menu";
 import { useFullscreen } from "../shared/use-fullscreen";
 import { StoreScene3D, type Preset } from "./render3d";
@@ -145,6 +146,7 @@ export function StoreSimulator() {
   const [target, setTarget] = useState(14);
   const [heat, setHeat] = useState(false);
   const [detections, setDetections] = useState(true);
+  const [free, setFree] = useState(false);
   const [cones, setCones] = useState(true);
   const [incidents, setIncidents] = useState(true);
   const [muted, setMuted] = useState(false);
@@ -828,6 +830,8 @@ export function StoreSimulator() {
                     />
                     <span className="w-5 text-right text-subtle tabular-nums">{target}</span>
                   </OptionRow>
+                  {show3d && <OptionSwitch label="Free move" on={free} onChange={setFree} />}
+                  {show3d && free && <FreeMoveKeys />}
                   <OptionSwitch label="Heatmap" on={heat} onChange={setHeat} />
                   <OptionSwitch label="Detections" on={detections} onChange={setDetections} />
                   <OptionSwitch label="Camera views" on={cones} onChange={setCones} />
@@ -922,6 +926,7 @@ export function StoreSimulator() {
                 </button>
               ))}
             </div>
+            {show3d && free && <FreeMoveOverlay get={() => sceneRef.current?.free ?? null} compact={angleCount !== "1"} />}
             </AngleGrid>
           </div>
           <FitBox full={full} ratio={layout.w / layout.h} className={cn(full && "min-h-0 flex-1", show3d && "hidden")}>

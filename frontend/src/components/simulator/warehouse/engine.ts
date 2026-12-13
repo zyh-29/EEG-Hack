@@ -236,6 +236,7 @@ export class WarehouseEngine {
 
   /** The 3D scene's extra angles, once there is a scene. */
   extraViews = () => this.r3d?.views ?? null;
+  freeMove = () => this.r3d?.free ?? null;
 
   private shows3d() {
     return this.viewKind === "3d" && this.mode === "run" && this.r3d != null;

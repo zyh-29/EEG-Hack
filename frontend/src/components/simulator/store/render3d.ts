@@ -40,6 +40,7 @@ import {
 } from "./models3d";
 import { Crowd, cartGeometry, cartWireMaterial, type PersonIn } from "./people3d";
 import { fitNear } from "../depth";
+import { FreeMove } from "../shared/free-move";
 import { aisleLabelSpots, paintHeat, sectionRect, type Theme } from "./render";
 
 export type Preset = "overview" | "iso" | "follow";
@@ -173,6 +174,7 @@ export class StoreScene3D {
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(42, 1, 0.3, 700);
   private controls: OrbitControls;
+  readonly free: FreeMove;
   /** The other angles shown next to the main view. */
   readonly extra: ExtraViews;
   /** Preset the main view still stands on; framed again when the view changes shape. */
@@ -361,6 +363,19 @@ export class StoreScene3D {
       this.framed = null;
     });
 
+    this.free = new FreeMove(this.camera, this.controls, {
+      speed: 6,
+      center: () => new THREE.Vector3((this.layout?.w ?? 0) / 2, 1.5, (this.layout?.h ?? 0) / 2),
+      radius: () => (this.layout ? Math.hypot(this.layout.w, this.layout.h) / 2 : 30),
+      floor: 0.6,
+      onTake: () => {
+        this.fly = null;
+        this.followId = null;
+        this.framed = null;
+      },
+      onOff: () => this.preset("overview", null, new Set()),
+    });
+
     this.extra = new ExtraViews(this.renderer, this.scene, {
       fov: this.camera.fov,
       near: this.camera.near,
@@ -390,6 +405,7 @@ export class StoreScene3D {
     this.renderer.domElement.removeEventListener("pointerdown", this.onDown);
     this.renderer.domElement.removeEventListener("pointerup", this.onUp);
     this.extra.dispose();
+    this.free.dispose();
     this.controls.dispose();
     this.crowd.dispose();
     disposeTree(this.scene);
@@ -549,15 +565,17 @@ export class StoreScene3D {
       }
     }
     const L = this.layout;
-    if (L) {
+    if (L && !this.free.active) {
       const t = this.controls.target;
       t.x = THREE.MathUtils.clamp(t.x, -4, L.w + 4);
       t.z = THREE.MathUtils.clamp(t.z, -4, L.h + 4);
       t.y = THREE.MathUtils.clamp(t.y, 0, 8);
     }
+    this.free.update();
     this.controls.update();
+    this.free.limit();
     if (this.camera.position.y < 0.6) this.camera.position.y = 0.6;
-    fitNear(this.camera, this.controls.target, 0.3);
+    fitNear(this.camera, this.free.depthTarget(), 0.3);
   }
 
   /* ---------------- Picking ---------------- */
@@ -1804,8 +1822,8 @@ export class StoreScene3D {
     const focusId = f.focus?.id ?? null;
     if (focusId !== this.lastFocus) {
       this.lastFocus = focusId;
-      // Another view is already on the flagged person: leave this one where it is.
-      if (f.focus && !f.flaggedInPane) {
+      // Another view is already on the flagged person, or the viewer is moving about freely: leave this one where it is.
+      if (f.focus && !f.flaggedInPane && !this.free.active) {
         const ev = f.focus;
         if (sim?.shoppers.some((s) => s.id === ev.shopperId)) this.startFollow(ev.shopperId, sim);
         else {

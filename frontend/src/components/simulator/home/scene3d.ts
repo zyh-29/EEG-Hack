@@ -12,6 +12,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { buildModel, disposeTree, fade } from "@/lib/space/models";
 import { fitNear } from "../depth";
+import { FreeMove } from "../shared/free-move";
 import {
   CAMERAS,
   CEILING,
@@ -112,6 +113,7 @@ export class HouseScene {
   private controls: OrbitControls;
   /** More angles on the same house, next to the main view. */
   readonly views: ExtraViews;
+  readonly free: FreeMove;
   /** The standard view on show, until someone moves the camera. */
   private framed: Preset | null = null;
   /** Which walls the shadows were last drawn with. */
@@ -195,7 +197,19 @@ export class HouseScene {
       pose: (angle, aspect) => this.stand(angle, aspect),
       before: (camera, angle) => this.setStage(camera, angle),
     });
+    this.free = new FreeMove(this.camera, this.controls, {
+      speed: 12,
+      center: () => new THREE.Vector3(0, FLOOR2_Y, 0),
+      radius: () => Math.hypot(PLAN_W, PLAN_H) / 2,
+      floor: 1,
+      onTake: () => {
+        this.flight = null;
+        this.framed = null;
+      },
+      onOff: () => this.preset("dollhouse"),
+    });
     this.controls.addEventListener("change", () => {
+      if (this.free.active) return;
       const t = this.controls.target;
       t.x = THREE.MathUtils.clamp(t.x, -PLAN_W / 2 - 8, PLAN_W / 2 + 8);
       t.z = THREE.MathUtils.clamp(t.z, -PLAN_H / 2 - 8, PLAN_H / 2 + 8);
@@ -385,8 +399,10 @@ export class HouseScene {
       this.controls.target.lerpVectors(f.fromTarget, f.toTarget, e);
       if (t >= 1) this.flight = null;
     }
+    this.free.update();
     this.controls.update();
-    fitNear(this.camera, this.controls.target, 0.5);
+    this.free.limit();
+    fitNear(this.camera, this.free.depthTarget(), 0.5);
 
     this.updatePeople(sim, now);
     this.updateItems(sim, o);
@@ -408,6 +424,7 @@ export class HouseScene {
     canvas.removeEventListener("pointerup", this.onUp);
     this.ro.disconnect();
     this.io.disconnect();
+    this.free.dispose();
     this.controls.dispose();
     this.views.dispose();
     disposeTree(this.scene);

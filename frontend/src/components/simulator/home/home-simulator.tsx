@@ -25,6 +25,7 @@ import type { HouseScene } from "./scene3d";
 import { darkQuery } from "@/lib/theme";
 import { AngleCountPicker, AngleGrid, type AngleCount } from "../shared/angles";
 import { FitBox, FullscreenButton, SimFrame } from "../shared/sim-frame";
+import { FreeMoveKeys, FreeMoveOverlay } from "../shared/free-move-overlay";
 import { OptionRow, OptionsMenu, OptionSwitch } from "../shared/options-menu";
 import { useFullscreen } from "../shared/use-fullscreen";
 import { angleOptions, DEFAULT_ANGLES, FALLBACK_ANGLES } from "./angles";
@@ -66,6 +67,7 @@ export function HomeSimulator() {
   const [showTruth, setShowTruth] = useState(true);
   const [cones, setCones] = useState(true);
   const [roof, setRoof] = useState(false);
+  const [free, setFree] = useState(false);
   const { full, enter, exit } = useFullscreen();
   const [count, setCount] = useState<AngleCount>("1");
   const [angles, setAngles] = useState(DEFAULT_ANGLES);
@@ -248,6 +250,8 @@ export function HomeSimulator() {
             ]}
           />
         </OptionRow>
+        {mode === "3d" && <OptionSwitch label="Free move" on={free} onChange={setFree} />}
+        {mode === "3d" && free && <FreeMoveKeys />}
         <OptionSwitch label="Real locations" on={showTruth} onChange={setShowTruth} />
         <OptionSwitch label="Camera views" on={cones} onChange={setCones} />
         <OptionSwitch label="Roof" on={roof} onChange={setRoof} />
@@ -307,6 +311,7 @@ export function HomeSimulator() {
               views={getViews}
             >
               <House3D sceneRef={sceneRef} view={view} onPick={pickFromView} cones={cones} roof={roof} compact={count !== "1"} />
+              {free && <FreeMoveOverlay get={() => sceneRef.current?.free ?? null} compact={count !== "1"} />}
             </AngleGrid>
           </Card>
         ) : (
