@@ -1,4 +1,4 @@
-"""Suggestions (Pro): a localized assortment-planning assistant for shops.
+"""Suggestions (Business plan): a localized assortment-planning assistant for shops.
 
 One run:
   1. profiling  What the cameras see on the shelves becomes a category profile

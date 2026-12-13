@@ -100,7 +100,7 @@ Only changes are stored, so a quiet room uses almost no disk. Each camera is re-
 Recall watches store shelves through your cameras and tells you when a product runs low or runs out.
 
 1. Fix a camera in place so it sees the shelf, and start it (**Cameras**).
-2. Open **Inventory → Add shelf**, drag a box around one product's place, name it and choose when it counts as low (30% full by default).
+2. With a Business account (change it under **More → Account type**), open **Inventory → Add shelf**, drag a box around one product's place, name it and choose when it counts as low (30% full by default).
 3. Take two photos from that card, in any order: one with the shelf **full**, one with it **empty**.
 
 Each shelf then shows how full it is. Anything low or empty appears under **Restock now**, and every open Recall page shows an alert (a system notification if the tab is in the background).
@@ -119,16 +119,16 @@ newest frame per camera (every 2 s) ──▶ shelf changed? ──▶ someone i
 
 Supabase users: apply `supabase/migrations/20261212000006_inventory.sql` first.
 
-## Suggestions (Pro: what to stock next)
+## Suggestions (Business: what to stock next)
 
-For shops on the Pro plan. Recall looks at the products its cameras see on your shelves (detected objects plus the products on your Inventory shelves) and works out what kind of shop you are. Then [String](https://usestring.ai) cloud browsers read bestseller pages on several stores at once, and you can watch them live on the page. Recall matches the same product across stores and ranks what you should stock next:
+For shops on the Business plan. Recall reads what the shop sells (the store simulator's shelves, or the products its cameras see plus your Inventory shelves) and works out what kind of shop it is. Then [String](https://usestring.ai) does the web work, with live browser tiles on the page:
 
-- **Trend:** Best Sellers Rank, normalised within each list, plus how many places it climbed since the last run and how many stores sell it.
-- **Fit:** complements of what's on your shelf score high. Substitutes would take sales from items you already stock, so they're penalised. Items you already sell are left out.
-- **Margin:** retail price vs a supplier price (Alibaba by default) when both are found.
-- **Demand:** how much of your shelf is that category, and how buyers rate it.
+- **Find Trending:** for each shelf category, one random, recent store list (Amazon Best Sellers, updated hourly; Movers & Shakers, the last 24 hours; Hot New Releases), opened by its known address. Recall keeps each list's top 20 and makes a random pick of 8, weighted toward products that fit: complements of your shelf score high, substitutes are penalised, things you already sell are left out. **Past week / Past month** ranks products Recall saw climbing in that window higher.
+- **Find Restock:** for products with at least half their shelf sold, where to buy more (Buy) and in bulk (Wholesale, Alibaba by default), with your margin.
 
-Every suggestion links to the pages it came from. Setup in `backend/.env`: `STRING_API_KEY` (free credits with a .edu email at usestring.ai), optionally `ANTHROPIC_API_KEY` for sharper shop profiles and complement/substitute calls (otherwise rule-based), and `STRING_MAX_BROWSERS` (the free String plan allows 3). Open **Suggestions** in the sidebar (Business mode, Store) and press **Suggest it**.
+Buy and Wholesale links come from the list's own product link, or the best match on the store's own search page, within 15 s each; otherwise the card links to the store's search results. Setup in `backend/.env`: `STRING_API_KEY` (free credits with a .edu email at usestring.ai), optionally `ANTHROPIC_API_KEY` for sharper shop profiles and complement/substitute calls (otherwise rule-based), and `STRING_MAX_BROWSERS` (the free String plan allows 3). Open **Suggestions** in the sidebar (Business mode, Store), or the **Suggestions** button in the store simulator.
+
+To see where a run spends its time against live String: `python scripts/time_suggestions.py` from `backend/` (saves `scripts/suggestions-trace.json`).
 
 ## 3D space (a live model of your surroundings)
 
@@ -145,7 +145,7 @@ newest image per camera ──▶ YOLO-World (items + furniture + people)
                                                   ──▶ place objects in 3D ──▶ merge across cameras ──▶ track
 ```
 
-For three mounted phones, see [Fixed rig setup, printable A3 boards, diagnostics, replay and acceptance tests](docs/calibration/README.md). This experimental mode needs the shared board visible throughout. Handheld remains the default.
+For three mounted phones, see [Fixed rig setup, printable A3 boards, diagnostics, replay and acceptance tests](docs/calibration/README.md). Fixed mode normally needs the shared board visible throughout. See the [Phase 3 handoff](docs/calibration/PHASE3.md) for optional background references, synchronization, measurements and synthetic results. Handheld remains the default.
 
 **What things look like:** each item is traced exactly (MobileSAM, 39 MB, downloaded on first use), not just boxed. That gives its true angle, size and main color. Books, keyboards, remotes, wallets and tablets also show a straightened picture of their own top, and monitors their screen. ID cards, passports and anything touching a person get no picture. It all stays in memory. `SPACE_OUTLINES=false` turns this off.
 
@@ -313,7 +313,7 @@ Backend tests use a scripted fake detector, so they run in under a second withou
 
 - **"Address already in use"**: an old backend is still running. Run `pkill -f "uvicorn app.main:app"`, then start it again.
 - **"Another next dev server is already running"**: only one frontend can run per folder. Stop the other one (Ctrl+C in its tab).
-- **"Watch mode needs a real detector"**: the backend is in mock mode or wasn't restarted after editing `.env`. Check `VISION_MODE=yolo_world`, then restart the backend.
+- **"Test mode: pictures are saved, but Recall doesn’t look for things in them"**: the backend is in mock mode or wasn't restarted after editing `.env`. Check `VISION_MODE=yolo_world`, then restart the backend.
 - **"Cannot reach the backend"**: the backend tab isn't running, or it isn't on port 8000.
 - **An item isn't detected**: try it in **Camera → Manual capture**. If it's small, move the camera closer, add prompts in `VISION_CLASSES`, or lower its value in `VISION_CLASS_THRESHOLDS`.
 
@@ -325,10 +325,10 @@ Backend tests use a scripted fake detector, so they run in under a second withou
 
 ## Memberships (Whop)
 
-Every new account gets 3 days of full Pro access with no card. After that the
+Every new account gets 3 days of full Business access with no card. After that the
 app locks until the user picks a plan on Whop (the card is entered at Whop
 checkout): Home $9.99/mo (everything except theft detection and guide-me, no
-limits) or Pro $199.99/mo (adds theft detection and guide-me, for shops).
+limits) or Business $199.99/mo (adds theft detection and guide-me, for shops).
 Checkout, webhook-driven membership sync and the lock are enforced on the
 server. See [WHOP_SETUP.md](WHOP_SETUP.md) for the plan table, what to create in
 Whop and the `.env` settings. In development the Plan page can restart or end

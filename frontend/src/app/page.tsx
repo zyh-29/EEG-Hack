@@ -33,6 +33,7 @@ export default function HomePage() {
   const [selected, setSelected] = useState<Frame | null>(null);
   const [all, setAll] = useState(false);
   const { mode, businessType, businessName } = useAppMode();
+  const business = mode === "business";
   const kind = businessType === "warehouse" ? "warehouse" : "store";
   const heading = mode === "home" ? "Find your things" : (businessName ?? `Your ${kind}`);
   const blurb =
@@ -48,7 +49,7 @@ export default function HomePage() {
         api.listMemories(6),
         api.listObjects(),
         api.listCameras().catch(() => null),
-        api.inventory().catch(() => null),
+        business ? api.inventory().catch(() => null) : null,
       ]);
       setData({
         cameras: cameras?.cameras ?? [],
@@ -60,7 +61,7 @@ export default function HomePage() {
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not reach Recall");
     }
-  }, []);
+  }, [business]);
 
   useEffect(() => {
     const t = setTimeout(load, 0);
@@ -81,14 +82,14 @@ export default function HomePage() {
       <SearchBar size="lg" onSearch={(q) => router.push(`/search?q=${encodeURIComponent(q)}`)} />
 
       {error && <ErrorState message={error} onRetry={load} className="mt-6" />}
-      {data && <Status cameras={data.cameras} shelves={data.shelves} />}
+      {data && <Status cameras={data.cameras} shelves={business ? data.shelves : []} />}
 
       <section className="mt-10">
         <SectionTitle
           title="Recently seen"
           action={
             objects.length > SHOWN_OBJECTS && (
-              <button type="button" onClick={() => setAll((v) => !v)} className="text-sm text-accent">
+              <button type="button" onClick={() => setAll((v) => !v)} className="-my-2.5 py-2.5 text-sm text-accent">
                 {all ? "Show less" : "Show all"}
               </button>
             )
@@ -125,7 +126,7 @@ export default function HomePage() {
           <SectionTitle
             title="Latest memories"
             action={
-              <Link href="/memories" className="text-sm text-accent">
+              <Link href="/memories" className="-my-2.5 py-2.5 text-sm text-accent">
                 See all
               </Link>
             }
@@ -161,7 +162,7 @@ export default function HomePage() {
 function Status({ cameras, shelves }: { cameras: CameraInfo[]; shelves: Shelf[] }) {
   const online = cameras.filter((c) => c.online).length;
   const restock = shelves.filter((s) => s.status === "low" || s.status === "empty");
-  const row = "pressable flex min-h-14 flex-1 items-center gap-3 rounded-2xl bg-surface px-4 py-3 text-sm shadow-card";
+  const row = "pressable flex min-h-14 min-w-0 flex-1 items-center gap-3 rounded-2xl bg-surface px-4 py-3 text-sm shadow-card";
   return (
     <div className="mt-4 flex flex-col gap-3 sm:flex-row">
       <Link href="/cameras" className={row}>

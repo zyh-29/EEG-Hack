@@ -2,6 +2,7 @@ import { Cctv, Hand, LogOut } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { dayKey, duration, stopEnd } from "@/lib/journey";
 import { formatDateTime } from "@/lib/format";
+import { describePlace } from "@/lib/place";
 import { AnnotatedImage } from "@/components/memory/annotated-image";
 import { SourceBadge } from "@/components/memory/source-badge";
 import { Badge } from "@/components/ui/badge";
@@ -31,6 +32,7 @@ export function JourneyStopRow({
   const endText = dayKey(end) === dayKey(stop.first_seen) ? clock.format(new Date(end)) : formatDateTime(end);
   const gap = next && stop.left_at ? duration(stop.left_at, next.first_seen) : null;
   const { observation } = stop;
+  const place = describePlace(stop.location);
 
   return (
     <li className="relative animate-fade-in pb-6 pl-7 last:pb-0">
@@ -46,7 +48,7 @@ export function JourneyStopRow({
         <button
           type="button"
           onClick={onOpen}
-          aria-label={`Open the memory of ${name} at ${stop.location ?? "an unrecorded place"}`}
+          aria-label={`Open the memory of ${name} at ${place ?? "an unrecorded place"}`}
           className="self-start rounded-lg text-left"
         >
           <AnnotatedImage
@@ -70,7 +72,7 @@ export function JourneyStopRow({
         </button>
         <div className="min-w-0 space-y-2 py-1">
           <div className="flex flex-wrap items-center gap-2">
-            <p className="text-sm font-semibold text-fg">{stop.location ?? "Location not recorded"}</p>
+            <p className="text-sm font-semibold text-fg">{place ?? "No place set"}</p>
             {latest && (
               <Badge tone={stop.left_at ? "neutral" : "accent"}>{stop.left_at ? "Last place" : "Last seen here"}</Badge>
             )}

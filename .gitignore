@@ -57,3 +57,6 @@ backend/models/
 
 # Ultralytics global weights dir (CLIP text model for YOLO-World)
 weights/
+
+# Suggestions timing output (scripts/time_suggestions.py)
+backend/scripts/suggestions-trace.json

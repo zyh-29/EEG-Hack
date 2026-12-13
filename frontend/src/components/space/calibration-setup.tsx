@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Camera, Check, RefreshCw } from "lucide-react";
+import { SyncChoice } from "./sync-mode";
 import { useRig } from "@/hooks/use-rig";
 import {
   BOARD_ROUNDS, LENS_VIEWS, MAX_BOARD_DISTANCE_M, pauseReason, rigCameras, rigReady, savedHeight, stepText,
@@ -27,6 +28,7 @@ const TONE: Record<RigCamera["step"], DotTone> = {
 /** Guided calibration of three fixed phones: connect, fit each lens, measure the
  * shared board, start. Same backend steps as before; one step at a time. */
 export function CalibrationSetup() {
+  const [sync, setSync] = useState<import("@/types").SyncMode>("best");
   const router = useRouter();
   const { environment, setEnvironment, status, busy, error, run } = useRig();
   const [table, setTable] = useState(false);
@@ -42,8 +44,8 @@ export function CalibrationSetup() {
   const problem = error ? pauseReason(error, status) : null;
 
   async function check() {
-    const next = await run("status");
-    const saved = savedHeight(next);
+    const next = await run("resume");
+    const saved = next?.height ?? savedHeight(next);
     if (saved != null && !heightTouched) {
       setTable(saved > 0);
       setHeight(saved > 0 ? String(saved) : "");
@@ -51,7 +53,7 @@ export function CalibrationSetup() {
   }
 
   async function start() {
-    if (await run("start", { height: meters })) router.push("/space");
+    if (await run("start", { sync, height: meters })) router.push("/space");
   }
 
   return (
@@ -86,15 +88,32 @@ export function CalibrationSetup() {
               <input
                 value={environment}
                 maxLength={64}
-                onChange={(e) => setEnvironment(e.target.value)}
+                onChange={(e) => { setEnvironment(e.target.value); setHeightTouched(false); setHeight(""); setTable(false); }}
                 className="w-44 rounded-lg border border-border bg-bg px-2 py-1.5 text-sm text-fg"
               />
             </label>
             <Button size="sm" icon={<RefreshCw className="size-3.5" />} onClick={() => void check()}>
-              {status ? "Check again" : "Check cameras"}
+              {status ? "Resume calibration" : "Check cameras / resume"}
             </Button>
           </div>
-          {status && <CameraRows cameras={cameras} />}
+          {status && <>
+            <CameraRows cameras={cameras} />
+            <p className="text-xs text-muted">{status.draft_error ?? (status.updated
+              ? "Autosaved · " + new Date(status.updated).toLocaleString()
+              : "Accepted captures save automatically. Discard restores your last validated rig.")}</p>
+            <div className="flex flex-wrap gap-3">
+              <Button size="sm" disabled={!!status.draft_error} onClick={() => void run("save")}>Save progress</Button>
+              <button type="button" onClick={() => {
+                if (confirm("Start over on all three lenses? Saved calibration stays intact.")) void run("restart");
+              }}>Restart calibration</button>
+              {status.draft_id && <button type="button" className="text-warning" onClick={() => {
+                if (confirm("Discard all unfinished captures?")) void run("discard").then(s => {
+                  const h = savedHeight(s) ?? 0;
+                  setHeightTouched(false); setTable(h > 0); setHeight(h ? String(h) : "");
+                });
+              }}>Discard draft</button>}
+            </div>
+          </>}
         </Step>
 
         {status && (
@@ -197,6 +216,7 @@ export function CalibrationSetup() {
 
         {status && (
           <Step n={4} title="Start" done={false} disabled={!boardsDone}>
+            <SyncChoice value={sync} change={setSync} />
             <p>Starting replaces the automatic model with the measured one. You can switch back on the 3D page.</p>
             <Button variant="primary" disabled={!boardsDone || !heightOk} onClick={() => void start()}>
               Start fixed reconstruction

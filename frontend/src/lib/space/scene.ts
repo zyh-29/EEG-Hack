@@ -23,6 +23,11 @@ const WALKING_SPEED = 0.25; // m/s
 const PATH_SECONDS = 1.6;
 const TINY = new THREE.Vector3(0.004, 0.004, 0.004);
 const posture = (o: SpaceObject) => (o.size[1] < 1.35 ? "sits" : "stands");
+// Nobody walks through furniture (the same rule as the backend's layout.walk_around).
+const BODY = 0.22; // m from a standing person's middle to anything they walk past
+const SEAT_GAP = 0.22; // m from a table's edge to a seated person's middle
+const SEATS = new Set(["chair", "couch", "bed"]);
+const ON_FURNITURE = new Set(["monitor", "lamp"]); // stand on desks, not on the floor
 const CUTAWAY = 1.9; // m; ceilings and upper walls are left out of the scan, like a dollhouse
 
 interface Entity {
@@ -373,6 +378,40 @@ export class SpaceScene {
     });
   }
 
+  /** Keep a person out of every piece of furniture while they move: the backend's
+   * position is outside, but easing toward it, or running ahead along the walking
+   * direction, can cut through a table's corner. */
+  private walkAround(e: Entity): void {
+    const sitting = posture(e.data) === "sits";
+    const blocks: { position: number[]; size: number[]; yaw: number; room: number }[] = [];
+    for (const o of this.entities.values()) {
+      const d = o.data;
+      if (d.kind !== "furniture" || ON_FURNITURE.has(d.name) || (sitting && SEATS.has(d.name))) continue;
+      blocks.push({ position: d.position, size: d.size, yaw: d.yaw, room: d.name === "table" ? SEAT_GAP : BODY });
+    }
+    for (const t of this.room.scannedTables) blocks.push({ position: t.position, size: t.size, yaw: t.yaw, room: SEAT_GAP });
+    const p = e.root.position;
+    for (let round = 0; round < 4; round++) {
+      let inside = false;
+      for (const b of blocks) {
+        const c = Math.cos(b.yaw);
+        const s = Math.sin(b.yaw);
+        const dx = p.x - b.position[0];
+        const dz = p.z - b.position[2];
+        const local = [c * dx - s * dz, s * dx + c * dz];
+        const half = [b.size[0] / 2 + b.room, b.size[2] / 2 + b.room];
+        const gap = [half[0] - Math.abs(local[0]), half[1] - Math.abs(local[1])];
+        if (gap[0] <= 1e-6 || gap[1] <= 1e-6) continue;
+        inside = true;
+        const axis = gap[0] < gap[1] ? 0 : 1;
+        local[axis] = (Math.sign(local[axis]) || 1) * half[axis];
+        p.x = b.position[0] + c * local[0] + s * local[1];
+        p.z = b.position[2] - s * local[0] + c * local[1];
+      }
+      if (!inside) return;
+    }
+  }
+
   private removeEntity(e: Entity): void {
     this.scene.remove(e.root);
     disposeTree(e.root);
@@ -569,6 +608,7 @@ export class SpaceScene {
       const walking = e.data.kind === "person" && visible && speed > WALKING_SPEED;
       if (walking) goal.addScaledVector(new THREE.Vector3(...velocity), Math.min(0.6, (now - e.receivedAt) / 1000));
       e.root.position.lerp(goal, ease(e.data.kind === "person" ? 7 : 5));
+      if (e.data.kind === "person") this.walkAround(e);
       const heading = walking ? Math.atan2(velocity[0], velocity[2]) : yaw;
       const turn = THREE.MathUtils.euclideanModulo(heading - e.model.rotation.y + Math.PI, Math.PI * 2) - Math.PI;
       e.model.rotation.y += turn * ease(5);

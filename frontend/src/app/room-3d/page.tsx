@@ -7,7 +7,7 @@ export const metadata: Metadata = { title: "3D room" };
 export default function Room3DPage() {
   return (
     <>
-      <PageHeader title="3D room" description="See where everything is in a room you can rotate. Home and Pro plans." />
+      <PageHeader title="3D room" description="See where everything is in a room you can rotate. Home and Business plans." />
       <Room3DView />
     </>
   );

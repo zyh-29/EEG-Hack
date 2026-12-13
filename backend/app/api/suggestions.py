@@ -1,4 +1,4 @@
-"""Suggestions (Pro): trending products that fit what the shop already sells."""
+"""Suggestions (Business plan): trending products that fit what the shop already sells."""
 
 from __future__ import annotations
 

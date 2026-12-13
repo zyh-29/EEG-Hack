@@ -87,14 +87,14 @@ export function LocatePanel({ snap, engine }: { snap: Snapshot; engine: Warehous
 
       {!query.trim() && !selected && (
         <div className="space-y-3">
-          <p className="text-sm text-subtle">Type what you&apos;re looking for, or tap a shelf on the map.</p>
+          <p className="text-sm text-subtle">Search, or tap a shelf.</p>
           <div className="flex flex-wrap gap-2">
             {SUGGESTIONS.map((s) => (
               <button
                 key={s}
                 type="button"
                 onClick={() => setQuery(s)}
-                className="pressable rounded-full bg-fill px-3 py-1.5 text-xs text-fg"
+                className="pressable min-h-9 rounded-full bg-fill px-3.5 text-xs text-fg"
               >
                 {s}
               </button>
@@ -118,7 +118,7 @@ function ItemDetail({ item, snap, onClear }: { item: ItemView; snap: Snapshot; o
           <p className="text-base leading-snug font-semibold text-fg">{item.name}</p>
           <p className="mt-0.5 font-mono text-xs text-subtle">{item.code}</p>
         </div>
-        <button type="button" onClick={onClear} aria-label="Clear" className="rounded-full p-1.5 text-subtle hover:bg-fill">
+        <button type="button" onClick={onClear} aria-label="Clear" className="-mt-1.5 -mr-1.5 flex size-10 shrink-0 items-center justify-center rounded-full text-subtle hover:bg-fill">
           <X className="size-4" />
         </button>
       </div>
@@ -201,11 +201,11 @@ export function RestockPanel({ snap, engine }: { snap: Snapshot; engine: Warehou
               const canOrder = i.suggested > 0;
               const on = canOrder && !skipped.has(i.sku);
               return (
-                <li key={i.sku} className="flex items-center gap-3 py-2.5">
+                <li key={i.sku} className="flex items-center gap-2 py-1.5 sm:gap-3">
                   <input
                     type="checkbox"
                     aria-label={`Order ${i.name}`}
-                    className="size-4 shrink-0 accent-[var(--accent)]"
+                    className="my-2.5 size-5 shrink-0 accent-[var(--accent)]"
                     checked={on}
                     disabled={!canOrder}
                     onChange={(e) => {
@@ -231,7 +231,7 @@ export function RestockPanel({ snap, engine }: { snap: Snapshot; engine: Warehou
                       value={qty[i.sku] ?? i.suggested}
                       disabled={!on}
                       onChange={(e) => setQty({ ...qty, [i.sku]: Math.max(0, Math.floor(Number(e.target.value) || 0)) })}
-                      className="h-8 w-16 rounded-lg bg-fill px-2 text-right text-xs tabular-nums text-fg disabled:opacity-40"
+                      className="h-9 w-16 rounded-lg bg-fill px-2 text-right text-xs tabular-nums text-fg disabled:opacity-40"
                     />
                   ) : (
                     <span className="w-16 text-right text-xs text-subtle">ordered</span>
@@ -243,7 +243,6 @@ export function RestockPanel({ snap, engine }: { snap: Snapshot; engine: Warehou
           <Button variant="primary" className="w-full" icon={<Truck className="size-4" />} disabled={!chosen.length} onClick={order}>
             Create restock order{chosen.length ? ` (${chosen.length})` : ""}
           </Button>
-          <p className="text-xs text-subtle">Suggested quantities fill each bin back up, in whole supplier packs. Trucks arrive about 2½ sim minutes later.</p>
         </>
       )}
 
@@ -310,11 +309,11 @@ export function InventoryPanel({ snap, onPick }: { snap: Snapshot; onPick: (sku:
   }, [snap.items, filter, status, sort]);
 
   const head = (key: SortKey, label: string, className?: string) => (
-    <th className={cn("px-2 py-2 font-medium", className)}>
+    <th className={cn("px-1.5 font-medium sm:px-2", className)}>
       <button
         type="button"
         onClick={() => setSort((s) => ({ key, dir: s.key === key ? ((-s.dir) as 1 | -1) : 1 }))}
-        className={cn("inline-flex items-center gap-1", sort.key === key ? "text-fg" : "text-subtle")}
+        className={cn("inline-flex min-h-9 items-center gap-1", sort.key === key ? "text-fg" : "text-subtle")}
       >
         {label}
         <ArrowUpDown className="size-3" />
@@ -324,8 +323,9 @@ export function InventoryPanel({ snap, onPick }: { snap: Snapshot; onPick: (sku:
 
   return (
     <div className="space-y-3 p-4">
-      <Input aria-label="Filter items" placeholder="Filter…" value={filter} onChange={(e) => setFilter(e.target.value)} className="h-9" />
+      <Input aria-label="Filter items" placeholder="Filter…" value={filter} onChange={(e) => setFilter(e.target.value)} className="h-10" />
       <Segmented
+        className="[&_button]:min-h-9 [&_button]:px-2.5"
         label="Show"
         value={status}
         onChange={setStatus}
@@ -335,20 +335,20 @@ export function InventoryPanel({ snap, onPick }: { snap: Snapshot; onPick: (sku:
           { value: "unwatched", label: "No camera" },
         ]}
       />
-      <div className="max-h-[28rem] overflow-auto rounded-xl">
+      <div className="max-h-[min(28rem,60svh)] overflow-auto rounded-xl">
         <table className="w-full text-left text-xs">
           <thead className="sticky top-0 bg-surface">
             <tr className="border-b border-border">
-              {head("name", "Item")}
+              {head("name", "Item", "w-full")}
               {head("bin", "Bin")}
               {head("qty", "Qty", "text-right")}
-              {head("seen", "Seen")}
+              {head("seen", "Seen", "max-[22rem]:hidden")}
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
             {rows.map((i) => (
               <tr key={i.sku} onClick={() => onPick(i.sku)} className="cursor-pointer hover:bg-fill/60">
-                <td className="max-w-0 truncate px-2 py-2 text-fg" title={i.name}>
+                <td className="w-full max-w-0 truncate px-2 py-2.5 text-fg" title={i.name}>
                   {i.name}
                 </td>
                 <td className="px-2 py-2 font-mono whitespace-nowrap text-muted">{i.bin ?? "—"}</td>
@@ -360,7 +360,7 @@ export function InventoryPanel({ snap, onPick }: { snap: Snapshot; onPick: (sku:
                 >
                   {i.qty}
                 </td>
-                <td className={cn("px-2 py-2 whitespace-nowrap", i.watched ? "text-success" : "text-subtle")}>
+                <td className={cn("px-2 py-2 whitespace-nowrap max-[22rem]:hidden", i.watched ? "text-success" : "text-subtle")}>
                   {i.watched ? "live" : i.lastSeen ? formatAgo(snap.t - i.lastSeen.t) : "never"}
                 </td>
               </tr>
@@ -385,7 +385,7 @@ const DOT: Record<LogEntry["tone"], string> = {
 
 export function ActivityPanel({ snap }: { snap: Snapshot }) {
   return (
-    <ul className="max-h-[34rem] divide-y divide-border overflow-auto px-4 py-2">
+    <ul className="max-h-[min(34rem,60svh)] divide-y divide-border overflow-auto px-4 py-2">
       {snap.log.map((e) => (
         <li key={e.id} className="flex gap-3 py-2.5 text-xs">
           <span className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", DOT[e.tone])} />

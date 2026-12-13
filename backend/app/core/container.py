@@ -153,4 +153,5 @@ def _build_space(settings: Settings, container: Container) -> SpaceService:
         vision = build_vision_service(settings.model_copy(update={"vision_classes": classes}))
         model = GeometryModel(settings.vision_models_dir, settings.vision_device)
         outliner = Outliner(settings.vision_models_dir, settings.vision_device) if settings.space_outlines else None
-    return SpaceService(settings, container.watch, vision, model, container.recognizer, outliner)
+    return SpaceService(settings, container.watch, vision, model, container.recognizer, outliner,
+                        container.repos.calibrations if container.repos else None)

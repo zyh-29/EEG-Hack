@@ -27,7 +27,7 @@ export function CameraView({
   const [aspect, setAspect] = useState(16 / 9);
   return (
     <div
-      className="relative overflow-hidden rounded-xl bg-fill"
+      className={`relative overflow-hidden rounded-xl bg-fill ${status === "active" ? "" : "max-sm:aspect-auto! max-sm:h-56"}`}
       style={{ aspectRatio: aspect }}
     >
       {/* Always mounted so the stream can attach before it becomes visible. */}
@@ -67,7 +67,7 @@ export function CameraView({
                 {status === "error" ? <CameraOff className="size-4" /> : <Video className="size-4" />}
               </div>
               <p className="max-w-sm text-xs leading-relaxed text-subtle">
-                {error ?? "The camera is off. It only turns on when you start it, and nothing is uploaded until you capture a frame."}
+                {error ?? "The camera is off. Nothing is saved until you take a picture."}
               </p>
               <Button size="sm" variant="primary" onClick={onStart}>
                 {status === "error" ? "Try again" : "Start camera"}

@@ -53,7 +53,7 @@ from app.repositories.supabase_base import SupabaseTable
 USER_TABLES = (
     "suggestion_ranks", "suggestion_runs", "stock_events", "shelves", "observations", "frames", "objects", "search_history",
     "item_samples", "alert_rules", "watchlist", "question_usage", "whop_memberships", "account_trials",
-    "camera_calibrations",
+    "camera_calibrations", "camera_drafts", "camera_landmarks",
 )  # fmt: skip
 
 

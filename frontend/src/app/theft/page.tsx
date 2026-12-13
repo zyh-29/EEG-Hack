@@ -9,7 +9,7 @@ export default function TheftPage() {
     <>
       <PageHeader
         title="Theft check"
-        description="For shops: get told when an item leaves the shelf and isn't paid for. Pro plan."
+        description="For shops: get told when an item leaves the shelf and isn't paid for. Business plan."
       />
       <TheftView />
     </>

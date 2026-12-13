@@ -24,7 +24,7 @@ export function Segmented<T extends string>({
           aria-pressed={o.value === value}
           onClick={() => onChange(o.value)}
           className={cn(
-            "flex min-h-8 flex-1 items-center justify-center gap-1.5 rounded-full px-3.5 text-xs font-medium whitespace-nowrap transition-colors",
+            "flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-full px-3.5 text-xs font-medium whitespace-nowrap transition-colors",
             o.value === value ? "bg-selected text-fg shadow-sm" : "text-muted hover:text-fg",
           )}
         >

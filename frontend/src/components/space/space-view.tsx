@@ -6,14 +6,18 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Box, Eye, Link2, List, RotateCcw, Search, SlidersHorizontal, Smartphone, Unlink, X } from "lucide-react";
 import { RigDetails } from "./rig-details";
 import { CalibrationLink } from "./calibration-setup";
+import { Benchmark } from "./benchmark";
 import { Diagnostics } from "./diagnostics";
 import { useSpace } from "@/hooks/use-space";
+import { SyncChoice } from "./sync-mode";
 import { useRig } from "@/hooks/use-rig";
 import { api } from "@/services/api";
 import { cn } from "@/lib/cn";
 import { titleCase } from "@/lib/format";
-import { pauseReason, rigCameras, rigReady, savedHeight, stepText } from "@/lib/space/rig";
+import { driftNotes, pauseReason, rigCameras, rigReady, savedHeight, stepText } from "@/lib/space/rig";
+import { cameraName } from "@/lib/place";
 import { CAMERA_COLORS, defaultLayers, SpaceScene, type SurfaceStyle, type Viewpoint } from "@/lib/space/scene";
+import { useAppMode } from "@/hooks/use-app-mode";
 import { shelfColor, shelfStatus } from "@/lib/space/shelves";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -31,10 +35,9 @@ const MODES: { value: Mode; label: string }[] = [
 
 const STYLES: { value: SurfaceStyle; label: string }[] = [
   { value: "model", label: "Model" },
-  { value: "scan", label: "Raw scan" },
+  { value: "scan", label: "Scan" },
 ];
 
-const cameraName = (c: SpaceCamera) => c.name ?? c.location_name ?? c.device_id;
 const MOVED = 0.25; // m; smaller shifts are the model settling
 const WELL_SCANNED = 0.9; // the scan hint goes away from here on
 
@@ -44,6 +47,15 @@ function findObject(objects: SpaceObject[], name: string, camera: string | null)
   const rank = (o: SpaceObject) => (camera && o.cameras.includes(camera) ? 2 : o.visible ? 1 : 0);
   const matches = objects.filter((o) => o.kind !== "person" && o.name.toLowerCase() === wanted);
   return matches.sort((a, b) => rank(b) - rank(a) || a.seconds_since_seen - b.seconds_since_seen || a.id - b.id)[0] ?? null;
+}
+
+/** "On a table", "In someone's hand"... */
+function standsOn(o: SpaceObject): string {
+  if (!o.on) return "";
+  if (o.on === "hand") return "In someone’s hand";
+  if (o.on === "floor" || o.on === "wall") return `On the ${o.on}`;
+  if (o.on === "bookshelf") return "On a bookshelf";
+  return `On a ${o.on}`;
 }
 
 export function SpaceView() {
@@ -64,7 +76,10 @@ export function SpaceView() {
   const [asking, setAsking] = useState<Mode | null>(null); // a mode switch waiting for confirmation
 
   const onSurface = useCallback((data: ArrayBuffer) => scene.current?.setSurface(data), []);
-  const { state, error, reset } = useSpace(onSurface);
+  const { state: live, error, reset } = useSpace(onSurface);
+  const { mode: account } = useAppMode();
+  // Shelves belong to Inventory, which only a business has.
+  const state = useMemo(() => (live && account === "home" ? { ...live, shelves: [] } : live), [live, account]);
   const names = useMemo(() => new Map((state?.cameras ?? []).map((c) => [c.device_id, cameraName(c)])), [state?.cameras]);
   const mode: Mode = state?.mode === "fixed" ? "fixed" : "automatic";
   // The rig's own status names the cameras by role and says why a fixed model paused.
@@ -123,9 +138,10 @@ export function SpaceView() {
 
   const picked = state?.objects.find((o) => o.id === selected) ?? null;
   const empty = !state?.objects.length && !placed.length;
+  const hasModel = !empty || !!state?.layout; // the view controls have something to act on
 
   return (
-    <div className="always-dark fixed inset-x-0 top-0 bottom-[var(--tabbar)] overflow-hidden bg-bg md:left-60">
+    <div className="always-dark fixed inset-x-0 top-0 bottom-[var(--tabbar)] overflow-hidden bg-bg md:left-[var(--sidebar)]">
       <div ref={host} className="absolute inset-0" role="img" aria-label="3D model of the surroundings seen by your cameras" />
 
       <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-wrap items-start justify-between gap-x-4 gap-y-3 bg-linear-to-b from-bg/90 to-transparent px-4 pt-[max(env(safe-area-inset-top),1.25rem)] pb-8 md:px-6">
@@ -159,26 +175,33 @@ export function SpaceView() {
             value={mode}
             onChange={(m) => m !== mode && setAsking(m)}
           />
-          <Segmented className="shrink-0 bg-bar! ring-1 ring-border backdrop-blur-xl" label="Show" options={STYLES} value={style} onChange={setStyle} />
-          <Segmented
-            className="shrink-0 bg-bar! ring-1 ring-border backdrop-blur-xl"
-            label="Viewpoint"
-            options={[
-              { value: "orbit", label: "Orbit" },
-              { value: "top", label: "Top" },
-              ...placed.map((c) => ({ value: c.device_id, label: cameraName(c), icon: <Eye className="size-3" /> })),
-            ]}
-            value={activeView}
-            onChange={setViewpoint}
-          />
-          <Button
-            size="sm"
-            className="bg-bar! px-2.5! ring-1 ring-border backdrop-blur-xl"
-            aria-label="Rebuild the model"
-            title="Throw this model away and rebuild it from what the cameras see now"
-            icon={<RotateCcw className="size-4" />}
-            onClick={() => void reset().catch(() => undefined)}
-          />
+          {hasModel && (
+            <>
+              <Segmented className="shrink-0 bg-bar! ring-1 ring-border backdrop-blur-xl" label="Show" options={STYLES} value={style} onChange={setStyle} />
+              <Segmented
+                className="shrink-0 bg-bar! ring-1 ring-border backdrop-blur-xl"
+                label="Viewpoint"
+                options={[
+                  { value: "orbit", label: "Orbit" },
+                  { value: "top", label: "Top" },
+                  ...placed.map((c) => ({ value: c.device_id, label: cameraName(c), icon: <Eye className="size-3" /> })),
+                ]}
+                value={activeView}
+                onChange={setViewpoint}
+              />
+              <Button
+                size="sm"
+                className="bg-bar! px-2.5! ring-1 ring-border backdrop-blur-xl"
+                aria-label="Rebuild the model"
+                title="Throw this model away and rebuild it from what the cameras see now"
+                icon={<RotateCcw className="size-4" />}
+                onClick={() => {
+                  if (window.confirm("Rebuild the 3D model? This one is thrown away, and things the cameras can’t see now are forgotten in 3D. Your memories are kept."))
+                    void reset().catch(() => undefined);
+                }}
+              />
+            </>
+          )}
           <Button
             size="sm"
             className="bg-bar! px-2.5! ring-1 ring-border backdrop-blur-xl"
@@ -193,7 +216,7 @@ export function SpaceView() {
 
       {((error && !state) || state?.status === "error" || unsupported) && (
         <ErrorState
-          className="absolute inset-x-4 top-44 mx-auto max-w-lg bg-surface md:top-28"
+          className="absolute inset-x-4 top-44 mx-auto max-w-lg bg-surface lg:top-28"
           message={unsupported ? "This browser can't show 3D graphics (WebGL is off)." : (error ?? state?.message ?? "Something went wrong")}
         />
       )}
@@ -202,7 +225,7 @@ export function SpaceView() {
 
       {state && state.cameras.length > 0 && (
         <>
-          <aside className="absolute bottom-6 left-6 w-64 space-y-4 rounded-2xl bg-bar p-4 ring-1 ring-border backdrop-blur-xl max-md:hidden">
+          <aside className="absolute bottom-6 left-6 w-64 space-y-4 rounded-2xl bg-bar p-4 ring-1 ring-border backdrop-blur-xl max-md:hidden short:hidden">
             <Contents
               state={state}
               names={names}
@@ -216,7 +239,7 @@ export function SpaceView() {
           </aside>
           {!picked && (
             <Button
-              className="absolute bottom-5 left-1/2 -translate-x-1/2 bg-bar! ring-1 ring-border backdrop-blur-xl md:hidden"
+              className="absolute bottom-5 left-1/2 -translate-x-1/2 bg-bar! ring-1 ring-border backdrop-blur-xl md:not-short:hidden"
               icon={<List className="size-5" />}
               onClick={() => setListing(true)}
             >
@@ -249,10 +272,11 @@ export function SpaceView() {
         >
           <div className="mb-2 flex items-center justify-between">
             <h2 className="text-base font-semibold">Advanced</h2>
-            <button type="button" onClick={() => setAdvanced(false)} aria-label="Close advanced" className="rounded-full p-1.5 text-muted hover:bg-white/10 hover:text-fg">
+            <button type="button" onClick={() => setAdvanced(false)} aria-label="Close advanced" className="-my-1.5 -mr-1.5 rounded-full p-2.5 text-muted hover:bg-white/10 hover:text-fg">
               <X className="size-4" />
             </button>
           </div>
+          {state?.mode === "fixed" && <Benchmark state={state} />}
           <RigDetails state={state} />
           {state && <Diagnostics state={state} layers={layers} onChange={setLayers} />}
         </aside>
@@ -273,13 +297,14 @@ export function SpaceView() {
 /** Switching modes throws the current model away, so it is asked first. Fixed
  * mode can only start once all three cameras are calibrated. */
 function ModeDialog({ to, rig, onClose }: { to: Mode | null; rig: ReturnType<typeof useRig>; onClose: () => void }) {
+  const [sync, setSync] = useState<import("@/types").SyncMode>("best");
   const cameras = rigCameras(rig.status);
   const ready = rigReady(rig.status);
   const problem = rig.error ? pauseReason(rig.error, rig.status) : null;
   async function confirm() {
     const done =
       to === "fixed"
-        ? await rig.run("start", { height: savedHeight(rig.status) ?? 0 })
+        ? await rig.run("start", { sync, height: savedHeight(rig.status) ?? 0 })
         : await rig.run("handheld");
     if (done) onClose();
   }
@@ -306,6 +331,7 @@ function ModeDialog({ to, rig, onClose }: { to: Mode | null; rig: ReturnType<typ
                 <Spinner className="size-3" /> Checking the cameras…
               </p>
             )}
+            <SyncChoice value={sync} change={setSync} />
             {rig.status && !ready && <p>These cameras need calibrating first.</p>}
           </>
         ) : (
@@ -363,6 +389,7 @@ function RigStrip({ state, rig }: { state: SpaceState; rig: RigStatus | null }) 
             ? "success"
             : "neutral";
   const recalibrate = paused && /moved|changed|recalibrate/i.test(paused.text);
+  const drifted = live ? driftNotes(state.cameras) : [];
   return (
     <div className="pointer-events-auto mt-2 max-w-sm space-y-1 text-xs">
       <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -373,6 +400,11 @@ function RigStrip({ state, rig }: { state: SpaceState; rig: RigStatus | null }) 
           </span>
         ))}
       </p>
+      {drifted.map((note) => (
+        <p key={note} className="text-muted">
+          {note}.
+        </p>
+      ))}
       {paused && (
         <p className="text-warning/90">
           {paused.cameras.length ? `${paused.cameras.join(" / ")}: ` : ""}
@@ -406,11 +438,11 @@ function Finding({
   onShow: () => void;
   onClose: () => void;
 }) {
-  const online = !camera || state?.cameras.some((c) => c.device_id === camera);
+  const online = state?.status !== "no_cameras" && (!camera || !!state?.cameras.some((c) => c.device_id === camera));
   const text = target
     ? target.visible
-      ? `Your ${name}: in view now`
-      : `Your ${name}: last seen here`
+      ? `Your ${name}: ${standsOn(target).toLowerCase() || "in view now"}`
+      : `Your ${name}: last seen ${standsOn(target).toLowerCase() || "here"}`
     : state?.status === "no_cameras" || (state?.status === "live" && !online)
       ? `The camera that saw your ${name} is offline. Start it to see the place here.`
       : state?.status === "live"
@@ -423,6 +455,11 @@ function Finding({
     >
       <Search className="size-3.5 shrink-0 text-accent" />
       <span className="min-w-0 flex-1">{text}</span>
+      {!target && !online && (
+        <Link href={`/search?q=${encodeURIComponent(name)}`} className="shrink-0 rounded px-1.5 py-1 text-accent hover:bg-white/10">
+          See the picture
+        </Link>
+      )}
       {target && (
         <button type="button" onClick={onShow} className="shrink-0 rounded px-1.5 py-1 text-accent hover:bg-white/10">
           Show
@@ -473,7 +510,7 @@ function StatusLine({ state, reconnecting }: { state: SpaceState | null; reconne
         <span
           className="text-subtle max-md:hidden"
           title={
-            state.mode === "fixed" ? "Measured camera poses. Depth anchored at the board only." : state.scale_source === "objects"
+            state.mode === "fixed" ? (state.scale_source === "landmarks" ? "Experimental background reference scale." : "Measured camera poses. Depth anchored at the board.") : state.scale_source === "objects"
               ? `Sizes are estimated from ${state.scale_references} sightings of things with a known size, like laptops and mugs.`
               : "Nothing with a known size is in view yet, so distances are a guess."
           }
@@ -644,8 +681,8 @@ function Details({ object: o, names, onClose }: { object: SpaceObject; names: Ma
   return (
     <div className="animate-fade-in absolute inset-x-4 bottom-4 rounded-2xl bg-bar p-4 text-xs ring-1 ring-border backdrop-blur-xl md:left-auto md:right-6 md:bottom-6 md:w-72">
       <div className="flex items-start justify-between gap-2">
-        <p className="text-base font-semibold">{titleCase(o.name)}</p>
-        <button type="button" onClick={onClose} aria-label="Close details" className="rounded p-1 text-muted hover:bg-white/10 hover:text-fg">
+        <p className="min-w-0 text-base font-semibold wrap-break-word">{titleCase(o.name)}</p>
+        <button type="button" onClick={onClose} aria-label="Close details" className="-my-2 -mr-2 rounded-full p-2.5 text-muted hover:bg-white/10 hover:text-fg">
           <X className="size-3.5" />
         </button>
       </div>
@@ -660,8 +697,11 @@ function Details({ object: o, names, onClose }: { object: SpaceObject; names: Ma
         <dd>about {o.kind === "person" ? `${cm(o.size[1])} cm tall` : `${o.size.map(cm).join(" × ")} cm`}</dd>
         {o.kind === "item" && (
           <>
-            <dt className="text-subtle">Height</dt>
-            <dd>about {cm(o.position[1])} cm above the floor</dd>
+            <dt className="text-subtle">Where</dt>
+            <dd>
+              {standsOn(o)}
+              {o.position[1] > 0.02 && ` about ${cm(o.position[1])} cm above the floor`}
+            </dd>
           </>
         )}
       </dl>

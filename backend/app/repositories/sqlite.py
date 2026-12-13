@@ -19,6 +19,15 @@ from app.repositories.base import Row
 logger = logging.getLogger(__name__)
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS camera_landmarks (
+    user_id TEXT NOT NULL, environment_id TEXT NOT NULL, metadata TEXT NOT NULL,
+    PRIMARY KEY(user_id, environment_id)
+);
+CREATE TABLE IF NOT EXISTS camera_drafts (
+    user_id TEXT NOT NULL, environment_id TEXT NOT NULL,
+    revision INTEGER NOT NULL, metadata TEXT NOT NULL,
+    PRIMARY KEY(user_id, environment_id)
+);
 CREATE TABLE IF NOT EXISTS camera_calibrations (
     user_id TEXT NOT NULL,
     environment_id TEXT NOT NULL,
@@ -136,7 +145,7 @@ CREATE TABLE IF NOT EXISTS watchlist (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_watchlist_user_name ON watchlist (user_id, lower(name));
 
--- Free trial start per account (3 days of Pro by default, then a paid plan).
+-- Free trial start per account (3 days of Business by default, then a paid plan).
 CREATE TABLE IF NOT EXISTS account_trials (
     user_id TEXT PRIMARY KEY,
     started_at TEXT NOT NULL

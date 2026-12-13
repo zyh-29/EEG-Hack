@@ -1,8 +1,8 @@
 """The live 3D space: cameras in, one shared model of the surroundings out.
 
 Runs only while someone has the Space page open (the page polls `state`, which
-keeps the loop alive); otherwise it costs nothing. Unless explicitly recording in local development, everything stays in memory:
-no images, maps or people are stored.
+keeps the loop alive); otherwise it costs nothing. Space stores numerical calibration and opt-in background references.
+Raw Space recording needs explicit local development opt-in.
 
 Each round:
   1. newest image from every online camera
@@ -23,7 +23,6 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
 
 import numpy as np
 from PIL import Image
@@ -70,13 +69,14 @@ from app.services.space.objects import (
 )
 from app.services.space.outlines import Outliner
 from app.services.space.shelves import TRUSTED_STATES, panel
+from app.services.space.support import FloorMemory
 from app.services.vision_service import VisionService
-from app.utils.spatial import iou
+from app.utils.spatial import containment, iou
+from app.schemas.observations import BoundingBox
 from app.services.watch_service import LIVE_VIEWER_SECONDS, LiveImage, WatchService
 from app.services.space.recording import Recorder
+from app.services.space.benchmark import Experiment, measure
 
-if TYPE_CHECKING:
-    from app.services.space.rig import RigDraft
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +106,7 @@ SCENE_CLASSES = (
     "soda can=soda can|drink can,box=cardboard box,lamp,teddy bear"
 )
 SCENE_CONFIDENCE = 0.35
+CLOSEUP_SHARE = 0.6  # of the picture's long side: two overlapping windows cover it
 UNOUTLINED = {"person", "table"}  # people stay plain figures; tables come from the scan
 
 
@@ -120,6 +121,7 @@ class Session:
     votes: deque = field(default_factory=lambda: deque(maxlen=SCALE_VOTES))
     scale_references: int = 0
     table_tops: deque = field(default_factory=lambda: deque(maxlen=12))
+    floor: FloorMemory = field(default_factory=FloorMemory)
     above_floor: float = 0.0  # height of the lowest visible surface over the real floor
     viewer_until: float = 0.0
     task: asyncio.Task | None = None
@@ -128,6 +130,7 @@ class Session:
     mapped_by: set[str] = field(default_factory=set)  # cameras placed on this map at some point
     detecting: asyncio.Task | None = None  # objects being looked for, in frames already mapped
     detected_at: float = -1e9
+    closeups: dict[str, int] = field(default_factory=dict)  # device -> half of the picture looked at up close last
     poses: dict = field(default_factory=dict)  # (device, seq) -> placement of that frame
     people: dict = field(default_factory=dict)  # device -> (time, person boxes)
     shelves: list[ShelfOut] = field(default_factory=list)
@@ -151,7 +154,14 @@ class Session:
     triangles: dict[str, int] = field(default_factory=dict)
     recorder: Recorder | None = None
     environment: str | None = None
-    draft: RigDraft | None = None
+    sync_mode: str = "best"
+    experiment: Experiment | None = None
+    timing: dict = field(default_factory=dict)
+    published_timing: dict = field(default_factory=dict)
+    solves: deque = field(default_factory=lambda: deque(maxlen=120))
+    last_good: float | None = None
+    verified_key: tuple | None = None
+    last_group_at: float | None = None
     calibration_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -164,6 +174,7 @@ class SpaceService:
         model: GeometryModel | None,
         recognizer: ItemRecognizer | None = None,
         outliner: Outliner | None = None,
+        reference_repo=None,
     ) -> None:
         self.settings = settings
         self.watch = watch
@@ -171,6 +182,7 @@ class SpaceService:
         self.model = model
         self.recognizer = recognizer
         self.outliner = outliner
+        self.reference_repo = reference_repo
         self.list_shelves: Callable[[str], list[ShelfOut]] | None = None  # from Inventory
         self._sessions: dict[str, Session] = {}
         self._record = (settings.space_record_rounds if settings and settings.app_env == "development"
@@ -195,8 +207,16 @@ class SpaceService:
         objects, tables = arrange([t for t in s.tracks if worth_showing(t)], s.layout)
         cameras = self._diagnostics(user_id, s)
         supports = _layout_out(s.layout, s.layout.slabs)
+        timing = None
+        if s.environment:
+            recent = [t for t in s.solves if now-t <= 30]
+            timing = dict(s.published_timing, mode=s.sync_mode,
+                          fps=(len(recent)-1)/(now-recent[0]) if len(recent)>1 else 0,
+                          last_valid_age_s=now-s.last_good if s.last_good else None)
         return SpaceState(
-            mode="fixed" if s.environment else "handheld", environment_id=s.environment,
+            experiment=s.experiment.summary() if s.experiment else None,
+            distances=measure(s.map.profiles, {}) if s.environment else None,
+            timing=timing, mode="fixed" if s.environment else "handheld", environment_id=s.environment,
             scale_factor=s.frame.scale if s.frame else None,
             scale_objects=s.scale_objects,
             floor_level=float(-s.frame.translation[1] / s.frame.scale) if s.frame else None,
@@ -207,7 +227,7 @@ class SpaceService:
             status=s.status,  # type: ignore[arg-type]
             message=s.message,
             map_version=s.map_version,
-            scale_source="board" if s.environment else "objects" if s.scale_references else "assumed",
+            scale_source="landmarks" if s.environment and "landmarks" in s.map.sources.values() else "board" if s.environment else "objects" if s.scale_references else "assumed",
             scale_references=s.scale_references,
             update_ms=s.update_ms,
             cameras=cameras,
@@ -268,7 +288,7 @@ class SpaceService:
         s = self._sessions.get(user_id)
         if s is not None:
             if s.environment:
-                self.switch_mode(user_id, s.environment, s.map.profiles)
+                self.switch_mode(user_id, s.environment, s.map.profiles, s.sync_mode)
             else:
                 self._restart(s)
 
@@ -295,7 +315,7 @@ class SpaceService:
                 self._record = 0  # one bounded session per backend start
         return s
 
-    def switch_mode(self, user_id: str, environment=None, profiles=None):
+    def switch_mode(self, user_id: str, environment=None, profiles=None, sync_mode=None):
         # Never let an old worker publish into a different coordinate system.
         old = self._session(user_id)
         if old.task:
@@ -303,10 +323,15 @@ class SpaceService:
         if environment:
             from app.services.space.fixed_map import FixedMap
             mapping = FixedMap(self.model, profiles)
+            if self.settings.rig_marker_free:
+                from app.services.space.landmarks import References
+                mapping.references = References(profiles, self.reference_repo, user_id, environment)
+            if hasattr(self.watch, "rig_pool"):
+                self.watch.rig_pool.bind(user_id, profiles)
         else:
             mapping = SpaceMap(self.model)
         self._sessions[user_id] = Session(
-            mapping, environment=environment, draft=old.draft, layout=Layout(fixed=bool(environment)),
+            mapping, environment=environment, sync_mode=sync_mode or self.settings.rig_sync, layout=Layout(fixed=bool(environment)),
             calibration_lock=old.calibration_lock, map_version=old.map_version+1, recorder=old.recorder,
         )
 
@@ -317,6 +342,7 @@ class SpaceService:
         s.frame = s.origin = s.forward = None
         s.votes.clear()
         s.table_tops.clear()
+        s.floor.clear()
         s.above_floor = 0.0
         s.scale_references, s.last_map_at, s.map_dirty = 0, 0.0, False
         s.map_bytes, s.map_version, s.coverage = b"", s.map_version + 1, None
@@ -375,8 +401,23 @@ class SpaceService:
                 await self._fixed_round(user_id, s)
                 s.error_count = 0
             except ValueError as exc:
+                s.verified_key = None
                 s.status, s.message = "searching", str(exc)
                 s.cameras, s.tracks = [], []
+                if s.timing.get("started") and not s.timing.get("completed"):
+                    s.timing["completed"] = datetime.now(UTC).isoformat()
+                    s.update_ms = None
+                if s.experiment:
+                    s.experiment.sample(s, s.message)
+            except Exception:
+                s.verified_key = None
+                if s.experiment:
+                    s.experiment.sample(s, "Unexpected reconstruction failure")
+                raise
+            finally:
+                # The UI polls while detection is running. Publish a group's
+                # timings together with its results, never over the preceding group.
+                s.published_timing = dict(s.timing)
             return
         live = self.watch.live_images(user_id)[:MAX_CAMERAS]
         if not live:
@@ -430,20 +471,65 @@ class SpaceService:
         from app.services.space.fixed_map import rectify
         from app.services.space.rig import validate_group
 
-        live = self.watch.rig_images(user_id, s.environment)
+        if hasattr(self.watch, "rig_pool"):
+            live, info = self.watch.rig_pool.select(user_id, s.environment, s.map.profiles, s.sync_mode)
+            if not live:
+                s.timing.update(buffers=info["buffers"], missing=info["missing"], waiting=info.get("warning"))
+                if info.get("warning"):
+                    s.timing["rejected"] = info
+                    raise ValueError(info["warning"])
+                if s.last_group_at is None or time.monotonic()-s.last_group_at > self.settings.rig_max_age_ms/1000:
+                    s.timing["rejected"] = info
+                    s.timing["waiting"] = "Waiting for fresh frames from " + ", ".join(info["missing"])
+                    raise ValueError(s.timing["waiting"])
+                return
+            s.timing = info
+        else:  # offline sources without a Watch registry
+            live = self.watch.rig_images(user_id, s.environment)
         validate_group(live, s.environment)
-        if any(s.last_seq.get(c.device_id) == c.seq for c in live):
+        if not hasattr(self.watch, "rig_pool") and any(s.last_seq.get(c.device_id) == c.seq for c in live):
             return
         s.last_seq = {c.device_id: c.seq for c in live}
-        started = time.monotonic()
+        from app.services.space.performance import report, signature
+        started, cpu = time.monotonic(), time.process_time()
+        s.timing["started"] = datetime.now(UTC).isoformat()
+        consecutive = s.last_group_at is not None and started-s.last_group_at <= self.settings.rig_max_age_ms/1000
+        s.last_group_at = started
+        refs = s.map.references
+        reusable = (self.settings.rig_reuse and not s.recorder and (not refs or refs.rows and not refs.moves)
+                    and all(c.source.capture_session_id for c in live))
+        key = await asyncio.to_thread(signature, s, live) if reusable else None
+        if (key and consecutive and s.verified_key == key and s.last_good is not None
+                and started-s.last_good < self.settings.rig_verify_s):
+            s.timing["warning"] = "Identical frames · holding last verified geometry"
+            if refs:
+                s.timing["references"] = dict(refs.status)
+            report(s, started, cpu, {}, reused=True)
+            s.timing["completed"] = datetime.now(UTC).isoformat()
+            if s.experiment:
+                s.experiment.sample(s)
+            return
+        s.verified_key = None
+        decode = time.monotonic()
         corrected = await asyncio.to_thread(rectify, live, s.map.profiles, s.environment)
+        detect = time.monotonic()
         detections = [await self._detect(user_id, c) for c in corrected]
+        solve = time.monotonic()
         s.cameras, s.tracks, placed = await asyncio.to_thread(self.solve_together, s, corrected, detections)
-        s.update_ms = round(1000 * (time.monotonic() - started), 1)
+        report(s, started, cpu, dict(rectify_ms=(detect-decode)*1000, detection_ms=(solve-detect)*1000,
+               depth_ms=s.map.depth_ms, fusion_ms=max(0.,(time.monotonic()-solve)*1000-s.map.depth_ms)))
+        s.timing["completed"] = datetime.now(UTC).isoformat()
         if placed:
+            s.verified_key = key
+            s.last_good = time.monotonic()
+            s.solves.append(s.last_good)
             s.status, s.message = "live", ""
         else:
             s.status, s.message = "searching", "Not enough reliable depth to build a surface."
+        recent = [t for t in s.solves if time.monotonic()-t <= 30]
+        s.timing["fps"] = (len(recent)-1)/(recent[-1]-recent[0]) if len(recent)>1 and recent[-1]>recent[0] else 0
+        if s.experiment:
+            s.experiment.sample(s, None if placed else s.message)
 
     def solve_together(self, s: Session, live: list[LiveImage], detections: list[list[DetectedObject]]):
         """Map and objects from the same frames, in that order: fixed rigs (which
@@ -452,7 +538,7 @@ class SpaceService:
         for c, found in zip(live, detections, strict=True):
             s.people[c.device_id] = (now, _people_boxes(found))
         try:
-            mapped = self._map(s, live)
+            mapped = self._map(s, live, detections) if s.environment else self._map(s, live)
         except ValueError as exc:
             if s.environment and s.recorder:
                 failed = [_camera_out(c, None, None) for c in live]
@@ -462,11 +548,21 @@ class SpaceService:
 
     async def _detect(self, user_id: str, camera: LiveImage) -> list[DetectedObject]:
         found = await self.vision.detect_objects(camera.image.data)
+        found = add_small_things(found, *await self._closeup(user_id, camera))
         if self.recognizer is not None:
             found = await self.recognizer.refine(user_id, camera.image.data, found)
         if self.outliner is not None and self._time_to_outline(user_id, camera):
             await asyncio.to_thread(self._outline, camera, found)
         return found
+
+    async def _closeup(self, user_id: str, camera: LiveImage) -> tuple[list[DetectedObject], BoundingBox]:
+        """A second look at one half of the picture, enlarged. The detector shrinks
+        each picture, so keys or a phone across the room are a few pixels there.
+        The halves take turns: the tracker remembers what the other one showed."""
+        s = self._session(user_id)
+        half = s.closeups[camera.device_id] = 1 - s.closeups.get(camera.device_id, 1)
+        window = closeup_window(camera.image.width, camera.image.height, half)
+        return await self.vision.detect_window(camera.image.data, window), window
 
     def _time_to_outline(self, user_id: str, camera: LiveImage) -> bool:
         s, now = self._sessions.get(user_id), time.monotonic()
@@ -486,7 +582,7 @@ class SpaceService:
             for d, mask in zip(things, self.outliner.outline(_picture(camera), [d.bounding_box for d in things]), strict=False):
                 d.mask = mask
 
-    def _map(self, s: Session, live: list[LiveImage]):
+    def _map(self, s: Session, live: list[LiveImage], detections=None):
         """Place the cameras and grow the map; runs in a worker thread."""
         now = time.monotonic()
         images = []
@@ -495,8 +591,15 @@ class SpaceService:
                 rgb = img.convert("RGB")
             seen, people = s.people.get(c.device_id, (-1e9, []))
             images.append(CameraImage(c.device_id, rgb, people if now - seen < PEOPLE_SECONDS else []))
+        if detections and self.settings.rig_marker_free:
+            for image, found in zip(images, detections, strict=True):
+                image.exclusions = [(b.x,b.y,b.width,b.height) for d in found if (b := d.bounding_box)]
         space_map = s.map
-        result = space_map.update(images)
+        try:
+            result = space_map.update(images)
+        finally:
+            if getattr(space_map, "references", None):
+                s.timing["references"] = dict(space_map.references.status)
         s.map_dirty |= result.map_changed
         for c in live:
             if (p := result.placed.get(c.device_id)) is not None:
@@ -547,28 +650,45 @@ class SpaceService:
                 t.visible, t.cameras = False, set()
         elif detected is not None and s.frame is not None:
             looked: dict[str, View] = {}
-            per_camera, observations = [], []
+            per_camera, observations, masks = [], [], {}
             for c, found in zip(seen_live, kept, strict=True):
                 p = s.poses.get((c.device_id, c.seq))
                 if p is None:
                     continue
                 view = looked[c.device_id] = view_of(p)
                 lifted = [(x, d.bounding_box, view) for d in found if (x := lift(d, view, c.device_id)) is not None]
+                if s.environment and self.settings.rig_multiview:
+                    by_box = {id(d.bounding_box): d for d in found}
+                    for x, box, _ in lifted:
+                        x.identity_score = by_box[id(box)].identity_score
+                        masks[id(box)] = by_box[id(box)].mask
                 per_camera.append([x for x, _, _ in lifted])
                 observations += lifted
                 _add_looks(_picture(c), found, lifted)
-            if s.environment:
-                refine_centers(observations)
-            else:
+            if not s.environment:
                 self._check_floor(s, per_camera)
             if looked:
-                seen = merge_sightings(per_camera)
+                if s.environment and self.settings.rig_multiview:
+                    from app.services.space.multiview import associate
+                    bound = s.timing.get("upper_ms")
+                    if bound is not None and bound <= self.settings.rig_good_ms:
+                        error = max(m["pose_error_px"] for m in space_map.metrics.values())
+                        seen, s.timing["geometry"] = associate(observations, tracker.tracks, bound, error, masks)
+                    else:
+                        s.timing["geometry"] = dict(matches=[], reasons={"uncertain sync": 1})
+                        seen = merge_sightings(per_camera)
+                else:
+                    if s.environment:
+                        refine_centers(observations)
+                    seen = merge_sightings(per_camera)
                 face_tables(seen)
                 tracks = tracker.update(seen, list(looked.values()), now)
         cameras = [_camera_out(c, views.get(c.device_id), result.placed.get(c.device_id)) for c in live]
         for camera in cameras:
             if s.environment:
-                camera.calibration = "board verified"
+                camera.calibration = space_map.sources.get(camera.device_id, "board verified")
+                if note := space_map.notes.get(camera.device_id):  # e.g. "slightly moved, calibration kept"
+                    camera.calibration += f" · {note}"
                 for name, value in space_map.metrics[camera.device_id].items():
                     setattr(camera, name, value)
             camera.alignment_error = space_map.alignment.get(camera.device_id)
@@ -649,7 +769,8 @@ class SpaceService:
         level = floor_height(upright, surface.triangles)
         level = floor_level(upright[:, 1]) if level is None else level
         shift = -scale * (rotation @ s.origin)
-        shift[1] = s.above_floor - level
+        # The level is remembered relative to the origin, the one point that stays put.
+        shift[1] = s.above_floor + shift[1] - s.floor.settle(level + shift[1])
         frame = Similarity(scale, rotation, shift)
         if s.frame is not None:
             tracker.transform(s.frame.inverse().then(frame))
@@ -666,6 +787,42 @@ class SpaceService:
         s.map_bytes = pack_surface(placed)
         s.scan, s.tints = placed, {}
         s.map_version += 1
+
+
+def closeup_window(width: int, height: int, half: int) -> BoundingBox:
+    start = half * (1 - CLOSEUP_SHARE)
+    if height > width:
+        return BoundingBox(x=0, y=start, width=1, height=CLOSEUP_SHARE)
+    return BoundingBox(x=start, y=0, width=CLOSEUP_SHARE, height=1)
+
+
+def add_small_things(found: list[DetectedObject], close: list[DetectedObject], window: BoundingBox) -> list[DetectedObject]:
+    """Both looks together. Only whole items are taken from the close-up: big things
+    are better judged in the full picture, and one cut by the window's edge has the
+    wrong size."""
+    out = list(found)
+    for d in close:
+        b = d.bounding_box
+        if b is None or d.name == "person" or d.name in FURNITURE:
+            continue
+        cut = any(
+            abs(side - edge) < 0.005 and 0.005 < edge < 0.995
+            for side, edge in (
+                (b.x, window.x), (b.y, window.y),
+                (b.x + b.width, window.x + window.width), (b.y + b.height, window.y + window.height),
+            )
+        )  # fmt: skip
+        if cut or max(b.width, b.height) > 0.35:
+            continue
+        twin = next((
+            i for i, o in enumerate(out)
+            if o.name == d.name and o.bounding_box and (iou(o.bounding_box, b) > 0.3 or containment(b, o.bounding_box) > 0.75)
+        ), None)  # fmt: skip
+        if twin is None:
+            out.append(d)
+        elif d.confidence > out[twin].confidence:
+            out[twin] = d
+    return out
 
 
 def _people_boxes(found: list[DetectedObject]) -> list[tuple[float, float, float, float]]:
@@ -764,7 +921,7 @@ def _layout_out(layout: Layout, tables: list[Slab]) -> SpaceLayout | None:
     for t in tables:
         x, z = point(*(t.lo + t.hi) / 2)
         size = (round(float(t.hi[0] - t.lo[0]), 3), round(t.height, 3), round(float(t.hi[1] - t.lo[1]), 3))
-        out.tables.append(SpaceTable(id=t.id, position=(x, 0.0, z), size=size, yaw=out.yaw))
+        out.tables.append(SpaceTable(id=t.id, position=(x, 0.0, z), size=size, yaw=out.yaw, inferred=t.inferred))
     return out
 
 
@@ -842,10 +999,12 @@ def _object_out(t, now: float, tint: str | None = None) -> SpaceObject:
         yaw=round(float(t.yaw), 3),
         velocity=_vec(t.velocity if t.visible else np.zeros(3)),
         confidence=round(min(1.0, t.confidence), 3),
+        spatial_score=t.spatial_score if t.visible else None,
         visible=visible,
         cameras=sorted(t.cameras or t.seen_by) if visible else [],
         seconds_since_seen=round(max(0.0, now - t.last_seen), 1),
         color=None if t.kind == "person" else tint or hex_color(t.color),
         paint=t.paint_version if t.paint is not None else 0,
         paint_face=t.paint.face if t.paint is not None else None,
+        on=t.on,
     )

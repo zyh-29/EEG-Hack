@@ -102,9 +102,18 @@ export interface SearchResponse {
   answer: string;
   object_id: string | null;
   object_name: string | null;
+  /** The sighting the answer is based on. */
+  observation_id: string | null;
   last_seen: string | null;
   location: string | null;
+  /** The named place alone, without the position in the picture. */
+  place: string | null;
+  nearby: string[];
+  /** The camera that took the picture, even when it is off now. */
+  camera_name: string | null;
   confidence: number | null;
+  /** A weak detection nobody confirmed yet. */
+  uncertain: boolean;
   frame_id: string | null;
   image_url: string | null;
   bounding_box: BoundingBox | null;
@@ -245,6 +254,9 @@ export interface FrameSource {
 
 /** Multipart text fields emitted by the browser capture loop. */
 export interface CaptureMetadata {
+  clock_rtt_ms?: string;
+  clock_offset_ms?: string;
+  clock_uncertainty_ms?: string;
   capture_session_id: string;
   frame_sequence: string;
   captured_at: string;
@@ -322,7 +334,7 @@ export interface CameraList {
 
 // --- Membership plans (Whop) -------------------------------------------------
 
-/** trial = the free Pro-level trial every new account gets; home/pro = paid monthly plans. */
+/** trial = the free Business-level trial every new account gets; home/pro = paid monthly plans. */
 export type TierId = "trial" | "home" | "pro";
 export type PaidTier = Exclude<TierId, "trial">;
 export type AccessState = "trial" | "active" | "locked";
@@ -425,6 +437,8 @@ export interface SpaceObject {
   /** Version of its picture; 0 or missing: none. */
   paint?: number;
   paint_face?: "top" | "front" | null;
+  /** What it stands on: floor, table, bookshelf..., wall, hand, or surface (not recognized). */
+  on?: string | null;
 }
 
 /** The tidy room read out of the scan: what the "Model" view draws. */
@@ -436,7 +450,7 @@ export interface SpaceLayout {
   floor_size: [number, number];
   walls: { id: number; start: [number, number]; end: [number, number] }[];
   /** Tabletops no detected table accounts for. */
-  tables: { id: number; position: Vec3; size: Vec3; yaw: number; color?: string | null }[];
+  tables: { id: number; position: Vec3; size: Vec3; yaw: number; color?: string | null; inferred?: boolean }[];
 }
 
 /** Which directions around the room's middle have been scanned. */
@@ -467,19 +481,47 @@ export interface SpaceShelf {
   corners: [Vec3, Vec3, Vec3, Vec3];
 }
 
-export type RigAction = "status" | "lens" | "reset_lens" | "pose" | "start" | "handheld";
+export type RigAction = "resume" | "save" | "restart" | "discard" | "status" | "lens" | "reset_lens" | "pose" | "start" | "handheld";
 
 export interface RigStatus {
+  revision: number;
+  draft_id?: string | null;
+  updated?: string | null;
+  draft_error?: string | null;
+  height?: number | null;
   environment: string;
   rounds: number;
   cameras: {
-    device: string; role: string; size: number[]; samples: number; mismatch: boolean;
+    device: string; role: string; version?: string; size: number[]; samples: number; mismatch: boolean;
     lens: { k: number[][]; rms_px: number; distortion: number[] } | null;
     pose: { c2w: number[][]; worst_px: number; height: number } | null;
   }[];
 }
 
+export type SyncMode = "best" | "synchronized" | "strict";
+export interface RigTiming {
+  upload_Bps?: number;
+  performance?: {reused:boolean; process_cpu_pct:number; process_peak_mib?:number; gpu_pct?:number; buffer_bytes:number;
+    rectify_ms?:number; detection_ms?:number; depth_ms?:number; fusion_ms?:number; end_to_end_ms?:number};
+  references?: Record<string,{state:string; points?:number; inliers?:number; held_out_px?:number; rotation_deg?:number; translation_m?:number; reason?:string}>;
+  geometry?: {matches: {name:string; views:number; points:number; score:number; initial_px:number; final_px:number; rejected:number; angle_deg:number; depth_delta_m:number}[]; reasons:Record<string, number>; unmatched?:number};
+  mode: SyncMode; fps: number; last_valid_age_s: number | null; quality?: string;
+  capture_skew_ms?: number; receipt_skew_ms?: number; upper_ms?: number;
+  group_id?: string; capacity?: number; warning?: string; waiting?: string; missing?: string[];
+  rejected?: { capture_skew_ms?: number; receipt_skew_ms?: number; upper_ms?: number };
+  buffers?: Record<string, {role: string; count: number; dropped: number; bytes: number}>;
+  frames?: Record<string, {session?: string; seq: number; age_ms: number; offset_ms?: number; uncertainty_ms?: number;
+    transport_ms?: number; rtt_ms?: number; version: string; bytes: number; role: string}>;
+}
+export interface Distances {
+  pairs: Record<string, {m: number; cm: number; signed_m: number | null; abs_m: number | null; relative_pct: number | null}>;
+  n: number; mae_m: number | null; rmse_m: number | null; max_m: number | null;
+}
 export interface SpaceState {
+  distances?: Distances;
+  experiment?: { experiment_id: string; samples: number; limit: number; ended?: string; distances: Distances;
+    mean_error_m?: number; mean_step_m?: number; duplicate_rate?: number };
+  timing?: RigTiming | null;
   mode?: string;
   environment_id?: string | null;
   scale_factor?: number | null;
@@ -493,7 +535,7 @@ export interface SpaceState {
   status: "off" | "loading" | "no_cameras" | "searching" | "live" | "error";
   message: string;
   map_version: number;
-  scale_source: "objects" | "assumed" | "board";
+  scale_source: "objects" | "assumed" | "board" | "landmarks";
   scale_references: number;
   update_ms: number | null;
   cameras: SpaceCamera[];

@@ -31,6 +31,10 @@ class FrameSource(CameraSpatialConfig):
     frame_height: int
     screen_angle_deg: int | None = None
     rig_config: str | None = None
+    clock_offset_ms: float | None = None
+    clock_uncertainty_ms: float | None = None
+    clock_rtt_ms: float | None = None
+    group_id: str | None = None
 
 
 class ChangeEvent(BaseModel):

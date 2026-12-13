@@ -9,6 +9,8 @@ export type { AppMode, BusinessType };
 
 export interface AppModeValue {
   mode: AppMode;
+  /** False until the saved choice is known (while prerendering, `mode` is only a guess). */
+  ready: boolean;
   /** Null at home. */
   businessType: BusinessType | null;
   /** The business's name, when signed in and one was given. */
@@ -28,6 +30,8 @@ function subscribe(onChange: () => void) {
     window.removeEventListener("storage", onStorage);
   };
 }
+
+const never = () => () => undefined;
 
 const read = () => {
   try {
@@ -52,6 +56,7 @@ function parse(raw: string): { use: AppMode; businessType: BusinessType } {
 export function useAppMode(): AppModeValue {
   const { enabled, email, profile } = useAuth();
   const raw = useSyncExternalStore(subscribe, read, () => "");
+  const ready = useSyncExternalStore(never, () => true, () => false);
   const signedIn = enabled && email !== null && !!supabase;
   const saved = signedIn ? profile : parse(raw);
 
@@ -75,6 +80,7 @@ export function useAppMode(): AppModeValue {
   const business = saved.use === "business";
   return {
     mode: saved.use,
+    ready,
     businessType: business ? saved.businessType : null,
     businessName: business && signedIn && profile.storeName ? profile.storeName : null,
     setMode,

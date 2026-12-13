@@ -10,7 +10,7 @@ import type { Observation } from "@/types";
  * "This is my …": relabel a sighting the detector got wrong. The crop is also
  * kept as a reference photo, so Recall recognizes the item next time.
  */
-export function FixLabel({ observation, onFixed }: { observation: Observation; onFixed: () => Promise<void> }) {
+export function FixLabel({ observation, onFixed }: { observation: Pick<Observation, "id" | "object_name">; onFixed: () => Promise<void> }) {
   const [name, setName] = useState("");
   const [known, setKnown] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
@@ -49,7 +49,7 @@ export function FixLabel({ observation, onFixed }: { observation: Observation; o
   return (
     <form onSubmit={submit} className="space-y-2 rounded-xl bg-fill p-4">
       <p className="flex items-center gap-1.5 text-xs text-muted">
-        <Tag className="size-3.5" />
+        <Tag className="size-3.5 shrink-0" />
         Wrong label? This &ldquo;{observation.object_name}&rdquo; is actually my…
       </p>
       <div className="flex gap-2">

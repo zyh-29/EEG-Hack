@@ -83,7 +83,7 @@ def test_empty_scan_is_harmless():
     layout = Layout()
     layout.update(Surface(np.zeros((0, 3)), np.zeros((0, 3), np.uint8), np.zeros((0, 3), int)))
     objects, tables = arrange([track(1, "mug", "item", [0, 0.8, 0], [0.1, 0.1, 0.1])], layout)
-    assert len(objects) == 1 and not tables
+    assert len(objects) == 1 and [t.inferred for t in tables] == [True]  # only the stand under the mug
 
 
 def test_best_rectangle():

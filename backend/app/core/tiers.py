@@ -1,11 +1,11 @@
 """Membership plans and what each one unlocks.
 
-Every account starts with a free trial at the Pro level (TRIAL_DAYS, 3 by
+Every account starts with a free trial at the Business level (TRIAL_DAYS, 3 by
 default, no card). After that the app is locked until the user buys one of
 two monthly plans on Whop:
 
-  Home  $9.99/mo    unlimited, every feature except theft detection and guide-me
-  Pro   $199.99/mo  everything in Home, plus theft detection, guide-me and suggestions (shops)
+  Home      $9.99/mo    unlimited, every feature except theft detection and guide-me
+  Business  $199.99/mo  everything in Home, plus theft detection, guide-me and suggestions (shops)
 """
 
 from __future__ import annotations
@@ -71,9 +71,9 @@ def build_tiers(s: Settings) -> dict[TierId, Tier]:
     trial_len = f"{days:g} day{'s' if days != 1 else ''}"
     return {
         "trial": Tier(
-            id="trial", level=0, name="Pro trial", tagline=f"Free for {trial_len}, no card needed",
+            id="trial", level=0, name="Free trial", tagline=f"{trial_len}, no card needed",
             price_monthly="$0", features=PRO_FEATURES,
-            highlights=(f"Everything in Pro for {trial_len}", "Then pick Home or Pro to keep going"),
+            highlights=(f"Everything in Business for {trial_len}", "Then pick Home or Business to keep going"),
         ),
         "home": Tier(
             id="home", level=1, name="Home", tagline="For your home",
@@ -81,7 +81,7 @@ def build_tiers(s: Settings) -> dict[TierId, Tier]:
             highlights=common,
         ),
         "pro": Tier(
-            id="pro", level=2, name="Pro", tagline="For shops",
+            id="pro", level=2, name="Business", tagline="For stores and warehouses",
             price_monthly=s.tier_pro_price_monthly or None, features=PRO_FEATURES,
             highlights=("Everything in Home", *(_label(f) for f in FEATURES if f in PRO_ONLY)),
         ),

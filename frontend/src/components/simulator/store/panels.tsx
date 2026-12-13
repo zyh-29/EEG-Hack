@@ -1,14 +1,15 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { BellOff, Camera as CameraIcon, Check, PackageX, ShieldAlert, Trash2, X } from "lucide-react";
+import Link from "next/link";
+import { BellOff, Camera as CameraIcon, ExternalLink, Navigation, PackageX, ShieldAlert, Trash2, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/cn";
-import { clockLabel, type AisleStat, type ConcealmentEvent } from "./engine";
-import { aisleCode, aisleName, aislePlace, deptName, type Camera, type Shelf, type StoreLayout } from "./layout";
+import { clockLabel, type AisleStat, type ConcealmentEvent, type Sighting } from "./engine";
+import { aisleCode, aisleName, aislePlace, deptName, type Camera, type Kiosk, type Shelf, type StoreLayout } from "./layout";
 
 export interface Alert {
   ev: ConcealmentEvent;
@@ -18,6 +19,8 @@ export interface Alert {
   place: string;
   status: "active" | "acknowledged" | "dismissed";
   snapshot?: string;
+  /** Copy of the event's trail, refreshed as the sim adds to it. */
+  trail: Sighting[];
 }
 
 export interface Stats {
@@ -34,18 +37,22 @@ export interface Stats {
 
 export function AlarmBanner({
   alerts,
-  soundBlocked,
   muted,
   onAck,
   onDismiss,
   onToggleMute,
+  onDetails,
+  inline = false,
 }: {
   alerts: Alert[];
-  soundBlocked: boolean;
   muted: boolean;
   onAck: (id: number) => void;
   onDismiss: (id: number) => void;
   onToggleMute: () => void;
+  /** Show what the cameras saw, in the alert log. */
+  onDetails: () => void;
+  /** A row in the layout instead of floating over the page (full screen). */
+  inline?: boolean;
 }) {
   const active = alerts.filter((a) => a.status === "active");
   const a = active[active.length - 1];
@@ -54,47 +61,49 @@ export function AlarmBanner({
     <div
       role="alert"
       aria-live="assertive"
-      className="sim-flash fixed inset-x-0 top-0 z-[70] border-b-4 border-white/70 px-4 pt-[max(env(safe-area-inset-top),0.75rem)] pb-3 text-white shadow-2xl sm:px-8"
+      className={cn(
+        "sim-flash px-3 pb-2 text-white",
+        inline
+          ? "shrink-0 rounded-2xl pt-2"
+          : "fixed inset-x-0 top-0 z-[70] border-b-4 border-white/70 pt-[max(env(safe-area-inset-top),0.5rem)] shadow-2xl",
+      )}
     >
       <style>{`
         @keyframes sim-flash { 0%, 49% { background: #d70015; } 50%, 100% { background: #7a000c; } }
         .sim-flash { background: #d70015; animation: sim-flash 0.9s steps(1, end) infinite; }
         @media (prefers-reduced-motion: reduce) { .sim-flash { animation: none; } }
       `}</style>
-      <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-5 gap-y-3">
-        <ShieldAlert className="size-9 shrink-0" />
-        <div className="min-w-0 flex-1">
-          <p className="text-xl leading-tight font-extrabold tracking-tight sm:text-2xl">
-            Possible concealment — Aisle {a.aisleCode}, person #{a.ev.shopperId}
-          </p>
-          <p className="mt-0.5 text-sm text-white/90">
-            {a.ev.productName} · {a.place} · seen by {a.ev.cameraName} camera at {clockLabel(a.ev.time)}
-            {active.length > 1 && ` · ${active.length - 1} more open`}
-            {soundBlocked && !muted && " · tap anywhere to turn the siren on"}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onAck(a.ev.id)}
-            className="pressable inline-flex min-h-12 items-center gap-2 rounded-full bg-white px-5 text-base font-bold text-[#b00012]"
-          >
-            <Check className="size-5" /> Acknowledge
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+        <p className="flex min-w-0 items-center gap-2 text-base leading-tight font-bold sm:text-lg">
+          <ShieldAlert className="size-5 shrink-0" />
+          <span>
+            Possible concealment · Aisle {a.aisleCode}
+            {active.length > 1 && <span className="font-medium text-white/80"> · +{active.length - 1}</span>}
+          </span>
+        </p>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button type="button" onClick={onDetails} className="pressable min-h-10 rounded-full bg-black/25 px-3.5 text-sm font-semibold">
+            Details
           </button>
-          <button
-            type="button"
-            onClick={() => onDismiss(a.ev.id)}
-            className="pressable inline-flex min-h-12 items-center gap-2 rounded-full border-2 border-white/80 px-5 text-base font-semibold text-white"
-          >
-            <X className="size-5" /> Dismiss as false alarm
+          <button type="button" onClick={() => onAck(a.ev.id)} className="pressable min-h-10 rounded-full bg-white px-3.5 text-sm font-bold text-[#b00012]">
+            Acknowledge
           </button>
           <button
             type="button"
             onClick={onToggleMute}
             aria-label={muted ? "Unmute siren" : "Mute siren"}
-            className="pressable inline-flex size-12 items-center justify-center rounded-full bg-black/25 text-white"
+            className="pressable inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-black/25 max-sm:hidden"
           >
-            <BellOff className={cn("size-5", !muted && "opacity-60")} />
+            <BellOff className={cn("size-4", !muted && "opacity-60")} />
+          </button>
+          <button
+            type="button"
+            onClick={() => onDismiss(a.ev.id)}
+            aria-label="Dismiss as false alarm"
+            title="False alarm"
+            className="pressable inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-black/25"
+          >
+            <X className="size-4" />
           </button>
         </div>
       </div>
@@ -160,7 +169,6 @@ export function AislesCard({ stats, layout, onClear }: { stats: Stats | null; la
     <Card>
       <CardHeader
         title="Aisle traffic"
-        description="Since the simulation started"
         action={
           <Button size="sm" variant="ghost" onClick={onClear}>
             Clear
@@ -222,9 +230,9 @@ export function AlertLog({
 }) {
   return (
     <Card>
-      <CardHeader title="Alert log" description="Concealments seen by a camera. Review before acting." />
+      <CardHeader title="Alert log" />
       {alerts.length === 0 ? (
-        <p className="px-5 pb-4 text-sm text-subtle">No alerts yet. Try “Stage a concealment”.</p>
+        <p className="px-5 pb-4 text-sm text-subtle">No alerts.</p>
       ) : (
         <ul className="divide-y divide-border px-5 pb-2">
           {[...alerts].reverse().map((a) => (
@@ -258,8 +266,19 @@ export function AlertLog({
                 <p className="mt-0.5 text-xs text-subtle">
                   {clockLabel(a.ev.time)} · {a.ev.productName} · {a.place} · {a.ev.cameraName} camera
                 </p>
+                <ol className="mt-1.5 space-y-1 text-xs" aria-label="What the cameras saw">
+                  {a.trail.map((n, i) => (
+                    <li key={i} className="flex gap-2">
+                      <span className="shrink-0 text-subtle tabular-nums">{clockLabel(n.time)}</span>
+                      <span className={n.kind === "lost" ? "text-subtle italic" : "text-fg"}>
+                        {n.text}
+                        {n.cameraName && <span className="text-subtle"> · {n.cameraName} camera</span>}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
                 {a.status === "active" && (
-                  <div className="mt-2 flex gap-2">
+                  <div className="mt-2 flex flex-wrap gap-2">
                     <Button size="sm" variant="danger" onClick={() => onAck(a.ev.id)}>
                       Acknowledge
                     </Button>
@@ -283,7 +302,6 @@ export function LowStockCard({ stats, layout, onRestock }: { stats: Stats | null
     <Card>
       <CardHeader
         title="Running low"
-        description="Staff restock an empty shelf after a while"
         action={
           <Button size="sm" variant="ghost" onClick={onRestock}>
             Restock all
@@ -342,7 +360,7 @@ export function ShelfCard({
         title={`Shelf ${shelf.label}`}
         description={`${aislePlace(layout, shelf.aisle)} · ${aisleName(layout, shelf.aisle)}`}
         action={
-          <button type="button" onClick={onClose} aria-label="Close" className="rounded-full p-1.5 text-subtle hover:bg-fill">
+          <button type="button" onClick={onClose} aria-label="Close" className="-mt-1 -mr-2 flex size-9 shrink-0 items-center justify-center rounded-full text-subtle hover:bg-fill">
             <X className="size-4" />
           </button>
         }
@@ -396,7 +414,7 @@ function Slider({ label, value, min, max, step = 1, unit, onChange }: { label: s
         step={step}
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="mt-1 w-full accent-[var(--accent)]"
+        className="h-9 w-full accent-[var(--accent)]"
       />
     </label>
   );
@@ -466,7 +484,7 @@ export function ShelfEditor({
                 type="button"
                 aria-label={`Remove ${p.name}`}
                 onClick={() => onRemoveProduct(p.id)}
-                className="rounded-full p-1 text-subtle hover:bg-fill hover:text-danger"
+                className="flex size-9 shrink-0 items-center justify-center rounded-full text-subtle hover:bg-fill hover:text-danger"
               >
                 <X className="size-3.5" />
               </button>
@@ -515,6 +533,65 @@ export function CameraEditor({
       <Slider label="Range" value={camera.range} min={3} max={30} unit=" cells" onChange={(v) => onChange({ range: v })} />
       <Button variant="danger" size="sm" icon={<Trash2 className="size-3.5" />} onClick={onDelete}>
         Delete camera
+      </Button>
+    </div>
+  );
+}
+
+/** The customer page for one kiosk: directions there start at that kiosk. */
+export const kioskHref = (id: string) => `/simulator/store/kiosk?at=${encodeURIComponent(id)}`;
+
+export function KioskCard({ kiosk, isStart, onStart, onClose }: { kiosk: Kiosk; isStart: boolean; onStart: () => void; onClose: () => void }) {
+  return (
+    <Card className="p-4">
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <p className="text-sm font-semibold text-fg">{kiosk.name} kiosk</p>
+          <p className="mt-0.5 text-xs text-subtle">Customers search here and get directions from this spot.</p>
+        </div>
+        <button type="button" onClick={onClose} aria-label="Close" className="pressable flex size-8 shrink-0 items-center justify-center rounded-full bg-fill text-muted">
+          <X className="size-4" />
+        </button>
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <Link
+          href={kioskHref(kiosk.id)}
+          target="_blank"
+          className="pressable inline-flex min-h-9 items-center gap-1.5 rounded-full bg-accent px-4 text-xs font-medium text-white"
+        >
+          <ExternalLink className="size-3.5" /> Open this kiosk
+        </Link>
+        <Button size="sm" variant="secondary" icon={<Navigation className="size-3.5" />} disabled={isStart} onClick={onStart}>
+          {isStart ? "Routes start here" : "Start routes here"}
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
+export function KioskEditor({ kiosk, onChange, onDelete }: { kiosk: Kiosk; onChange: (patch: Partial<Kiosk>) => void; onDelete: () => void }) {
+  return (
+    <div className="space-y-3">
+      <label className="block">
+        <span className="text-xs text-subtle">Kiosk name</span>
+        <input className={field} value={kiosk.name} maxLength={24} onChange={(e) => onChange({ name: e.target.value })} />
+      </label>
+      <div>
+        <p className="mb-1 text-xs text-subtle">Screen faces, on the plan</p>
+        <Segmented
+          label="Screen faces"
+          value={String(kiosk.facing)}
+          onChange={(v) => onChange({ facing: Number(v) })}
+          options={[
+            { value: "270", label: "Up" },
+            { value: "0", label: "Right" },
+            { value: "90", label: "Down" },
+            { value: "180", label: "Left" },
+          ]}
+        />
+      </div>
+      <Button variant="danger" size="sm" icon={<Trash2 className="size-3.5" />} onClick={onDelete}>
+        Delete kiosk
       </Button>
     </div>
   );

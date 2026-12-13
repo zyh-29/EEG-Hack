@@ -105,9 +105,9 @@ async def capture(
 
     frame_out = await asyncio.to_thread(memory.get_memory, user_id, frame["id"])
     if result is None:
-        note = "Vision analysis failed; the image and any manual label were saved."
+        note = "Recall couldn’t look for things in this picture. The picture and your label were saved."
     elif result.analyzed:
-        note = f"Analyzed by vision provider '{result.provider}'."
+        note = "Recall looked for things it knows in this picture."
     else:
         note = result.note
     return CaptureResponse(

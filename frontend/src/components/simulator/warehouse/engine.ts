@@ -72,6 +72,8 @@ export interface Snapshot {
   log: LogEntry[];
   coverage: number;
   cameras: number;
+  /** Every camera in the plan, for picking an angle. */
+  cameraList: { id: string; n: number }[];
   racks: number;
   openOrders: number;
   busy: number;
@@ -109,7 +111,7 @@ export class WarehouseEngine {
   private sim: SimState | null = null;
   private layout: Layout = clone(PRESET_LAYOUT);
   private paused = false;
-  private speed = 5;
+  private speed = 1; // real time; faster from the toolbar
   private mode: Mode = "run";
   private tool: Tool = "select";
   private selection: Selection = null;
@@ -155,6 +157,8 @@ export class WarehouseEngine {
       // Unreadable saved plan: use the default one.
     }
     this.sim = createSim(clone(this.layout));
+    // Dev only: lets headless screenshot scripts drive the camera.
+    if (process.env.NODE_ENV === "development") (window as unknown as { __whEngine?: unknown }).__whEngine = this;
     this.emit();
     const onVisible = () => {
       this.last = 0; // don't jump ahead for the time the tab was hidden
@@ -229,6 +233,10 @@ export class WarehouseEngine {
       this.r3d = null;
     };
   }
+
+  /** The 3D scene's extra angles, once there is a scene. */
+  extraViews = () => this.r3d?.views ?? null;
+  freeMove = () => this.r3d?.free ?? null;
 
   private shows3d() {
     return this.viewKind === "3d" && this.mode === "run" && this.r3d != null;
@@ -341,6 +349,7 @@ export class WarehouseEngine {
       log: s.log.slice(0, 40),
       coverage: s.geo.coverage,
       cameras: this.layout.cameras.length,
+      cameraList: this.layout.cameras.map((c) => ({ id: c.id, n: c.n })),
       racks: this.layout.racks.length,
       openOrders: s.orders.size,
       busy: s.agents.filter((a) => a.task).length,

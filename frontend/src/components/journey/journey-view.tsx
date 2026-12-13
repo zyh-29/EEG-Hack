@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Route } from "lucide-react";
 import { api } from "@/services/api";
+import { useAppMode } from "@/hooks/use-app-mode";
 import { cn } from "@/lib/cn";
 import { titleCase } from "@/lib/format";
 import { dayLabel, journeyDays, latestStop, onDay } from "@/lib/journey";
@@ -21,17 +22,26 @@ export function JourneyView() {
   const id = useSearchParams().get("item");
   if (!id) {
     return (
-      <EmptyState
-        icon={<Route className="size-4" />}
-        title="No item chosen"
-        description="Search for an item, then choose See its journey."
-      />
+      <div className="mx-auto max-w-3xl">
+        <PageHeader back={{ href: "/", label: "Home" }} title="Journey" />
+        <EmptyState
+          icon={<Route className="size-4" />}
+          title="No item chosen"
+          description="Search for an item, then choose See its journey."
+          action={
+            <Link href="/search" className="text-sm text-accent">
+              Search for an item
+            </Link>
+          }
+        />
+      </div>
     );
   }
   return <Journey key={id} id={id} />;
 }
 
 function Journey({ id }: { id: string }) {
+  const { mode } = useAppMode();
   const [journey, setJourney] = useState<ObjectJourney | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pickedDay, setPickedDay] = useState<string | null>(null);
@@ -130,9 +140,13 @@ function Journey({ id }: { id: string }) {
           </ol>
           {lookAlikes && (
             <p className="mt-4 text-xs leading-relaxed text-subtle">
-              Some pictures show more than one {journey.object.name}, and Recall can&apos;t tell them apart. Add yours
-              in <Link href="/items" className="text-muted underline hover:text-fg">My items</Link> under its own name
-              to follow just that one.
+              Some pictures show more than one {journey.object.name}, and Recall can&apos;t tell them apart.
+              {mode === "home" && (
+                <>
+                  {" "}Add yours in <Link href="/items" className="text-muted underline hover:text-fg">My items</Link> under
+                  its own name to follow just that one.
+                </>
+              )}
             </p>
           )}
         </>

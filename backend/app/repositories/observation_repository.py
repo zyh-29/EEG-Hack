@@ -1,7 +1,8 @@
 """Individual sightings of objects (table: observations).
 
 Observations are append-only: when an object moves, a new row is inserted and
-previous sightings are kept as history.
+previous sightings are kept as history. Only the user changes one: to fix its
+label, confirm it, or remove it.
 """
 
 from __future__ import annotations
@@ -35,6 +36,13 @@ class SQLiteObservationRepository:
             (object_id, user_id, observation_id),
         )
 
+    def confirm(self, user_id: str, observation_id: str) -> None:
+        self.db.execute(
+            "UPDATE observations SET confidence = 1.0 WHERE user_id = ? AND id = ?", (user_id, observation_id)
+        )
+
+    def delete(self, user_id: str, observation_id: str) -> None:
+        self.db.execute("DELETE FROM observations WHERE user_id = ? AND id = ?", (user_id, observation_id))
 
     def list_for_frames(self, user_id: str, frame_ids: list[str]) -> list[Row]:
         if not frame_ids:
@@ -102,6 +110,11 @@ class SupabaseObservationRepository(SupabaseTable):
     def set_object(self, user_id: str, observation_id: str, object_id: str) -> None:
         self.run(self.table().update({"object_id": object_id}).eq("user_id", user_id).eq("id", observation_id))
 
+    def confirm(self, user_id: str, observation_id: str) -> None:
+        self.run(self.table().update({"confidence": 1.0}).eq("user_id", user_id).eq("id", observation_id))
+
+    def delete(self, user_id: str, observation_id: str) -> None:
+        self.run(self.table().delete().eq("user_id", user_id).eq("id", observation_id))
 
     def list_for_frames(self, user_id: str, frame_ids: list[str]) -> list[Row]:
         if not frame_ids:

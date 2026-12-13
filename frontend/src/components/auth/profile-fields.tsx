@@ -1,6 +1,6 @@
 "use client";
 
-import type { Profile, ProfileField } from "@/lib/profile";
+import { ACCOUNT_BLURB, type Profile, type ProfileField } from "@/lib/profile";
 import { cn } from "@/lib/cn";
 import { FieldGroup, TextField } from "./fields";
 
@@ -31,7 +31,7 @@ export function PhoneField({ value, onChange, invalid }: Props) {
 }
 
 const USES = [
-  { value: "home", label: "Home" },
+  { value: "home", label: "House" },
   { value: "business", label: "Business" },
 ] as const;
 
@@ -62,7 +62,7 @@ export function Segmented<T extends string>({
           <label
             key={o.value}
             className={cn(
-              "flex min-h-9 cursor-pointer items-center rounded-full px-4 text-xs font-medium has-focus-visible:ring-2 has-focus-visible:ring-accent",
+              "flex min-h-9 cursor-pointer items-center rounded-full px-4 text-xs font-medium max-[360px]:px-2.5 has-focus-visible:ring-2 has-focus-visible:ring-accent",
               value === o.value ? "bg-selected text-fg shadow-sm" : "text-muted",
             )}
           >
@@ -76,22 +76,25 @@ export function Segmented<T extends string>({
   );
 }
 
-/** Where they'll use Recall; a business says what kind and gives its name. */
+/** House or Business; a business says what kind and gives its name. */
 export function UseFields({ value, onChange, invalid, inSheet }: Props) {
   const kind = value.businessType === "warehouse" ? "Warehouse" : "Store";
   return (
-    <FieldGroup inSheet={inSheet}>
-      <Segmented label="I’ll use Recall for" name="use" options={USES} value={value.use}
-        onChange={(use) => onChange({ ...value, use })} />
-      {value.use === "business" && (
-        <>
-          <Segmented label="Kind of business" name="businessType" options={KINDS} value={value.businessType}
-            onChange={(businessType) => onChange({ ...value, businessType })} />
-          <TextField label={kind} name="storeName" autoComplete="organization" autoCapitalize="words" maxLength={80}
-            placeholder={`${kind} name`} value={value.storeName} onChange={(storeName) => onChange({ ...value, storeName })}
-            invalid={invalid === "storeName"} />
-        </>
-      )}
-    </FieldGroup>
+    <div className="space-y-2">
+      <FieldGroup inSheet={inSheet}>
+        <Segmented label="Account type" name="use" options={USES} value={value.use}
+          onChange={(use) => onChange({ ...value, use })} />
+        {value.use === "business" && (
+          <>
+            <Segmented label="Kind of business" name="businessType" options={KINDS} value={value.businessType}
+              onChange={(businessType) => onChange({ ...value, businessType })} />
+            <TextField label={kind} name="storeName" autoComplete="organization" autoCapitalize="words" maxLength={80}
+              placeholder={`${kind} name`} value={value.storeName} onChange={(storeName) => onChange({ ...value, storeName })}
+              invalid={invalid === "storeName"} />
+          </>
+        )}
+      </FieldGroup>
+      <p className="px-4 text-xs text-subtle">{ACCOUNT_BLURB[value.use]}</p>
+    </div>
   );
 }

@@ -20,8 +20,9 @@ from itertools import count
 
 import numpy as np
 
-from app.services.space.apart import keep_apart
+from app.services.space.apart import keep_apart, tables_apart
 from app.services.space.mapper import Surface
+from app.services.space.support import DESK_HIGH, STAND_THINGS, ground, held, on_wall
 from app.services.space.objects import MEASURED, STANDS_ON_FLOOR, Sighting, Track, _rotate, face_tables
 
 UPRIGHT = 0.3  # |normal.y| below this is a wall-like surface
@@ -66,6 +67,7 @@ class Slab:
     height: float
     id: int = 0
     missed: int = 0
+    inferred: bool = False  # not scanned: put under items that must stand on something
 
 
 @dataclass
@@ -76,7 +78,8 @@ class Layout:
     floor: tuple[np.ndarray, np.ndarray] | None = None  # lo, hi (room axes)
     fixed: bool = False
     nudges: dict[int, np.ndarray] = field(default_factory=dict)  # track id -> move that made room for it
-    patches: np.ndarray = field(default_factory=lambda: np.empty((0, 3)))
+    patches: np.ndarray = field(default_factory=lambda: np.empty((0, 3)))  # middles of all level surface, seen from any camera
+    patch_areas: np.ndarray = field(default_factory=lambda: np.empty(0))
     _ids: Iterable[int] = field(default_factory=lambda: count(1))
 
     def to_room(self, xz: np.ndarray) -> np.ndarray:
@@ -116,8 +119,8 @@ class Layout:
         walls = join_corners(find_walls(xz[upright], centers[upright, 1], n[upright], areas[upright]))
         self.walls = self._carry(self.walls, walls, same_wall, ease_wall)
         level = np.abs(normals[:, 1]) > LEVEL
-        if self.fixed:
-            self.patches = centers[level & (areas > 1e-6)]
+        big = level & (areas > 1e-6)
+        self.patches, self.patch_areas = centers[big], areas[big]
         chairs = [t.position[[0, 2]] for t in tracks if t.name == "chair" and t.hits >= 3]
         chairs = self.to_room(np.array(chairs)) if chairs else None
         slabs = find_slabs(xz[level], centers[level, 1], areas[level], chairs)
@@ -333,13 +336,17 @@ SHELVES = {"cabinet", "bookshelf"}
 SOFT = {"bed": 1.0, "couch": 1.0}  # stand on the floor; highest believable top, m
 # Who keeps its place when two pieces of furniture meet: lower first.
 FLOOR_KINDS = {"bed": 0, "couch": 1, "bookshelf": 2, "cabinet": 2, "potted plant": 3, "chair": 3, "trash can": 4}
-HUNG = 1.2  # m: a cabinet starting above this hangs on the wall
+HUNG = 1.2  # m: a cabinet at a wall starting above this hangs on it
+TALLEST = 2.4  # m
 SAME_PLACE = 0.4  # share of a footprint inside another: both can't be there
 DESK_THINGS = {"monitor", "lamp"}  # furniture that stands on furniture
 ITEM_REACH = 0.5  # m: ...and an item, whose place is less certain
 SEAT = 0.85  # m: a "tabletop" smaller than this where a chair stands is its seat
 EDGE_REACH = 0.35  # m: a cabinet this much taller than a tabletop belongs to it; something this far beside a tabletop, at its height, is on it
 SEAT_GAP = 0.22  # m from a table edge to where a seated person's middle is
+BODY = 0.22  # m from a standing person's middle to anything they walk past
+SITTING = 1.35  # m: someone shorter than this as seen is sitting down
+SEATS = {"chair", "couch", "bed"}  # someone sitting may be right on these
 STUB_GAP = 0.3  # m
 SUPPORTS = {"table", "cabinet", "bookshelf"}
 GHOST_REACH = 0.4  # m
@@ -362,9 +369,12 @@ def arrange(tracks: list[Track], layout: Layout) -> tuple[list[Track], list[Slab
             grounded = t.position[1] < 0.35 or t.name in STANDS_ON_FLOOR
             if layout.fixed:
                 grounded = t.name in STANDS_ON_FLOOR | {"bed", "couch", "table"} or t.position[1] < .06
-            elif t.name in SOFT or (t.name in SHELVES and t.position[1] < HUNG):
+            elif t.name in SOFT or (t.name in SHELVES and not (t.name == "cabinet" and t.position[1] >= HUNG and on_wall(t, layout))):
                 top = t.position[1] + t.size[1]  # nothing this heavy stands on a table
-                t.position[1], t.size[1] = 0.0, min(top, SOFT.get(t.name, top))
+                t.position[1], t.size[1] = 0.0, min(top, SOFT.get(t.name, TALLEST))
+                grounded = False
+            elif t.name == "table":  # however far off its height was measured, its legs reach the floor
+                t.position[1], t.size[1] = 0.0, float(np.clip(t.position[1] + t.size[1], 0.3, DESK_HIGH))
                 grounded = False
             if grounded:
                 top = max(t.position[1] + t.size[1], 0.3) if t.name == "table" else t.size[1]
@@ -397,22 +407,39 @@ def arrange(tracks: list[Track], layout: Layout) -> tuple[list[Track], list[Slab
         size = np.array([s.hi[0] - s.lo[0], s.height, s.hi[1] - s.lo[1]])
         yaw = -(layout.heading or 0.0)
         plain.append(Sighting("table", 1.0, np.array([x, 0.0, z]), size, yaw, 1.0, set()))
+    # Tables never stand in each other. Settled first, so chairs line up with and
+    # items stand on where each table ends up. A second copy of a table goes rather
+    # than being pushed aside as another one.
+    real = {t.id for t in drop_ghosts([t for t in out if t.name == "table"])}
+    out = [t for t in out if t.name != "table" or t.id in real]
+    out, kept = tables_apart(out, plain, layout.nudges, FLOOR_KINDS)
+    loose = [s for s, p in zip(loose, plain, strict=True) if any(p is k for k in kept)]
+    plain = kept
     face_tables([*out, *plain])  # chairs at the final tables' edges
     out = drop_ghosts(out)
     tops = [(t.position, t.size, t.yaw) for t in [*out, *plain] if t.name in SUPPORTS]
     for t in out:
         if t.kind == "person":
-            step_out_of_tables(t, [x for x in [*out, *plain] if x.name == "table"])
-        elif t.name not in SUPPORTS and t.name not in STANDS_ON_FLOOR:
+            walk_around(t, [*out, *plain])
+    for t in out:
+        if t.kind != "person" and t.name not in SUPPORTS and t.name not in STANDS_ON_FLOOR:
             if layout.fixed:
                 t.position[1] = supported_height(t, layout.patches, out)
             else:
                 if t.kind == "item" or t.name in DESK_THINGS:
                     onto_the_table(t, tops)
-                t.position[1] = resting_height(t, tops, [x for x in out if x.name in SHELVES])
-    if not layout.fixed:
-        out = keep_apart(out, [x for x in [*out, *plain] if x.name == "table"], tops, layout.nudges, FLOOR_KINDS)
-    return out, loose
+                near_top = any(abs(t.position[1] - p[1] - size[1]) < SNAP and _over(t.position, p, size, yaw) for p, size, yaw in tops)
+                if near_top or not (t.kind == "item" and held(t, out)):
+                    t.position[1] = resting_height(t, tops, [x for x in out if x.name in SHELVES])
+    # Furniture never stands inside furniture (tables are already apart). Fixed
+    # cameras place small things and people where they were measured, so only
+    # furniture is sorted out for them.
+    out = keep_apart(out, [x for x in [*out, *plain] if x.name == "table"], tops, layout.nudges, FLOOR_KINDS, items=not layout.fixed)
+    for t in out:  # keeping people apart may have pushed one into something
+        if t.kind == "person":
+            walk_around(t, [*out, *plain])
+    boards = [(t.name, t.position, t.size, t.yaw) for t in [*out, *plain] if t.name in SUPPORTS]
+    return out, loose + ground(out, boards, [t for t in out if t.name in SHELVES], layout, _over)
 
 
 def share_inside(size: np.ndarray, position: np.ndarray, yaw: float, other: Track) -> float:
@@ -551,9 +578,9 @@ def resting_height(t: Track, tops: list, shelves: list[Track]) -> float:
         return min(inside)
     if heights:
         return max(heights)
-    if t.kind == "item" and t.position[1] > SNAP:
+    if (t.kind == "item" or t.name in STAND_THINGS) and t.position[1] > SNAP:
         # No known surface below, but it was seen up there: on a desk or shelf the
-        # scan missed. Dropping it to the floor would say the wrong place.
+        # scan missed. It keeps its height and gets a stand (see support.ground).
         return float(t.position[1])
     return 0.0
 
@@ -579,18 +606,30 @@ def inside_walls(t: Track, layout: Layout) -> None:
     t.position[[0, 2]] = layout.to_space(xz)
 
 
-def step_out_of_tables(person: Track, tables: list) -> None:
-    """Nobody stands inside a table: someone seen there sits at its nearest edge."""
-    for table in tables:
-        if not _over(person.position, table.position, table.size, table.yaw, 0.0):
-            continue
-        local = _rotate(person.position - table.position, -table.yaw)
-        half = table.size[[0, 2]] / 2
-        gap = half - np.abs(local[[0, 2]])
-        axis = 2 * int(np.argmin(gap))
-        local[axis] = (np.sign(local[axis]) or 1.0) * (half[axis // 2] + SEAT_GAP)
-        place = table.position + _rotate(local, table.yaw)
-        person.position[[0, 2]] = place[[0, 2]]
+def walk_around(person: Track, things: list) -> None:
+    """Nobody walks through furniture. Someone measured inside a piece is put just
+    outside its nearest side: at a table's edge, where they would sit, or beside a
+    cabinet, bed or chair. Someone sitting may be on a chair, couch or bed."""
+    sitting = person.size[1] < SITTING
+    blocks = [
+        t for t in things
+        if t is not person and t.kind == "furniture" and t.name not in DESK_THINGS and not (sitting and t.name in SEATS)
+    ]  # fmt: skip
+    for _ in range(4):  # a way out of one piece can lead into the next
+        inside = False
+        for t in blocks:
+            room = SEAT_GAP if t.name == "table" else BODY
+            local = _rotate(person.position - t.position, -t.yaw)
+            half = t.size[[0, 2]] / 2 + room
+            gap = half - np.abs(local[[0, 2]])
+            if np.any(gap <= 1e-6):
+                continue
+            inside = True
+            axis = 2 * int(np.argmin(gap))
+            local[axis] = (np.sign(local[axis]) or 1.0) * half[axis // 2]
+            person.position[[0, 2]] = (t.position + _rotate(local, t.yaw))[[0, 2]]
+        if not inside:
+            return
 
 
 def separate_tables(tracks: list[Track]) -> list[Track]:

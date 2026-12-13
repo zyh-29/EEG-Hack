@@ -92,7 +92,7 @@ def test_search_is_honest_when_nothing_matches(client: TestClient) -> None:
     result = client.post("/api/search", json={"query": "Where are my AirPods?"}).json()
     assert result["found"] is False
     assert result["location"] is None and result["image_url"] is None
-    assert "haven't observed" in result["answer"]
+    assert "haven't seen" in result["answer"]
     assert client.post("/api/search", json={"query": "   "}).status_code == 422
 
 

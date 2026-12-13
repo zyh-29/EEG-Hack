@@ -1,5 +1,6 @@
 import { CheckCircle2, Info } from "lucide-react";
 import { formatConfidence } from "@/lib/format";
+import { describePlace } from "@/lib/place";
 import { AnnotatedImage } from "@/components/memory/annotated-image";
 import { SourceBadge } from "@/components/memory/source-badge";
 import type { CaptureResponse } from "@/types";
@@ -10,8 +11,8 @@ export function CaptureResult({ result }: { result: CaptureResponse }) {
     <div className="animate-fade-in space-y-4">
       <div className="flex items-center gap-2 text-xs text-success">
         <CheckCircle2 className="size-3.5" />
-        Saved to memory · {result.observations_created} observation
-        {result.observations_created === 1 ? "" : "s"}
+        Saved to memory · {result.observations_created} thing
+        {result.observations_created === 1 ? "" : "s"} found
       </div>
 
       <AnnotatedImage
@@ -37,21 +38,21 @@ export function CaptureResult({ result }: { result: CaptureResponse }) {
       </div>
 
       <div className="space-y-1.5">
-        <h3 className="text-xs font-medium text-muted">Detected objects</h3>
+        <h3 className="text-xs font-medium text-muted">In this picture</h3>
         {frame.observations.length ? (
           <ul className="divide-y divide-border rounded-lg border border-border">
             {frame.observations.map((o) => (
               <li key={o.id} className="flex items-center gap-2 px-3 py-2 text-sm">
                 <span className="text-fg">{o.object_name}</span>
                 <SourceBadge source={o.source} />
-                <span className="ml-auto truncate text-xs text-subtle">{o.location_description}</span>
+                <span className="ml-auto truncate text-xs text-subtle">{describePlace(o.location_description)}</span>
                 <span className="text-[12px] text-subtle">{formatConfidence(o.confidence)}</span>
               </li>
             ))}
           </ul>
         ) : (
           <p className="text-xs text-subtle">
-            None. Add a manual label to make this frame searchable while vision runs in mock mode.
+            Nothing was recognized. Add a name next time, and you can search for it.
           </p>
         )}
       </div>

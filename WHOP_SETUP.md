@@ -3,7 +3,7 @@
 Every user pays, after a free trial. Whop handles payment, renewals and
 cancellation; the backend listens to Whop webhooks and unlocks the app per plan.
 
-| | Free trial | Home | Pro (for shops) |
+| | Free trial | Home | Business (for stores and warehouses) |
 |---|---|---|---|
 | Price | $0 for 3 days, no card | $9.99/mo | $199.99/mo |
 | Cameras, objects, questions, history | Unlimited | Unlimited | Unlimited |
@@ -18,13 +18,13 @@ People are blurred on every plan. Monthly billing only.
 - When the trial ends, every API call except `/api/billing`, `/api/account` and
   `/api/health` returns 402 `plan_required`, and the frontend shows a lock screen
   with "Pick a plan". The Plan, Account and Privacy pages stay open.
-- Home users who open a Pro feature get 402 `upgrade_required` with
+- Home users who open a Business feature get 402 `upgrade_required` with
   `required_tier: "pro"` and an upgrade banner.
 - If a membership is cancelled or stops renewing, the app locks again.
 
 ## How it works
 
-1. Plan page → **Choose Home / Pro** → `POST /api/billing/checkout` creates a Whop
+1. Plan page → **Choose Home / Business** → `POST /api/billing/checkout` creates a Whop
    checkout configuration for the plan, tagged with `metadata.recall_user_id`.
 2. The browser goes to Whop's hosted checkout (`purchase_url`); the card is
    entered there.
@@ -45,7 +45,7 @@ date, any CVC), then repeat on whop.com for real payments.
 1. **Product "Recall"** with two recurring monthly plans, no Whop free trial
    (the trial is handled by Recall, without a card):
    - Home $9.99/month
-   - Pro $199.99/month
+   - Business $199.99/month
    Copy each plan id (`plan_...`). Archive any older plans.
 2. **API key.** Dashboard → Developer → Create API key (create checkout
    configurations, read memberships).
@@ -76,14 +76,14 @@ outside production).
 
 ## Demo script (2 minutes)
 
-1. New account: the banner shows "Pro trial, 3 days left"; everything works,
+1. New account: the banner shows "Free trial, 3 days left"; everything works,
    including theft detection.
 2. Plan page → Demo → **End trial now**: the app locks with "Pick a plan".
 3. Choose Home → pay on Whop with the sandbox test card → back on Recall the app
-   unlocks; theft detection now asks for Pro.
-4. Upgrade to Pro the same way; open "Manage or cancel on Whop" to show the
+   unlocks; theft detection now asks for Business.
+4. Upgrade to Business the same way; open "Manage or cancel on Whop" to show the
    membership lives on Whop.
 
 **Who is it for:** people who lose everyday things (Home), and shops that want
-theft detection and guided item finding (Pro). **How it makes money:** $9.99/mo
-Home and $199.99/mo Pro memberships sold through Whop, after a no-card trial.
+theft detection and guided item finding (Business). **How it makes money:** $9.99/mo
+Home and $199.99/mo Business memberships sold through Whop, after a no-card trial.

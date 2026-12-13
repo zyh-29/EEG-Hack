@@ -9,7 +9,7 @@ export default function SuggestionsPage() {
     <>
       <PageHeader
         title="Suggestions"
-        description="Trending products that fit what your shop already sells. Recall reads your shelves on camera, then cloud browsers check bestseller lists across stores. Pro plan."
+        description="Trending products that fit what your shop already sells. Recall reads your shelves on camera, then cloud browsers check bestseller lists across stores. Business plan."
       />
       <SuggestionsView />
     </>

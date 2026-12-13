@@ -2,7 +2,7 @@
  * Canvas drawing for the store: floor plan, cameras, heat, shoppers.
  * Everything is drawn in CSS pixels; `cell` is the size of one grid cell.
  */
-import type { Camera, Shelf, StoreLayout } from "./layout";
+import type { Camera, Kiosk, Shelf, StoreLayout } from "./layout";
 import type { Shopper, StoreSim } from "./engine";
 import { darkQuery } from "@/lib/theme";
 
@@ -59,6 +59,10 @@ export interface FloorOptions {
   highlight?: { shelfId: string; section: number } | null;
   /** Dim everything but the highlighted shelf. */
   dimOthers?: boolean;
+  /** The cameras as they point now (they turn during an alert); the layout's by default. */
+  cameras?: Camera[];
+  /** Cameras following a flagged person: drawn in red. */
+  tracking?: Set<string>;
 }
 
 function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
@@ -93,22 +97,22 @@ export function aisleLabelSpots(layout: StoreLayout): { aisle: number; x: number
   });
 }
 
-export function drawCone(ctx: CanvasRenderingContext2D, cam: Camera, cell: number, theme: Theme, strong = false) {
+export function drawCone(ctx: CanvasRenderingContext2D, cam: Camera, cell: number, theme: Theme, strong = false, tint = theme.accent) {
   const a0 = ((cam.angle - cam.fov / 2) * Math.PI) / 180;
   const a1 = ((cam.angle + cam.fov / 2) * Math.PI) / 180;
   const cx = cam.x * cell;
   const cy = cam.y * cell;
   const r = cam.range * cell;
   const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-  grad.addColorStop(0, withAlpha(theme.accent, strong ? 0.28 : 0.16));
-  grad.addColorStop(1, withAlpha(theme.accent, 0.02));
+  grad.addColorStop(0, withAlpha(tint, strong ? 0.28 : 0.16));
+  grad.addColorStop(1, withAlpha(tint, 0.02));
   ctx.beginPath();
   ctx.moveTo(cx, cy);
   ctx.arc(cx, cy, r, a0, a1);
   ctx.closePath();
   ctx.fillStyle = grad;
   ctx.fill();
-  ctx.strokeStyle = withAlpha(theme.accent, strong ? 0.6 : 0.25);
+  ctx.strokeStyle = withAlpha(tint, strong ? 0.6 : 0.25);
   ctx.lineWidth = 1;
   ctx.stroke();
 }
@@ -170,7 +174,77 @@ export function withAlpha(color: string, alpha: number): string {
   return c;
 }
 
-/** Walls, doors, shelves, counters and cameras. */
+/** A kiosk: a small blue tile with an "i", and a tick on the side the screen faces. */
+export function drawKiosk(ctx: CanvasRenderingContext2D, k: Kiosk, cell: number, theme: Theme, selected: boolean) {
+  const cx = (k.x + 0.5) * cell;
+  const cy = (k.y + 0.5) * cell;
+  const s = Math.max(7, cell * 0.6);
+  const a = (k.facing * Math.PI) / 180;
+  ctx.beginPath();
+  ctx.moveTo(cx + Math.cos(a) * s * 1.55, cy + Math.sin(a) * s * 1.55);
+  ctx.lineTo(cx + Math.cos(a + 0.6) * s * 1.05, cy + Math.sin(a + 0.6) * s * 1.05);
+  ctx.lineTo(cx + Math.cos(a - 0.6) * s * 1.05, cy + Math.sin(a - 0.6) * s * 1.05);
+  ctx.closePath();
+  ctx.fillStyle = theme.accent;
+  ctx.fill();
+  roundRect(ctx, cx - s, cy - s, s * 2, s * 2, s * 0.45);
+  ctx.fill();
+  ctx.strokeStyle = selected ? theme.fg : "#fff";
+  ctx.lineWidth = selected ? 2.5 : 1.25;
+  ctx.stroke();
+  ctx.fillStyle = "#fff";
+  ctx.font = `800 ${s * 1.5}px Georgia, serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("i", cx, cy + s * 0.08);
+}
+
+/** "You are here": a pulsing dot with an arrow for the way the customer is looking. */
+export function drawYouAreHere(ctx: CanvasRenderingContext2D, x: number, y: number, heading: number, cell: number, theme: Theme, t: number) {
+  const cx = x * cell;
+  const cy = y * cell;
+  const r = Math.max(7, cell * 0.5);
+  const pulse = (t * 0.8) % 1;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * (1 + pulse * 1.6), 0, Math.PI * 2);
+  ctx.fillStyle = withAlpha(theme.success, 0.35 * (1 - pulse));
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fillStyle = theme.success;
+  ctx.fill();
+  ctx.strokeStyle = "#fff";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate((heading * Math.PI) / 180);
+  ctx.beginPath();
+  ctx.moveTo(r * 0.6, 0);
+  ctx.lineTo(-r * 0.4, r * 0.45);
+  ctx.lineTo(-r * 0.15, 0);
+  ctx.lineTo(-r * 0.4, -r * 0.45);
+  ctx.closePath();
+  ctx.fillStyle = "#fff";
+  ctx.fill();
+  ctx.restore();
+  // The words, below the dot, kept inside the map.
+  ctx.font = "700 12px -apple-system, system-ui, sans-serif";
+  const w = ctx.measureText("You are here").width + 14;
+  const W = ctx.canvas.clientWidth;
+  const H = ctx.canvas.clientHeight;
+  const lx = Math.max(3, Math.min(W - w - 3, cx - w / 2));
+  const ly = cy + r + 26 > H ? cy - r - 26 : cy + r + 6;
+  roundRect(ctx, lx, ly, w, 20, 10);
+  ctx.fillStyle = theme.success;
+  ctx.fill();
+  ctx.fillStyle = "#fff";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("You are here", lx + w / 2, ly + 10.5);
+}
+
+/** Walls, doors, shelves, counters, kiosks and cameras. */
 export function drawFloor(ctx: CanvasRenderingContext2D, layout: StoreLayout, o: FloorOptions) {
   const { cell, theme } = o;
   const W = layout.w * cell;
@@ -322,8 +396,13 @@ export function drawFloor(ctx: CanvasRenderingContext2D, layout: StoreLayout, o:
     ctx.fillText(code, a.x * cell, y * cell + 0.5);
   }
 
-  if (o.showCones) for (const c of layout.cameras) drawCone(ctx, c, cell, theme, o.selected === c.id);
-  if (o.showCameras !== false) for (const c of layout.cameras) drawCameraIcon(ctx, c, cell, theme, o.selected === c.id);
+  for (const k of layout.kiosks) drawKiosk(ctx, k, cell, theme, o.selected === k.id);
+  const cams = o.cameras ?? layout.cameras;
+  if (o.showCones) for (const c of cams) {
+    const red = !!o.tracking?.has(c.id);
+    drawCone(ctx, c, cell, theme, red || o.selected === c.id, red ? theme.danger : theme.accent);
+  }
+  if (o.showCameras !== false) for (const c of cams) drawCameraIcon(ctx, c, cell, theme, o.selected === c.id);
 }
 
 /** Colour ramp for the heat map: clear to amber to red. */
@@ -379,6 +458,14 @@ export function drawShoppers(ctx: CanvasRenderingContext2D, shoppers: Shopper[],
   for (const s of shoppers) {
     const x = (s.x + s.ox) * cell;
     const y = (s.y + s.oy) * cell;
+    if (o.flagged.has(s.id)) {
+      // A bright red halo that pulses, so the person stands out at any zoom.
+      const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 160);
+      ctx.beginPath();
+      ctx.arc(x, y, r * (2.6 + pulse), 0, Math.PI * 2);
+      ctx.fillStyle = withAlpha("#ff1a1a", 0.22 + 0.18 * pulse);
+      ctx.fill();
+    }
     if (s.backpack) {
       roundRect(ctx, x - r * 0.75, y + r * 0.35, r * 1.5, r * 0.95, r * 0.3);
       ctx.fillStyle = theme.dark ? "#a0703c" : "#7a4f24";
@@ -386,7 +473,7 @@ export function drawShoppers(ctx: CanvasRenderingContext2D, shoppers: Shopper[],
     }
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fillStyle = `hsl(${s.hue} ${theme.dark ? "45% 62%" : "45% 48%"})`;
+    ctx.fillStyle = o.flagged.has(s.id) ? "#ff1a1a" : `hsl(${s.hue} ${theme.dark ? "45% 62%" : "45% 48%"})`;
     ctx.fill();
     ctx.strokeStyle = theme.dark ? "rgba(0,0,0,0.6)" : "rgba(255,255,255,0.9)";
     ctx.lineWidth = 1.5;
@@ -414,7 +501,8 @@ export function drawShoppers(ctx: CanvasRenderingContext2D, shoppers: Shopper[],
     ctx.strokeStyle = color;
     ctx.lineWidth = flagged ? 2 : 1.25;
     ctx.strokeRect(x - half, y - half, half * 2, half * 2.1);
-    const label = flagged ? `person #${s.id} · concealment` : `person #${s.id}`;
+    if (!flagged) continue; // the box says enough
+    const label = `Flagged #${s.id}`;
     const tw = ctx.measureText(label).width + 6;
     ctx.fillStyle = color;
     ctx.fillRect(x - half, y - half - font - 3, tw, font + 3);
