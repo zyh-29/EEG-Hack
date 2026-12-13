@@ -20,6 +20,7 @@ import {
   Tag,
 } from "lucide-react";
 import { api } from "@/services/api";
+import { useAppMode } from "@/hooks/use-app-mode";
 import { usePlan } from "@/hooks/use-plan";
 import { cn } from "@/lib/cn";
 import { formatFull } from "@/lib/format";
@@ -34,12 +35,13 @@ const PITCH: Record<string, { headline: string; pitch: string; note: string; bad
     headline: "Never lose things at home",
     pitch: "Unlimited cameras, objects and questions.",
     note: "Billed monthly by Whop. Cancel anytime.",
+    badge: "Best for a house",
   },
   pro: {
     headline: "Keep watch over your shop",
     pitch: "Everything in Home, plus theft detection and guide-me.",
     note: "Features marked coming soon are included and unlock as they ship.",
-    badge: "Best for shops",
+    badge: "Best for a business",
   },
 };
 
@@ -109,8 +111,8 @@ function Heading({ status }: { status: BillingStatus }) {
     const left = now === null ? null : new Date(status.trial_ends_at).getTime() - now;
     detail =
       left === null
-        ? `You're on the free Pro trial until ${formatFull(status.trial_ends_at)}. No card needed until you pick a plan.`
-        : `${timeLeft(left)} left in your free Pro trial. No card needed until you pick a plan.`;
+        ? `You're on the free trial until ${formatFull(status.trial_ends_at)}. No card needed until you pick a plan.`
+        : `${timeLeft(left)} left in your free trial. No card needed until you pick a plan.`;
   } else if (state === "locked") {
     title = "Pick a plan to keep using Recall";
     detail = "Your free trial has ended. Everything you saved is still here.";
@@ -195,7 +197,7 @@ function PlanCard({ plan, status, featured, highlight }: { plan: Plan; status: B
         {current ? (
           <span className="rounded-full bg-fill px-3 py-1.5 text-xs font-medium text-muted">Current</span>
         ) : (
-          pitch.badge && (
+          featured && pitch.badge && (
             <span className="rounded-full bg-accent/15 px-3 py-1.5 text-xs font-semibold text-accent">{pitch.badge}</span>
           )
         )}
@@ -274,7 +276,7 @@ function DemoControls({ status, onChanged }: { status: BillingStatus; onChanged:
     { state: "trial", label: "Restart trial" },
     { state: "locked", label: "End trial now" },
     { state: "home", label: "Home (no payment)" },
-    { state: "pro", label: "Pro (no payment)" },
+    { state: "pro", label: "Business (no payment)" },
   ];
   return (
     <div className="rounded-2xl border border-dashed border-border-strong px-5 py-4">
@@ -328,6 +330,7 @@ function SyncForm({ onSynced }: { onSynced: (s: BillingStatus) => void }) {
 export function PlanView() {
   const params = useSearchParams();
   const { status, refresh, setStatus } = usePlan();
+  const { mode } = useAppMode();
   const [plans, setPlans] = useState<Plan[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [waiting, setWaiting] = useState(params.get("checkout") === "done");
@@ -380,8 +383,8 @@ export function PlanView() {
   if (error) return <ErrorState message={error} onRetry={load} />;
   if (!plans || !status) return <LoadingState label="Loading plans" />;
 
-  // The top plan is the featured one.
-  const featuredId = plans.reduce((a, b) => (b.level > a.level ? b : a), plans[0])?.id;
+  // The plan that fits the account type is the featured one.
+  const featuredId = mode === "business" ? "pro" : "home";
 
   return (
     <div className="mx-auto max-w-4xl space-y-8 pt-2 md:pt-6">

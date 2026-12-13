@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { BellRing, X } from "lucide-react";
+import { useAppMode } from "@/hooks/use-app-mode";
 import { api } from "@/services/api";
 import type { AlertEvent, StockEvent } from "@/types";
 
@@ -65,6 +66,7 @@ const stockToasts = (events: StockEvent[]): Toast[] =>
  */
 export function AlertsProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const business = useAppMode().mode === "business"; // only a business has an inventory
   const isStation = pathname.startsWith("/station");
   const [rules, setRules] = useState<string[]>([]);
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -88,7 +90,9 @@ export function AlertsProvider({ children }: { children: ReactNode }) {
       cursor.current = feed.cursor ?? cursor.current;
       show(feed.events.map(itemToast));
     };
+    if (!business) stockCursor.current = null; // later on, start from then instead of catching up
     const pollStock = async () => {
+      if (!business) return;
       const since = stockCursor.current;
       const feed = await api.stockEvents(since);
       if (!alive) return;
@@ -103,7 +107,7 @@ export function AlertsProvider({ children }: { children: ReactNode }) {
       alive = false;
       clearInterval(t);
     };
-  }, [isStation]);
+  }, [isStation, business]);
 
   useEffect(() => {
     if (!toasts.length) return;

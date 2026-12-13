@@ -1,6 +1,6 @@
 """Membership plans sold through Whop.
 
-  GET  /api/billing/plans      Home and Pro (monthly) and what they include
+  GET  /api/billing/plans      Home and Business (monthly) and what they include
   GET  /api/billing/me         trial / active plan / locked, and the membership
   POST /api/billing/checkout   Whop checkout link for a plan (card entered on Whop)
   POST /api/billing/sync       pull a membership from Whop right after paying

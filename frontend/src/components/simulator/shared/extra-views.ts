@@ -32,6 +32,8 @@ export interface ExtraViewOptions {
   maxPolarAngle: number;
   /** Where to stand for an angle, given the pane's width / height. Null: keep the last picture's position. */
   pose: (angle: string, aspect: number) => Pose | null;
+  /** Set up whatever depends on where the viewer stands (roof, walls in the way). The main view must do the same for its own camera afterwards. */
+  before?: (camera: THREE.PerspectiveCamera, angle: string) => void;
 }
 
 /**
@@ -113,6 +115,8 @@ export class ExtraViews {
         v.canvas.width = pw;
         v.canvas.height = ph;
       }
+      v.camera.updateMatrixWorld();
+      this.o.before?.(v.camera, v.angle);
       renderer.setViewport(0, this.size.y - h * k, w * k, h * k);
       renderer.render(this.scene, v.camera);
       v.ctx.drawImage(renderer.domElement, 0, 0, pw, ph, 0, 0, pw, ph);

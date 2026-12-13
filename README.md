@@ -100,7 +100,7 @@ Only changes are stored, so a quiet room uses almost no disk. Each camera is re-
 Recall watches store shelves through your cameras and tells you when a product runs low or runs out.
 
 1. Fix a camera in place so it sees the shelf, and start it (**Cameras**).
-2. Open **Inventory → Add shelf**, drag a box around one product's place, name it and choose when it counts as low (30% full by default).
+2. With a Business account (change it under **More → Account type**), open **Inventory → Add shelf**, drag a box around one product's place, name it and choose when it counts as low (30% full by default).
 3. Take two photos from that card, in any order: one with the shelf **full**, one with it **empty**.
 
 Each shelf then shows how full it is. Anything low or empty appears under **Restock now**, and every open Recall page shows an alert (a system notification if the tab is in the background).
@@ -314,10 +314,10 @@ Backend tests use a scripted fake detector, so they run in under a second withou
 
 ## Memberships (Whop)
 
-Every new account gets 3 days of full Pro access with no card. After that the
+Every new account gets 3 days of full Business access with no card. After that the
 app locks until the user picks a plan on Whop (the card is entered at Whop
 checkout): Home $9.99/mo (everything except theft detection and guide-me, no
-limits) or Pro $199.99/mo (adds theft detection and guide-me, for shops).
+limits) or Business $199.99/mo (adds theft detection and guide-me, for shops).
 Checkout, webhook-driven membership sync and the lock are enforced on the
 server. See [WHOP_SETUP.md](WHOP_SETUP.md) for the plan table, what to create in
 Whop and the `.env` settings. In development the Plan page can restart or end

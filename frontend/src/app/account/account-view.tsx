@@ -43,13 +43,13 @@ export function AccountView() {
             {name && <ListRow label={name} />}
             <ListRow label={email ?? "Your account"} />
             {profile.phone && <ListRow label="Phone" value={profile.phone} />}
+            <ListRow label="Account type" value={profile.use === "business" ? "Business" : "House"} />
             {profile.use === "business" && (
               <ListRow
-                label={profile.storeName || "Business"}
-                value={profile.businessType === "warehouse" ? "Warehouse" : "Store"}
+                label={profile.businessType === "warehouse" ? "Warehouse" : "Store"}
+                value={profile.storeName || "No name yet"}
               />
             )}
-            {profile.use === "home" && <ListRow label="Using Recall at" value="Home" />}
             <ListAction label="Edit Details" onClick={() => setSheet("details")} />
             {hasPassword && <ListAction label="Change Password" onClick={() => setSheet("password")} />}
           </ListGroup>

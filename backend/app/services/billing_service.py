@@ -1,9 +1,9 @@
 """Membership plans: who may use Recall, and with which features.
 
-- New accounts get a free trial with Pro features (TRIAL_DAYS, 3 by default),
+- New accounts get a free trial with Business features (TRIAL_DAYS, 3 by default),
   no card needed. The trial starts the first time the account is seen.
 - After the trial the app is locked (402 plan_required on every data endpoint)
-  until the user has a valid Whop membership for Home or Pro.
+  until the user has a valid Whop membership for Home or Business.
 - Memberships arrive through Whop webhooks (membership.activated / .updated,
   payment.succeeded), or on demand via `sync_membership` after checkout.
 - Checkout sessions carry `recall_user_id` in metadata; Whop copies it onto the
@@ -131,7 +131,7 @@ class BillingService:
             return
         if self.access(user_id).state == "locked":
             raise PlanRequiredError(
-                f"Your {self.settings.trial_days:g}-day free trial has ended. Pick Home or Pro to keep using Recall."
+                f"Your {self.settings.trial_days:g}-day free trial has ended. Pick Home or Business to keep using Recall."
             )
 
     def has(self, user_id: str, feature: str) -> bool:

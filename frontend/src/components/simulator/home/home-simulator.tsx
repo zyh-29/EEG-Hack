@@ -81,6 +81,7 @@ export function HomeSimulator() {
   const [paused, setPaused] = useState(false);
   const [showTruth, setShowTruth] = useState(true);
   const [cones, setCones] = useState(true);
+  const [roof, setRoof] = useState(false);
   const { full, enter, exit } = useFullscreen();
   const [count, setCount] = useState<AngleCount>("1");
   const [angles, setAngles] = useState(DEFAULT_ANGLES);
@@ -279,6 +280,7 @@ export function HomeSimulator() {
       />
       <Check label="True spots" title="Show where things really are" checked={showTruth} onChange={setShowTruth} />
       {mode === "3d" && <Check label="View cones" title="Show what each camera covers" checked={cones} onChange={setCones} />}
+      {mode === "3d" && view === "both" && <Check label="Roof" title="Put the roof on" checked={roof} onChange={setRoof} />}
     </>
   );
 
@@ -332,7 +334,8 @@ export function HomeSimulator() {
 
   const stage = (
     <div className={cn(full ? "flex h-full flex-col gap-2" : "space-y-3")}>
-      {hideState && (
+      {/* Full screen: once answered, the house gets the room. */}
+      {hideState && !(full && result) && (
         <div
           className={cn(
             "flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-2xl px-4 text-sm animate-fade-in",
@@ -387,7 +390,7 @@ export function HomeSimulator() {
               onAngle={(i, v) => setAngles(shownAngles.map((a, j) => (j === i ? v : a)))}
               views={getViews}
             >
-              <House3D sceneRef={sceneRef} view={view} onPick={pickFromView} cones={cones} full={full} compact={count !== "1"} />
+              <House3D sceneRef={sceneRef} view={view} onPick={pickFromView} cones={cones} roof={roof} full={full} compact={count !== "1"} />
             </AngleGrid>
           </Card>
         ) : (

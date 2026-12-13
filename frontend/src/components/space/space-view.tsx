@@ -14,6 +14,7 @@ import { cn } from "@/lib/cn";
 import { titleCase } from "@/lib/format";
 import { pauseReason, rigCameras, rigReady, savedHeight, stepText } from "@/lib/space/rig";
 import { CAMERA_COLORS, defaultLayers, SpaceScene, type SurfaceStyle, type Viewpoint } from "@/lib/space/scene";
+import { useAppMode } from "@/hooks/use-app-mode";
 import { shelfColor, shelfStatus } from "@/lib/space/shelves";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -64,7 +65,10 @@ export function SpaceView() {
   const [asking, setAsking] = useState<Mode | null>(null); // a mode switch waiting for confirmation
 
   const onSurface = useCallback((data: ArrayBuffer) => scene.current?.setSurface(data), []);
-  const { state, error, reset } = useSpace(onSurface);
+  const { state: live, error, reset } = useSpace(onSurface);
+  const { mode: account } = useAppMode();
+  // Shelves belong to Inventory, which only a business has.
+  const state = useMemo(() => (live && account === "home" ? { ...live, shelves: [] } : live), [live, account]);
   const names = useMemo(() => new Map((state?.cameras ?? []).map((c) => [c.device_id, cameraName(c)])), [state?.cameras]);
   const mode: Mode = state?.mode === "fixed" ? "fixed" : "automatic";
   // The rig's own status names the cameras by role and says why a fixed model paused.

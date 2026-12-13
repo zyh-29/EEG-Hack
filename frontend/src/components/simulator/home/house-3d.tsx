@@ -15,6 +15,7 @@ export function House3D({
   view,
   onPick,
   cones,
+  roof,
   full,
   compact,
 }: {
@@ -22,6 +23,8 @@ export function House3D({
   view: FloorView;
   onPick: (itemId: string) => void;
   cones: boolean;
+  /** Only drawn over both floors. */
+  roof: boolean;
   full: boolean;
   /** One of several views: no room for hints. */
   compact: boolean;
@@ -40,12 +43,15 @@ export function House3D({
     let scene: HouseScene;
     try {
       scene = new HouseScene(el, readPalette(el), (id) => pick.current(id));
-    } catch {
+    } catch (err) {
+      console.error(err);
       // No WebGL (old phone, blocked GPU): the 2D plan still works.
       queueMicrotask(() => setFailed(true));
       return;
     }
     sceneRef.current = scene;
+    // Dev only: lets screenshot scripts frame the camera.
+    if (process.env.NODE_ENV !== "production") (window as unknown as { __house?: HouseScene }).__house = scene;
     const mq = darkQuery();
     const onTheme = () => scene.setTheme(readPalette(el));
     mq.addEventListener("change", onTheme);
@@ -63,6 +69,10 @@ export function House3D({
   useEffect(() => {
     sceneRef.current?.setCones(cones);
   }, [cones, sceneRef]);
+
+  useEffect(() => {
+    sceneRef.current?.setRoof(roof && view === "both");
+  }, [roof, view, sceneRef]);
 
   const preset = (p: Preset) => sceneRef.current?.preset(p);
 

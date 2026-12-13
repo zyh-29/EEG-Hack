@@ -24,6 +24,8 @@ export interface Room {
   privacy?: "bedroom" | "bathroom";
   /** Not part of the living space (garage). */
   outside?: boolean;
+  /** L-shaped rooms: walk via here between the two parts, not through a wall. */
+  joint?: { x: number; y: number };
 }
 
 export interface Furniture {
@@ -46,6 +48,10 @@ export interface Door {
   wall: "h" | "v";
   width: number;
   exterior?: boolean;
+  /** A wide opening with no door leaf or header (stair side, landing). */
+  open?: boolean;
+  /** Where people walk through, if not the middle of the gap. */
+  via?: { x: number; y: number };
 }
 
 export interface Camera {
@@ -75,8 +81,9 @@ export const ROOMS: Room[] = [
   { id: "kitchen", floor: 1, name: "Kitchen", phrase: "the kitchen", rects: [r(20, 0, 18, 15)] },
   { id: "dining", floor: 1, name: "Dining", phrase: "the dining room", rects: [r(38, 0, 18, 15)] },
   { id: "halfbath", floor: 1, name: "Half bath", phrase: "the half bath", rects: [r(12, 13, 8, 8)], privacy: "bathroom" },
-  { id: "stairs1", floor: 1, name: "Stairs", phrase: "the stairs", rects: [r(20, 15, 7, 11)] },
-  { id: "foyer", floor: 1, name: "Entry", phrase: "the entry", rects: [r(12, 21, 8, 9), r(20, 26, 7, 4)] },
+  { id: "stairs1", floor: 1, name: "Stairs", phrase: "the stairs", rects: [r(23.5, 15, 3.5, 15)] },
+  // Centre-hall entry: the front hall runs past the stairs to the kitchen.
+  { id: "foyer", floor: 1, name: "Entry", phrase: "the entry", rects: [r(12, 21, 8, 9), r(20, 15, 3.5, 15)], joint: { x: 21.2, y: 25.5 } },
   { id: "living", floor: 1, name: "Living room", phrase: "the living room", rects: [r(27, 15, 29, 15)] },
   // Floor 2
   { id: "maya", floor: 2, name: "Maya's room", phrase: "Maya's room", rects: [r(12, 0, 14, 12)], privacy: "bedroom" },
@@ -100,21 +107,60 @@ export const DOORS: Door[] = [
   { floor: 1, a: "kitchen", b: "dining", x: 38, y: 8, wall: "v", width: 8 },
   { floor: 1, a: "kitchen", b: "living", x: 32, y: 15, wall: "h", width: 8 },
   { floor: 1, a: "dining", b: "living", x: 47, y: 15, wall: "h", width: 6 },
-  { floor: 1, a: "foyer", b: "living", x: 27, y: 28, wall: "v", width: 3.5 },
+  { floor: 1, a: "foyer", b: "kitchen", x: 21.75, y: 15, wall: "h", width: 3 },
   { floor: 1, a: "foyer", b: "halfbath", x: 16, y: 21, wall: "h", width: 2.6 },
-  { floor: 1, a: "foyer", b: "stairs1", x: 23.5, y: 26, wall: "h", width: 4 },
+  // The stair's open side (a balustrade); you step on at the foot.
+  { floor: 1, a: "foyer", b: "stairs1", x: 23.5, y: 22.5, wall: "v", width: 15, open: true, via: { x: 23.2, y: 29.2 } },
   // Floor 2
   { floor: 2, a: "hall", b: "maya", x: 20, y: 12, wall: "h", width: 2.8 },
   { floor: 2, a: "hall", b: "leo", x: 33, y: 12, wall: "h", width: 2.8 },
   { floor: 2, a: "hall", b: "primary", x: 40, y: 14, wall: "v", width: 2.8 },
   { floor: 2, a: "hall", b: "kidsbath", x: 16, y: 16, wall: "h", width: 2.6 },
-  { floor: 2, a: "hall", b: "stairs2", x: 23.5, y: 16, wall: "h", width: 4 },
+  { floor: 2, a: "hall", b: "stairs2", x: 23.5, y: 16, wall: "h", width: 7, open: true, via: { x: 25.25, y: 15.6 } },
   { floor: 2, a: "hall", b: "playroom", x: 33.5, y: 16, wall: "h", width: 4 },
   { floor: 2, a: "primary", b: "primarybath", x: 48, y: 18, wall: "h", width: 2.8 },
 ];
 
-/** Where the two flights of stairs meet: walking here changes floor. */
-export const STAIR_LINK = { a: "stairs1", b: "stairs2", x: 23.5, y: 17.5 };
+/** Storey heights in feet: 9 ft (2.7 m) ceilings and a 1 ft floor structure. */
+export const CEILING = 9;
+export const FLOOR2_Y = 10;
+
+/**
+ * One straight flight from the front hall up to the upstairs hall:
+ * 16 risers of 7.5 in (19 cm) and 15 treads of 10 in (25 cm). It climbs
+ * north, from its foot near the front door to the top at the hall.
+ */
+export const STAIR = {
+  x: 23.5,
+  w: 3.5,
+  /** Plan y of the top nosing (meets the upstairs hall). */
+  top: 16,
+  risers: 16,
+  tread: 0.83,
+  /** Plan y of the first riser. */
+  get foot() {
+    return this.top + (this.risers - 1) * this.tread;
+  },
+  get rise() {
+    return FLOOR2_Y / this.risers;
+  },
+  /** Middle of the flight, where people walk. */
+  get cx() {
+    return this.x + this.w / 2;
+  },
+};
+
+/** Upstairs, the floor is open above the flight wherever you'd hit your head. */
+export const STAIRWELL: Rect = { x: STAIR.x, y: STAIR.top, w: STAIR.w, h: 9.6 };
+
+/** Walking up: the foot, the top (still floor 1), then step onto floor 2. */
+export const STAIR_LINK = { a: "stairs1", b: "stairs2", x: STAIR.cx, foot: STAIR.foot + 0.75, top: STAIR.top };
+
+/** Height above floor 1 of someone standing at plan (x, y) on the stairs. */
+export function stairHeight(y: number): number {
+  const t = (STAIR.foot + STAIR.tread * 0.5 - y) / (STAIR.foot + STAIR.tread * 0.5 - STAIR.top);
+  return Math.min(1, Math.max(0, t)) * FLOOR2_Y;
+}
 
 export const FURNITURE: Furniture[] = [
   // Garage
@@ -135,8 +181,8 @@ export const FURNITURE: Furniture[] = [
   { id: "hbvanity", floor: 1, room: "halfbath", kind: "counter", rect: r(12.5, 13.5, 3.5, 2), surface: "on the half-bath sink" },
   { id: "hbtoilet", floor: 1, room: "halfbath", kind: "toilet", rect: r(17.5, 13.6, 2, 2.6) },
   // Entry
-  { id: "console", floor: 1, room: "foyer", kind: "table", rect: r(12.5, 22.5, 1.6, 5), surface: "on the entry console" },
-  { id: "shoebench", floor: 1, room: "foyer", kind: "counter", rect: r(21.5, 28.2, 5, 1.4), surface: "on the shoe bench" },
+  { id: "console", floor: 1, room: "foyer", kind: "table", rect: r(12.5, 21.6, 1.4, 4.2), surface: "on the entry console" },
+  { id: "shoebench", floor: 1, room: "foyer", kind: "counter", rect: r(12.5, 26.4, 1.5, 3.2), surface: "on the shoe bench" },
   // Living
   { id: "sofa", floor: 1, room: "living", kind: "sofa", rect: r(36, 26.5, 14, 3), surface: "on the sofa" },
   { id: "coffeetable", floor: 1, room: "living", kind: "table", rect: r(39, 21, 8, 3), surface: "on the coffee table" },
@@ -157,10 +203,10 @@ export const FURNITURE: Furniture[] = [
   { id: "nightr", floor: 2, room: "primary", kind: "table", rect: r(52.4, 1.5, 2, 2), surface: "on the right nightstand" },
   { id: "dresser", floor: 2, room: "primary", kind: "counter", rect: r(44, 16, 8, 1.6), surface: "on the dresser" },
   // Primary bath
-  { id: "pvanity", floor: 2, room: "primarybath", kind: "counter", rect: r(41, 28, 8, 1.6), surface: "on the primary bath vanity" },
+  { id: "pvanity", floor: 2, room: "primarybath", kind: "counter", rect: r(40.4, 20.5, 1.7, 7.5), surface: "on the primary bath vanity" },
   { id: "ptub", floor: 2, room: "primarybath", kind: "tub", rect: r(50, 20, 5.5, 9) },
   // Shared bath
-  { id: "kbvanity", floor: 2, room: "kidsbath", kind: "counter", rect: r(12.5, 17, 2, 5), surface: "on the shared bath vanity" },
+  { id: "kbvanity", floor: 2, room: "kidsbath", kind: "counter", rect: r(18.2, 18.4, 1.7, 5.2), surface: "on the shared bath vanity" },
   { id: "kbtub", floor: 2, room: "kidsbath", kind: "tub", rect: r(12.5, 25, 7, 4.5) },
   // Hall
   { id: "halltable", floor: 2, room: "hall", kind: "table", rect: r(28, 12.3, 4, 1.1), surface: "on the hall table" },
@@ -237,4 +283,62 @@ export function coverageNote(room: Room): string {
   if (room.privacy === "bedroom") return "Not watched: bedroom, private on purpose";
   if (room.privacy === "bathroom") return "Not watched: bathroom, private on purpose";
   return "Not watched: no camera here";
+}
+
+export interface WallSeg {
+  horizontal: boolean;
+  at: number;
+  a: number;
+  b: number;
+  exterior: boolean;
+}
+
+/** Every wall on a floor: wherever two different rooms (or a room and outside)
+ * meet, minus door openings. Shared walls come out once. */
+export function wallSegments(floor: FloorId): WallSeg[] {
+  const rooms = ROOMS.filter((r) => r.floor === floor);
+  const doors = DOORS.filter((d) => d.floor === floor);
+  const out: WallSeg[] = [];
+  for (const horizontal of [true, false]) {
+    const lines = new Set<number>();
+    for (const room of rooms) for (const r of room.rects) for (const v of horizontal ? [r.y, r.y + r.h] : [r.x, r.x + r.w]) lines.add(v);
+    for (const at of lines) {
+      const cuts = new Set<number>();
+      for (const room of rooms) {
+        for (const r of room.rects) {
+          const onLine = horizontal ? r.y === at || r.y + r.h === at : r.x === at || r.x + r.w === at;
+          if (onLine) for (const v of horizontal ? [r.x, r.x + r.w] : [r.y, r.y + r.h]) cuts.add(v);
+        }
+      }
+      const lineDoors = doors.filter((d) => (d.wall === "h") === horizontal && (horizontal ? d.y : d.x) === at);
+      for (const d of lineDoors) {
+        const c = horizontal ? d.x : d.y;
+        cuts.add(c - d.width / 2);
+        cuts.add(c + d.width / 2);
+      }
+      const sorted = [...cuts].sort((p, q) => p - q);
+      let cur: WallSeg | null = null;
+      for (let i = 0; i < sorted.length - 1; i++) {
+        const a = sorted[i];
+        const b = sorted[i + 1];
+        if (b - a < 1e-3) continue;
+        const mid = (a + b) / 2;
+        const A = horizontal ? roomAt(floor, mid, at - 0.05) : roomAt(floor, at - 0.05, mid);
+        const B = horizontal ? roomAt(floor, mid, at + 0.05) : roomAt(floor, at + 0.05, mid);
+        const door = lineDoors.some((d) => Math.abs(mid - (horizontal ? d.x : d.y)) < d.width / 2);
+        const wall = A?.id !== B?.id && !door;
+        if (!wall) {
+          cur = null;
+          continue;
+        }
+        const exterior = !A || !B || !!A.outside !== !!B.outside;
+        if (cur && cur.b === a && cur.exterior === exterior) cur.b = b;
+        else {
+          cur = { horizontal, at, a, b, exterior };
+          out.push(cur);
+        }
+      }
+    }
+  }
+  return out;
 }

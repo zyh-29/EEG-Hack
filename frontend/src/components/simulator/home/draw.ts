@@ -1,4 +1,4 @@
-import { CAMERAS, DOORS, FURNITURE, PLAN_H, PLAN_W, ROOMS, ROOM_BY_ID, type FloorId, type Rect } from "./house";
+import { CAMERAS, FURNITURE, PLAN_H, PLAN_W, ROOMS, ROOM_BY_ID, STAIR, STAIRWELL, wallSegments, type FloorId, type Rect } from "./house";
 import type { Point, SimState } from "./sim";
 import { darkQuery } from "@/lib/theme";
 
@@ -139,44 +139,101 @@ export function drawFloor(ctx: CanvasRenderingContext2D, sim: SimState, o: DrawO
     }
   }
 
-  // Stairs treads
-  for (const room of rooms.filter((r) => r.id.startsWith("stairs"))) {
-    const r = room.rects[0];
-    ctx.strokeStyle = withAlpha(c.fg, 0.2);
+  // Stairs: one straight flight climbing north from the front hall.
+  {
+    const x0 = STAIR.x;
+    const x1 = STAIR.x + STAIR.w;
     ctx.lineWidth = px;
-    for (let y = r.y + 1; y < r.y + r.h - 0.5; y += 1) {
+    if (floor === 1) {
+      ctx.fillStyle = c.dark ? "#3a342c" : "#efe6d8";
+      ctx.fillRect(x0, STAIR.top, STAIR.w, STAIR.foot - STAIR.top);
+      ctx.strokeStyle = withAlpha(c.fg, 0.35);
+      for (let i = 0; i < STAIR.risers; i++) {
+        const y = STAIR.foot - i * STAIR.tread;
+        ctx.beginPath();
+        ctx.moveTo(x0, y);
+        ctx.lineTo(x1, y);
+        ctx.stroke();
+      }
+    } else {
+      // The stairwell: open to the floor below, with a railing round it.
+      ctx.fillStyle = c.dark ? "#1f1f22" : "#e9e9ee";
+      ctx.fillRect(STAIRWELL.x, STAIRWELL.y, STAIRWELL.w, STAIRWELL.h);
+      ctx.strokeStyle = withAlpha(c.fg, 0.18);
+      ctx.setLineDash([3 * px, 3 * px]);
+      for (let i = 1; i < STAIR.risers; i++) {
+        const y = STAIR.top + i * STAIR.tread;
+        if (y > STAIRWELL.y + STAIRWELL.h) break;
+        ctx.beginPath();
+        ctx.moveTo(x0, y);
+        ctx.lineTo(x1, y);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.strokeStyle = withAlpha(c.fg, 0.7);
+      ctx.lineWidth = Math.max(0.15, 1.5 * px);
       ctx.beginPath();
-      ctx.moveTo(r.x + 0.6, y);
-      ctx.lineTo(r.x + r.w - 0.6, y);
+      ctx.moveTo(x0, STAIRWELL.y);
+      ctx.lineTo(x0, STAIRWELL.y + STAIRWELL.h);
+      ctx.lineTo(x1, STAIRWELL.y + STAIRWELL.h);
       ctx.stroke();
     }
+    // Direction arrow, pointing up the flight.
+    const cx = STAIR.cx;
+    const yA = floor === 1 ? STAIR.foot - 1 : STAIR.top + 6;
+    const yB = floor === 1 ? STAIR.top + 2 : STAIR.top + 1;
+    ctx.strokeStyle = c.subtle;
     ctx.fillStyle = c.subtle;
-    ctx.font = `600 ${11 * fpx}px system-ui, sans-serif`;
+    ctx.lineWidth = Math.max(0.1, 1.2 * px);
+    ctx.beginPath();
+    ctx.moveTo(cx, yA);
+    ctx.lineTo(cx, yB);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(cx, yB - 0.6);
+    ctx.lineTo(cx - 0.5, yB + 0.3);
+    ctx.lineTo(cx + 0.5, yB + 0.3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.font = `600 ${10 * fpx}px system-ui, sans-serif`;
     ctx.textAlign = "center";
-    ctx.fillText(floor === 1 ? "UP" : "DOWN", r.x + r.w / 2, r.y + r.h / 2);
+    ctx.textBaseline = "middle";
+    ctx.save();
+    ctx.translate(cx, (yA + yB) / 2);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillStyle = c.dark ? "#2c2c2e" : "#fafafa";
+    const tag = floor === 1 ? "UP" : "DOWN";
+    const tw = ctx.measureText(tag).width + 4 * fpx;
+    ctx.fillRect(-tw / 2, -6 * fpx, tw, 12 * fpx);
+    ctx.fillStyle = c.subtle;
+    ctx.fillText(tag, 0, 0);
+    ctx.restore();
   }
 
-  // Walls
+  // Walls: exterior thicker. Door gaps are already left out.
   ctx.strokeStyle = c.fg;
-  ctx.lineWidth = Math.max(0.35, 2.5 * px);
-  ctx.lineJoin = "miter";
-  for (const room of rooms) {
+  ctx.lineCap = "square";
+  for (const w of wallSegments(floor)) {
+    ctx.lineWidth = w.exterior ? Math.max(0.5, 3.5 * px) : Math.max(0.3, 2 * px);
     ctx.beginPath();
-    room.rects.forEach((r) => rectPath(ctx, r));
+    if (w.horizontal) {
+      ctx.moveTo(w.a, w.at);
+      ctx.lineTo(w.b, w.at);
+    } else {
+      ctx.moveTo(w.at, w.a);
+      ctx.lineTo(w.at, w.b);
+    }
     ctx.stroke();
   }
-  // Door gaps
-  for (const d of DOORS.filter((k) => k.floor === floor)) {
-    ctx.fillStyle = d.exterior ? c.surface : c.dark ? "#2c2c2e" : "#fafafa";
-    const t = 0.5;
-    if (d.wall === "h") ctx.fillRect(d.x - d.width / 2, d.y - t, d.width, t * 2);
-    else ctx.fillRect(d.x - t, d.y - d.width / 2, t * 2, d.width);
-  }
-  // L-shaped entry: erase the seam between its two rectangles.
-  const foyer = ROOM_BY_ID.foyer;
+  ctx.lineCap = "butt";
+  // Balustrade along the stair's open side.
   if (floor === 1) {
-    ctx.fillStyle = c.dark ? "#2c2c2e" : "#fafafa";
-    ctx.fillRect(foyer.rects[1].x - 0.5, foyer.rects[1].y + 0.4, 1, foyer.rects[1].h - 0.8);
+    ctx.strokeStyle = withAlpha(c.fg, 0.6);
+    ctx.lineWidth = Math.max(0.12, 1.2 * px);
+    ctx.beginPath();
+    ctx.moveTo(STAIR.x, STAIR.top);
+    ctx.lineTo(STAIR.x, STAIR.foot);
+    ctx.stroke();
   }
 
   // Room labels
@@ -187,7 +244,7 @@ export function drawFloor(ctx: CanvasRenderingContext2D, sim: SimState, o: DrawO
       if (room.id.startsWith("stairs")) continue;
       const r = room.rects[0];
       const cx = r.x + r.w / 2;
-      const cy = room.id === "hall" ? r.y + r.h / 2 : r.y + r.h - 1.4;
+      const cy = room.id === "hall" ? r.y + r.h / 2 : room.id === "foyer" ? r.y + r.h / 2 + 1 : r.y + r.h - 1.4;
       ctx.fillStyle = c.muted;
       ctx.font = `600 ${11 * fpx}px system-ui, sans-serif`;
       ctx.fillText(room.name, cx, cy - (watched.has(room.id) ? 0 : 6 * fpx));

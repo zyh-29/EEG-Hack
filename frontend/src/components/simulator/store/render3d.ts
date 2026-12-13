@@ -4,13 +4,41 @@
  *
  * World units: one unit is one grid cell (about half a metre). Cell (x, y) is
  * world (x, height, y), so the front wall with the doors is at +z.
+ *
+ * Everything is built in code (no model files). Static parts are merged into a
+ * handful of meshes per material; products, people and carts are instanced.
  */
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { ExtraViews, type Pose } from "../shared/extra-views";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import type { ConcealmentEvent, Shopper, StoreSim } from "./engine";
-import type { Shelf, StoreLayout } from "./layout";
-import { aisleLabelSpots, drawFloor, paintHeat, sectionRect, type Theme } from "./render";
+import type { Kiosk, Rect, Shelf, StoreLayout } from "./layout";
+import {
+  Batch,
+  atlasMaterial,
+  batchMesh,
+  beltTexture,
+  bottleGeometry,
+  boxGeometry,
+  canGeometry,
+  color,
+  floorTexture,
+  garmentGeometry,
+  hash,
+  kioskTexture,
+  menuTexture,
+  pegboardTexture,
+  priceStripTexture,
+  productAtlas,
+  rng,
+  screenTexture,
+  signTexture,
+  tileOffset,
+  type FloorZone,
+} from "./models3d";
+import { Crowd, cartGeometry, cartWireMaterial, type PersonIn } from "./people3d";
+import { aisleLabelSpots, paintHeat, sectionRect, type Theme } from "./render";
 
 export type Preset = "overview" | "iso" | "follow";
 
@@ -31,59 +59,22 @@ export interface Frame3D {
   flaggedInPane: boolean;
 }
 
-const SHELF_H = 3.4;
-const LEVELS = [0.35, 1.35, 2.35];
-const WALL_H = 4.6;
+const SHELF_H = 3.6;
+const LEVELS = [0.32, 1.14, 1.96, 2.78];
+const FRIDGE_H = 3.9;
+const FRIDGE_LEVELS = [0.42, 1.06, 1.7, 2.34, 2.98];
+const RACK_H = 3;
+const WALL_H = 6;
 const FRONT_H = 1.4;
+const CEIL_H = 10;
 const CAM_H = 5.4;
 /** Just under the camera housing. */
 const CCTV_Y = CAM_H - 0.35;
-const PERSON_H = 3.3;
-const MAX_SHOPPERS = 96;
+const PERSON_H = 3.6;
+const KIOSK_H = 3.2;
+const MAX_PEOPLE = 112;
 
-const hash = (s: string) => {
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
-  return h >>> 0;
-};
-
-function color(css: string): THREE.Color {
-  const c = new THREE.Color();
-  try {
-    c.setStyle(css);
-  } catch {
-    c.set(0x888888);
-  }
-  return c;
-}
-
-/** A text label as a sprite (canvas texture). Height in world units. */
-function textSprite(text: string, opts: { bg: string; fg: string; height: number; bold?: boolean }): THREE.Sprite {
-  const px = 64;
-  const font = `${opts.bold === false ? 600 : 800} ${px * 0.62}px -apple-system, system-ui, sans-serif`;
-  const probe = document.createElement("canvas").getContext("2d")!;
-  probe.font = font;
-  const w = Math.ceil(probe.measureText(text).width + px * 0.8);
-  const canvas = document.createElement("canvas");
-  canvas.width = w;
-  canvas.height = px;
-  const ctx = canvas.getContext("2d")!;
-  ctx.beginPath();
-  ctx.roundRect(0, 0, w, px, px / 2);
-  ctx.fillStyle = opts.bg;
-  ctx.fill();
-  ctx.font = font;
-  ctx.fillStyle = opts.fg;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(text, w / 2, px / 2 + 2);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
-  sprite.scale.set((opts.height * w) / px, opts.height, 1);
-  return sprite;
-}
+const shelfHeight = (s: Shelf) => (s.kind === "fridge" ? FRIDGE_H : s.kind === "rack" ? RACK_H : SHELF_H);
 
 function disposeTree(root: THREE.Object3D): void {
   root.traverse((o) => {
@@ -97,27 +88,88 @@ function disposeTree(root: THREE.Object3D): void {
   });
 }
 
-/** One product section on a shelf: its product blocks (slots) and the stock tag(s). */
+/** A product instance: which shape mesh it is in, and its index there. */
+interface Slot {
+  kind: number;
+  idx: number;
+}
+
+/** One product section on a shelf: its product instances and the stock tag(s). */
 interface Section {
   productId: string;
   max: number;
   fallback: number;
-  /** Instance indices in the product mesh, in the order they disappear as stock runs out (last first). */
-  slots: number[];
+  /** Instances in the order they disappear as stock runs out (last first). */
+  slots: Slot[];
   matrices: THREE.Matrix4[];
   tags: number[];
   shown: number;
   status: number;
 }
 
+/** Product shapes, one instanced mesh each. */
+const BOX = 0;
+const BOTTLE = 1;
+const CAN = 2;
+const GARMENT = 3;
+
+interface ProdInst {
+  m: THREE.Matrix4;
+  tile: number;
+  tint: THREE.Color;
+}
+
+/** Shelf-local frame: `a` runs along the shelf, `c` across it (centre line at 0). */
+interface SFrame {
+  vertical: boolean;
+  len: number;
+  t: number;
+  x0: number;
+  z0: number;
+}
+
+function sframe(r: { x: number; y: number; w: number; h: number }): SFrame {
+  const vertical = r.h >= r.w;
+  return { vertical, len: vertical ? r.h : r.w, t: vertical ? r.w : r.h, x0: r.x, z0: r.y };
+}
+
+function at(F: SFrame, a: number, c: number): [number, number] {
+  return F.vertical ? [F.x0 + F.t / 2 + c, F.z0 + a] : [F.x0 + a, F.z0 + F.t / 2 + c];
+}
+
+/** A box in shelf-local coordinates. */
+function fbox(b: Batch, F: SFrame, a0: number, a1: number, c0: number, c1: number, y0: number, y1: number, col: THREE.Color = WHITE, uv?: [number, number]) {
+  const [x, z] = at(F, (a0 + a1) / 2, (c0 + c1) / 2);
+  const da = Math.abs(a1 - a0);
+  const dc = Math.abs(c1 - c0);
+  b.box(x, (y0 + y1) / 2, z, F.vertical ? dc : da, y1 - y0, F.vertical ? da : dc, col, 0, uv);
+}
+
 const HIDDEN = new THREE.Matrix4().makeScale(0, 0, 0);
+const WHITE = new THREE.Color(1, 1, 1);
+
+interface Batches {
+  paint: Batch;
+  metal: Batch;
+  glow: Batch;
+  glass: Batch;
+  peg: Batch;
+  price: Batch;
+  belt: Batch;
+  screen: Batch;
+  ceiling: Batch;
+  ceilingGlow: Batch;
+}
+
+const hsl = (hue: number, sat: number, light: number) => new THREE.Color().setHSL(hue / 360, sat, light);
+const C = (hex: number | string) => (typeof hex === "number" ? new THREE.Color(hex) : color(hex));
 
 export class StoreScene3D {
   onPick: (id: string | null) => void = () => {};
 
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
-  private camera = new THREE.PerspectiveCamera(42, 1, 0.5, 600);
+  private camera = new THREE.PerspectiveCamera(42, 1, 0.3, 700);
   private controls: OrbitControls;
   /** The other angles shown next to the main view. */
   readonly extra: ExtraViews;
@@ -133,30 +185,37 @@ export class StoreScene3D {
   private labelPool: HTMLDivElement[] = [];
   private width = 0;
   private height = 0;
+  private envTex: THREE.Texture | null = null;
+  private sun: THREE.DirectionalLight;
+  private hemi: THREE.HemisphereLight;
 
   private layout: StoreLayout | null = null;
   private theme: Theme | null = null;
   private statics = new THREE.Group();
+  private ceiling = new THREE.Group();
   private conesGroup = new THREE.Group();
   private sections: Section[] = [];
-  private productMesh: THREE.InstancedMesh | null = null;
+  private prodMeshes: THREE.InstancedMesh[] = [];
   private tagMesh: THREE.InstancedMesh | null = null;
-  private structMesh: THREE.InstancedMesh | null = null;
-  /** Shelf id for each instance of the structure / product meshes, for picking. */
-  private structOwner: string[] = [];
-  private productOwner: string[] = [];
+  private pickMesh: THREE.InstancedMesh | null = null;
+  private pickOwner: string[] = [];
+  private cameraMeshes: THREE.Object3D[] = [];
   private statusColors: THREE.Color[] = [];
+  private beltTex: THREE.Texture | null = null;
+  private doors: { cx: number; cz: number; w: number; left: THREE.Object3D; right: THREE.Object3D; open: number }[] = [];
+  private staff: PersonIn[] = [];
+  private shelfRects: { x: number; y: number; w: number; h: number }[] = [];
+  /** Hanging signs, so the ones between the camera and what it looks at can fade. */
+  private signs: { mat: THREE.MeshBasicMaterial; box: THREE.Box3; shown: WeakMap<THREE.Camera, number> }[] = [];
+  private ray = new THREE.Ray();
 
   private heatCanvas = document.createElement("canvas");
   private heatTex: THREE.CanvasTexture;
   private heatPlane: THREE.Mesh;
   private heatAt = 0;
 
-  private bodies: THREE.InstancedMesh;
-  private heads: THREE.InstancedMesh;
-  private packs: THREE.InstancedMesh;
-  private blobs: THREE.InstancedMesh;
-  private pose = new Map<number, { x: number; y: number; yaw: number; phase: number }>();
+  private crowd: Crowd;
+  private people: PersonIn[] = [];
 
   private rings: THREE.Mesh[] = [];
   private beams: THREE.Mesh[] = [];
@@ -177,22 +236,43 @@ export class StoreScene3D {
   private tmpQ = new THREE.Quaternion();
   private tmpV = new THREE.Vector3();
   private tmpS = new THREE.Vector3();
-  private tmpC = new THREE.Color();
 
   constructor(private host: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.domElement.className = "block size-full touch-none";
     host.append(this.renderer.domElement);
     this.labels = document.createElement("div");
     this.labels.className = "pointer-events-none absolute inset-0 overflow-hidden";
     host.append(this.labels);
 
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8a96, 1.6));
-    const sun = new THREE.DirectionalLight(0xffffff, 1.4);
-    sun.position.set(20, 60, 40);
-    this.scene.add(sun);
-    this.scene.add(this.statics, this.conesGroup, this.route);
+    // Warm interior light: sky/ground fill, one shadow-casting key light, and a
+    // soft studio environment for reflections on metal and glass.
+    this.hemi = new THREE.HemisphereLight(0xfff3e2, 0x6d6862, 1.05);
+    this.sun = new THREE.DirectionalLight(0xfff0dc, 2.3);
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.bias = -0.0004;
+    this.sun.shadow.normalBias = 0.03;
+    this.sun.shadow.radius = 3;
+    this.scene.add(this.hemi, this.sun, this.sun.target);
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const room = new RoomEnvironment();
+      this.envTex = pmrem.fromScene(room, 0.04).texture;
+      room.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
+      pmrem.dispose();
+      this.scene.environment = this.envTex;
+      this.scene.environmentIntensity = 0.35;
+    } catch {
+      // Reflections are a nicety.
+    }
+    this.scene.add(this.statics, this.ceiling, this.conesGroup, this.route);
 
     // Heat map: a canvas one pixel per cell, stretched over the floor.
     this.heatTex = new THREE.CanvasTexture(this.heatCanvas);
@@ -202,73 +282,45 @@ export class StoreScene3D {
     this.heatTex.generateMipmaps = false;
     this.heatPlane = new THREE.Mesh(
       new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ map: this.heatTex, transparent: true, depthWrite: false, opacity: 0.9 }),
+      new THREE.MeshBasicMaterial({ map: this.heatTex, transparent: true, depthWrite: false, opacity: 0.9, toneMapped: false }),
     );
     this.heatPlane.renderOrder = 2;
     this.heatPlane.visible = false;
     this.scene.add(this.heatPlane);
 
-    // Shoppers: capsule body, head, backpack, soft shadow; all instanced.
-    const bodyGeo = new THREE.CapsuleGeometry(0.42, 1.6, 3, 10).translate(0, 1.25, 0);
-    this.bodies = new THREE.InstancedMesh(bodyGeo, new THREE.MeshStandardMaterial({ roughness: 0.7 }), MAX_SHOPPERS);
-    this.heads = new THREE.InstancedMesh(
-      new THREE.SphereGeometry(0.36, 12, 8).translate(0, 2.9, 0),
-      new THREE.MeshStandardMaterial({ roughness: 0.6 }),
-      MAX_SHOPPERS,
-    );
-    this.packs = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(0.34, 0.8, 0.62).translate(-0.5, 1.75, 0),
-      new THREE.MeshStandardMaterial({ color: 0x7a4f24, roughness: 0.8 }),
-      MAX_SHOPPERS,
-    );
-    this.blobs = new THREE.InstancedMesh(
-      new THREE.CircleGeometry(0.6, 16).rotateX(-Math.PI / 2).translate(0, 0.03, 0),
-      new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.18, depthWrite: false }),
-      MAX_SHOPPERS,
-    );
-    for (const m of [this.bodies, this.heads, this.packs, this.blobs]) {
-      m.count = 0;
-      m.frustumCulled = false;
-      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      this.scene.add(m);
-    }
-    // instanceColor buffers exist from the start, so the first frame isn't a recompile.
-    const white = new THREE.Color(1, 1, 1);
-    for (let i = 0; i < MAX_SHOPPERS; i++) {
-      this.bodies.setColorAt(i, white);
-      this.heads.setColorAt(i, white);
-    }
+    this.crowd = new Crowd(MAX_PEOPLE);
+    this.scene.add(this.crowd.group);
 
     // Alert rings and beams (a few, reused), the alert spot marker.
     const ringGeo = new THREE.RingGeometry(0.85, 1.15, 40).rotateX(-Math.PI / 2);
     const beamGeo = new THREE.CylinderGeometry(0.7, 0.7, 14, 20, 1, true).translate(0, 7, 0);
     for (let i = 0; i < 4; i++) {
-      const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: 0xff3b30, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+      const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: 0xff3b30, transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
       ring.visible = false;
       ring.renderOrder = 3;
-      const beam = new THREE.Mesh(beamGeo, new THREE.MeshBasicMaterial({ color: 0xff3b30, transparent: true, opacity: 0.18, depthWrite: false, side: THREE.DoubleSide }));
+      const beam = new THREE.Mesh(beamGeo, new THREE.MeshBasicMaterial({ color: 0xff3b30, transparent: true, opacity: 0.18, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
       beam.visible = false;
       this.rings.push(ring);
       this.beams.push(beam);
       this.scene.add(ring, beam);
     }
-    this.marker = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: 0xff3b30, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+    this.marker = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: 0xff3b30, transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
     this.marker.visible = false;
     this.scene.add(this.marker);
 
     // Find-an-item: a glowing box around the shelf, a pin over the section, an outline for the selected shelf.
     this.highlight = new THREE.Mesh(
       new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0),
-      new THREE.MeshBasicMaterial({ color: 0x0071e3, transparent: true, opacity: 0.2, depthWrite: false }),
+      new THREE.MeshBasicMaterial({ color: 0x0071e3, transparent: true, opacity: 0.2, depthWrite: false, toneMapped: false }),
     );
     this.highlight.visible = false;
     this.outline = new THREE.LineSegments(
       new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)),
-      new THREE.LineBasicMaterial({ color: 0x0071e3 }),
+      new THREE.LineBasicMaterial({ color: 0x0071e3, toneMapped: false }),
     );
     this.outline.visible = false;
     this.pin = new THREE.Group();
-    const pinMat = new THREE.MeshStandardMaterial({ color: 0xff3b30, roughness: 0.4 });
+    const pinMat = new THREE.MeshStandardMaterial({ color: 0xff3b30, roughness: 0.4, emissive: 0x551010 });
     const cone = new THREE.Mesh(new THREE.ConeGeometry(0.45, 1.2, 16).rotateX(Math.PI).translate(0, 0.6, 0), pinMat);
     const ball = new THREE.Mesh(new THREE.SphereGeometry(0.6, 16, 12).translate(0, 1.4, 0), pinMat);
     this.pin.add(cone, ball);
@@ -297,9 +349,9 @@ export class StoreScene3D {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.1;
-    this.controls.maxPolarAngle = Math.PI / 2 - 0.08;
-    this.controls.minDistance = 6;
-    this.controls.maxDistance = 160;
+    this.controls.maxPolarAngle = Math.PI / 2 - 0.04;
+    this.controls.minDistance = 3;
+    this.controls.maxDistance = 170;
     this.controls.screenSpacePanning = false;
     this.controls.zoomToCursor = true;
     this.controls.addEventListener("start", () => {
@@ -315,12 +367,15 @@ export class StoreScene3D {
       maxDistance: this.controls.maxDistance,
       maxPolarAngle: this.controls.maxPolarAngle,
       pose: (angle, aspect) => this.anglePose(angle, aspect),
+      before: (camera, angle) => {
+        // Keep clear whatever the view is centred on: the followed person, or the spot on the floor it points at.
+        const followed = this.follows.get(angle)?.target;
+        const dir = camera.getWorldDirection(new THREE.Vector3());
+        const goal = followed ?? camera.position.clone().addScaledVector(dir, dir.y < -0.05 ? camera.position.y / -dir.y : 30);
+        // A CCTV view looks out through its own cone: leave the cones out of it.
+        this.dress(camera, this.current?.dt ?? 0, !!this.current?.cones && !angle.startsWith("cam:"), [goal]);
+      },
     });
-    // A CCTV view looks out through its own cone: leave the cones out of it.
-    this.scene.onBeforeRender = (_r, _s, camera) => {
-      this.conesGroup.visible = !!this.current?.cones && (camera === this.camera || camera.position.y !== CCTV_Y);
-    };
-
     this.renderer.domElement.addEventListener("pointerdown", this.onDown);
     this.renderer.domElement.addEventListener("pointerup", this.onUp);
     this.observer = new ResizeObserver(this.resize);
@@ -334,7 +389,9 @@ export class StoreScene3D {
     this.renderer.domElement.removeEventListener("pointerup", this.onUp);
     this.extra.dispose();
     this.controls.dispose();
+    this.crowd.dispose();
     disposeTree(this.scene);
+    this.envTex?.dispose();
     this.heatTex.dispose();
     this.dashTex.dispose();
     this.renderer.dispose();
@@ -459,8 +516,8 @@ export class StoreScene3D {
     this.flyTo(() => {
       const s = sim?.shoppers.find((x) => x.id === id);
       if (!s) return null;
-      const target = new THREE.Vector3(s.x + s.ox, 1.5, s.y + s.oy);
-      return { pos: target.clone().add(new THREE.Vector3(0, 20, 18)), target };
+      const target = new THREE.Vector3(s.x + s.ox, 1.8, s.y + s.oy);
+      return { pos: target.clone().add(new THREE.Vector3(0, 15, 14)), target };
     });
   }
 
@@ -483,7 +540,7 @@ export class StoreScene3D {
       const s = sim?.shoppers.find((x) => x.id === this.followId);
       if (!s) this.followId = null;
       else {
-        const goal = this.tmpV.set(s.x + s.ox, 1.5, s.y + s.oy).sub(this.controls.target);
+        const goal = this.tmpV.set(s.x + s.ox, 1.8, s.y + s.oy).sub(this.controls.target);
         goal.multiplyScalar(1 - Math.exp(-dt * 5));
         this.controls.target.add(goal);
         this.camera.position.add(goal);
@@ -497,6 +554,7 @@ export class StoreScene3D {
       t.y = THREE.MathUtils.clamp(t.y, 0, 8);
     }
     this.controls.update();
+    if (this.camera.position.y < 0.6) this.camera.position.y = 0.6;
   }
 
   /* ---------------- Picking ---------------- */
@@ -512,16 +570,11 @@ export class StoreScene3D {
     const r = this.renderer.domElement.getBoundingClientRect();
     const ndc = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
     this.raycaster.setFromCamera(ndc, this.camera);
-    const targets: THREE.Object3D[] = [];
-    if (this.structMesh) targets.push(this.structMesh);
-    if (this.productMesh) targets.push(this.productMesh);
-    this.statics.traverse((o) => {
-      if (o.userData.cameraId) targets.push(o);
-    });
+    const targets: THREE.Object3D[] = [...this.cameraMeshes];
+    if (this.pickMesh) targets.push(this.pickMesh);
     const hit = this.raycaster.intersectObjects(targets, false)[0];
     if (!hit) return this.onPick(null);
-    if (hit.object === this.structMesh && hit.instanceId !== undefined) return this.onPick(this.structOwner[hit.instanceId] || null);
-    if (hit.object === this.productMesh && hit.instanceId !== undefined) return this.onPick(this.productOwner[hit.instanceId] || null);
+    if (hit.object === this.pickMesh && hit.instanceId !== undefined) return this.onPick(this.pickOwner[hit.instanceId] || null);
     this.onPick((hit.object.userData.cameraId as string) ?? null);
   };
 
@@ -531,193 +584,976 @@ export class StoreScene3D {
     const firstTime = this.layout === null;
     disposeTree(this.statics);
     this.statics.clear();
+    disposeTree(this.ceiling);
+    this.ceiling.clear();
     disposeTree(this.conesGroup);
     this.conesGroup.clear();
     this.sections = [];
+    this.doors = [];
+    this.signs = [];
+    this.staff = [];
+    this.cameraMeshes = [];
     this.layout = L;
     this.theme = theme;
     this.routeKey = null;
+    this.shelfRects = L.shelves.filter((s) => s.kind !== "rack");
     const dark = theme.dark;
-    this.scene.background = new THREE.Color(dark ? 0x0b0b0e : 0xe9ebf0);
+    this.scene.background = new THREE.Color(dark ? 0x0d0d10 : 0xe6e8ec);
     this.statusColors = [color(theme.success), color(theme.warning), color(theme.danger)];
     (this.highlight.material as THREE.MeshBasicMaterial).color = color(theme.accent);
     (this.outline.material as THREE.LineBasicMaterial).color = color(theme.accent);
 
-    // Floor: the 2D plan (zones, labels, aisle signs) painted into a texture.
-    const fc = document.createElement("canvas");
-    const cell = Math.min(28, Math.floor(2048 / Math.max(L.w, L.h)));
-    fc.width = L.w * cell;
-    fc.height = L.h * cell;
-    const fctx = fc.getContext("2d")!;
-    drawFloor(fctx, L, { cell, theme, showGrid: true, showCones: false, showCameras: false });
-    const floorTex = new THREE.CanvasTexture(fc);
-    floorTex.colorSpace = THREE.SRGBColorSpace;
-    floorTex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(L.w, L.h).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.95 }));
+    // Key light: from the front-left, high, with a shadow box around the store.
+    const span = Math.max(L.w, L.h);
+    this.sun.position.set(L.w * 0.25, 55, L.h * 0.5 + 45);
+    this.sun.target.position.set(L.w / 2, 0, L.h / 2);
+    const sc = this.sun.shadow.camera;
+    sc.left = sc.bottom = -span * 0.62;
+    sc.right = sc.top = span * 0.62;
+    sc.near = 10;
+    sc.far = 160;
+    sc.updateProjectionMatrix();
+
+    const B: Batches = {
+      paint: new Batch(),
+      metal: new Batch(),
+      glow: new Batch(),
+      glass: new Batch(),
+      peg: new Batch(),
+      price: new Batch(),
+      belt: new Batch(),
+      screen: new Batch(),
+      ceiling: new Batch(),
+      ceilingGlow: new Batch(),
+    };
+    const prods: ProdInst[][] = [[], [], [], []];
+    const pick: { x: number; y: number; z: number; w: number; h: number; d: number; owner: string }[] = [];
+    const tags: THREE.Matrix4[] = [];
+
+    this.buildFloor(L, dark);
+    this.buildShell(L, B);
+    this.buildDoors(L, B);
+    for (const c of L.counters) this.buildCounter(c, L, B);
+    for (const f of L.fixtures) this.buildFixture(f, L, B);
+    for (const s of L.shelves) {
+      this.buildShelf(s, L, B, prods, tags);
+      const h = shelfHeight(s);
+      pick.push({ x: s.x + s.w / 2, y: h / 2, z: s.y + s.h / 2, w: s.w, h, d: s.h, owner: s.id });
+    }
+    for (const k of L.kiosks) {
+      this.buildKiosk(k, theme);
+      // A little wider than the stand, so it's easy to tap.
+      pick.push({ x: k.x + 0.5, y: KIOSK_H / 2, z: k.y + 0.5, w: 1.6, h: KIOSK_H, d: 1.6, owner: k.id });
+    }
+    this.buildApparelWall(L, B, prods);
+    this.buildCartCorral(L, B);
+    this.buildSigns(L, theme);
+    this.buildCeiling(L, B);
+
+    // Merge the batches.
+    const peg = pegboardTexture();
+    const price = priceStripTexture();
+    this.beltTex = beltTexture();
+    const screen = screenTexture("pos");
+    const mats = {
+      paint: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62, metalness: 0 }),
+      metal: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.32, metalness: 0.8 }),
+      glow: new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }),
+      glass: new THREE.MeshStandardMaterial({ color: 0xd8eef6, transparent: true, opacity: 0.16, roughness: 0.05, metalness: 0.3, depthWrite: false }),
+      peg: new THREE.MeshStandardMaterial({ map: peg, vertexColors: true, roughness: 0.8 }),
+      price: new THREE.MeshStandardMaterial({ map: price, roughness: 0.5 }),
+      belt: new THREE.MeshStandardMaterial({ map: this.beltTex, roughness: 0.85 }),
+      screen: new THREE.MeshBasicMaterial({ map: screen, toneMapped: false }),
+    };
+    const add = (m: THREE.Mesh | null, group: THREE.Object3D = this.statics) => m && group.add(m);
+    add(batchMesh(B.paint, mats.paint, { cast: true }));
+    add(batchMesh(B.metal, mats.metal, { cast: true }));
+    add(batchMesh(B.glow, mats.glow));
+    add(batchMesh(B.peg, mats.peg, { cast: true }));
+    add(batchMesh(B.price, mats.price));
+    add(batchMesh(B.belt, mats.belt));
+    add(batchMesh(B.screen, mats.screen));
+    const glass = batchMesh(B.glass, mats.glass, { receive: false });
+    if (glass) {
+      glass.renderOrder = 1;
+      this.statics.add(glass);
+    }
+    add(batchMesh(B.ceiling, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.5 })), this.ceiling);
+    add(batchMesh(B.ceilingGlow, new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false })), this.ceiling);
+
+    // Products: one instanced mesh per shape, the label atlas shared.
+    const atlas = productAtlas();
+    const geos = [boxGeometry(), bottleGeometry(), canGeometry(), garmentGeometry()];
+    this.prodMeshes = geos.map((g, k) => {
+      const list = prods[k];
+      const n = Math.max(1, list.length);
+      const mat =
+        k === GARMENT
+          ? new THREE.MeshStandardMaterial({ roughness: 0.92, side: THREE.DoubleSide })
+          : atlasMaterial(atlas, { roughness: k === BOX ? 0.6 : 0.4, metalness: k === CAN ? 0.35 : 0 });
+      if (k !== GARMENT) {
+        const off = new Float32Array(n * 2);
+        list.forEach((p, i) => {
+          const [u, v] = tileOffset(p.tile);
+          off[i * 2] = u;
+          off[i * 2 + 1] = v;
+        });
+        g.setAttribute("tileOff", new THREE.InstancedBufferAttribute(off, 2));
+      }
+      const mesh = new THREE.InstancedMesh(g, mat, n);
+      list.forEach((p, i) => {
+        mesh.setMatrixAt(i, p.m);
+        mesh.setColorAt(i, p.tint);
+      });
+      mesh.count = list.length;
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      mesh.receiveShadow = true;
+      mesh.castShadow = k === GARMENT;
+      mesh.computeBoundingSphere();
+      this.statics.add(mesh);
+      return mesh;
+    });
+    // Keep each section's matrices so a slot can be shown again after a restock.
+    for (const sec of this.sections) sec.matrices = sec.slots.map((s) => prods[s.kind][s.idx].m);
+
+    // Stock-state tags on the kick plates.
+    const tagMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ toneMapped: false }), Math.max(1, tags.length));
+    tags.forEach((m, i) => {
+      tagMesh.setMatrixAt(i, m);
+      tagMesh.setColorAt(i, this.statusColors[0]);
+    });
+    tagMesh.count = tags.length;
+    this.tagMesh = tagMesh;
+    this.statics.add(tagMesh);
+
+    // Invisible pick boxes, one per shelf and kiosk.
+    const pickMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial(), Math.max(1, pick.length));
+    this.pickOwner = [];
+    pick.forEach((p, i) => {
+      pickMesh.setMatrixAt(i, this.tmpM.compose(this.tmpV.set(p.x, p.y, p.z), this.tmpQ.identity(), this.tmpS.set(p.w, p.h, p.d)));
+      this.pickOwner[i] = p.owner;
+    });
+    pickMesh.count = pick.length;
+    pickMesh.visible = false;
+    pickMesh.computeBoundingSphere();
+    this.pickMesh = pickMesh;
+    this.statics.add(pickMesh);
+
+    this.buildCameras(L, theme);
+
+    if (firstTime) {
+      // Start on the overview, no flight.
+      this.preset("overview", null, new Set());
+      if (this.fly) {
+        const goal = this.fly.to();
+        if (goal) {
+          this.camera.position.copy(goal.pos);
+          this.controls.target.copy(goal.target);
+        }
+        this.fly = null;
+      }
+    }
+  }
+
+  private buildFloor(L: StoreLayout, dark: boolean) {
+    const zones: FloorZone[] = [];
+    for (const d of L.departments) for (const z of d.zones) zones.push({ ...z, kind: d.id === "apparel" ? "wood" : "tint", hue: d.hue });
+    const cafe = L.fixtures.find((f) => /caf/i.test(f.label ?? ""));
+    if (cafe) {
+      // The café floor: its counter plus the tables near it.
+      let x0 = cafe.x;
+      let y0 = cafe.y;
+      let x1 = cafe.x + cafe.w;
+      let y1 = cafe.y + cafe.h;
+      for (const f of L.fixtures) {
+        if (f.label || Math.hypot(f.x - cafe.x, f.y - cafe.y) > 9) continue;
+        x0 = Math.min(x0, f.x);
+        y0 = Math.min(y0, f.y);
+        x1 = Math.max(x1, f.x + f.w);
+        y1 = Math.max(y1, f.y + f.h);
+      }
+      zones.push({ x: Math.max(0.5, x0 - 0.5), y: y0 - 0.5, w: x1 - x0 + 1, h: y1 - y0 + 1, kind: "wood" });
+    }
+    for (const d of L.doors) zones.push({ x: d.x, y: L.h - 3, w: d.w, h: 2.5, kind: "mat" });
+    const tex = floorTexture(L.w, L.h, zones, dark, 1536);
+    tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(L.w, L.h).rotateX(-Math.PI / 2),
+      new THREE.MeshStandardMaterial({ map: tex, roughness: 0.32, metalness: 0.02, envMapIntensity: 0.8 }),
+    );
     floor.position.set(L.w / 2, 0, L.h / 2);
+    floor.receiveShadow = true;
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(L.w * 6, L.h * 6).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: dark ? 0x111114 : 0xdfe1e6 }),
+      new THREE.MeshBasicMaterial({ color: dark ? 0x111114 : 0xd9dbe0 }),
     );
     ground.position.set(L.w / 2, -0.05, L.h / 2);
     this.statics.add(floor, ground);
     this.heatPlane.scale.set(L.w, 1, L.h);
     this.heatPlane.position.set(L.w / 2, 0.04, L.h / 2);
+  }
 
-    // Static boxes (walls, shelf frames, counters, fixtures) share one instanced mesh.
-    type Box = { x: number; y: number; z: number; w: number; h: number; d: number; color: THREE.Color; owner?: string };
-    const boxes: Box[] = [];
-    const box = (x0: number, z0: number, w: number, d: number, y0: number, h: number, c: THREE.Color, owner?: string) =>
-      boxes.push({ x: x0 + w / 2, y: y0 + h / 2, z: z0 + d / 2, w, h, d, color: c, owner });
-    const wallC = color(dark ? "#5a5a62" : "#c9cbd2");
-    const frameC = color(dark ? "#4a4a52" : "#b4b7bf");
-    const boardC = color(dark ? "#34343b" : "#eceef2");
-    const counterC = color(dark ? "#3a3a42" : "#cfd2d8");
-    const fixtureC = color(dark ? "#4a3f55" : "#d9cfe6");
-    const darkC = color("#2a2a30");
-
-    // Walls: tall at the back and sides, low at the front so you can see in.
-    box(0, 0, L.w, 0.5, 0, WALL_H, wallC);
-    box(0, 0, 0.5, L.h, 0, WALL_H, wallC);
-    box(L.w - 0.5, 0, 0.5, L.h, 0, WALL_H, wallC);
+  /** Walls: tall at the back and sides, cut low at the front so you can see in. */
+  private buildShell(L: StoreLayout, B: Batches) {
+    const wall = C(0xf1ede6);
+    const base = C(0x5d5f63);
+    const cut = C(0x2b2c30);
+    const trim = C(0xb9bcc2);
+    const T = 0.5;
+    const tall = (x0: number, z0: number, w: number, d: number) => {
+      B.paint.slab(x0, z0, w, d, 0, WALL_H, wall);
+      B.paint.slab(x0, z0, w, d, WALL_H - 0.04, 0.08, cut);
+      // Rubber base and a mid trim line on the inner faces.
+      const inX = w > d;
+      if (inX) {
+        const zf = z0 < L.h / 2 ? z0 + d : z0 - 0.02;
+        B.paint.slab(x0, zf, w, 0.02, 0, 0.3, base);
+        B.paint.slab(x0, zf, w, 0.02, 4.2, 0.08, trim);
+      } else {
+        const xf = x0 < L.w / 2 ? x0 + w : x0 - 0.02;
+        B.paint.slab(xf, z0, 0.02, d, 0, 0.3, base);
+        B.paint.slab(xf, z0, 0.02, d, 4.2, 0.08, trim);
+      }
+    };
+    tall(0, 0, L.w, T);
+    tall(0, T, T, L.h - T);
+    tall(L.w - T, T, T, L.h - T);
+    // Department colour bands along the back wall above the fridges.
+    for (const d of L.departments) for (const z of d.zones) {
+      if (z.y > 2) continue;
+      B.paint.slab(z.x + 0.2, T, z.w - 0.4, 0.03, 4.4, 1.1, hsl(d.hue, 0.45, 0.46));
+    }
+    // Front: a low storefront base with a dark "section cut" cap, glazing mullions stubs.
     const doors = [...L.doors].sort((a, b) => a.x - b.x);
-    let x0 = 0;
+    let x0 = T;
+    const front = (a: number, b: number) => {
+      if (b - a <= 0.01) return;
+      B.paint.slab(a, L.h - T, b - a, T, 0, FRONT_H, wall);
+      B.paint.slab(a, L.h - T, b - a, T, FRONT_H - 0.04, 0.08, cut);
+      B.paint.slab(a, L.h - T - 0.02, b - a, 0.02, 0, 0.3, base);
+    };
     for (const d of doors) {
-      if (d.x > x0) box(x0, L.h - 0.5, d.x - x0, 0.5, 0, FRONT_H, wallC);
+      front(x0, d.x);
       x0 = d.x + d.w;
-      // Door frame: two posts and a header in the door's colour.
-      const dc = color(d.kind === "entrance" ? theme.success : theme.subtle);
-      box(d.x, L.h - 0.5, 0.2, 0.5, 0, 4, dc);
-      box(d.x + d.w - 0.2, L.h - 0.5, 0.2, 0.5, 0, 4, dc);
-      box(d.x, L.h - 0.5, d.w, 0.5, 3.6, 0.4, dc);
-      const sign = textSprite(d.kind === "entrance" ? "ENTRANCE" : "EXIT", { bg: d.kind === "entrance" ? theme.success : theme.subtle, fg: "#fff", height: 0.9 });
-      sign.position.set(d.x + d.w / 2, 4.7, L.h - 0.25);
+    }
+    front(x0, L.w - T);
+  }
+
+  /** Sliding glass doors with frames and a lit sign; they open when someone is near. */
+  private buildDoors(L: StoreLayout, B: Batches) {
+    const frame = C(0x8e9298);
+    const z = L.h - 0.25;
+    for (const d of L.doors) {
+      const H = 4.4;
+      B.metal.slab(d.x - 0.1, L.h - 0.5, 0.2, 0.5, 0, H, frame);
+      B.metal.slab(d.x + d.w - 0.1, L.h - 0.5, 0.2, 0.5, 0, H, frame);
+      B.metal.slab(d.x - 0.1, L.h - 0.5, d.w + 0.2, 0.5, H, 0.3, frame);
+      // Track on the floor.
+      B.metal.slab(d.x, L.h - 0.32, d.w, 0.14, 0, 0.03, C(0x8e9197));
+      const entrance = d.kind === "entrance";
+      const { tex, aspect } = signTexture(entrance ? "ENTRANCE" : "EXIT", { bg: entrance ? "#1f7a45" : "#3a3d42", fg: "#ffffff" });
+      const sh = 0.42;
+      const sign = new THREE.Mesh(new THREE.BoxGeometry(Math.min(d.w - 0.3, sh * aspect), sh, 0.06), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
+      sign.position.set(d.x + d.w / 2, H + 0.25, L.h - 0.5 - 0.05);
+      const sign2 = sign.clone();
+      sign2.position.z = L.h + 0.03;
+      this.statics.add(sign, sign2);
+      // Two glass leaves, each a group so it can slide.
+      const mk = () => {
+        const g = new THREE.Group();
+        const w = d.w / 2;
+        const glass = new THREE.Mesh(
+          new THREE.BoxGeometry(w - 0.12, H - 0.3, 0.04),
+          new THREE.MeshStandardMaterial({ color: 0xcfe9f3, transparent: true, opacity: 0.22, roughness: 0.05, metalness: 0.3, depthWrite: false }),
+        );
+        glass.position.set(0, H / 2, 0);
+        glass.renderOrder = 1;
+        const fm = new THREE.MeshStandardMaterial({ color: 0x5a5e64, roughness: 0.35, metalness: 0.8 });
+        const stile = new THREE.BoxGeometry(0.06, H - 0.1, 0.07);
+        const rail = new THREE.BoxGeometry(w, 0.1, 0.07);
+        const s1 = new THREE.Mesh(stile, fm);
+        s1.position.set(-w / 2 + 0.03, H / 2, 0);
+        const s2 = new THREE.Mesh(stile.clone(), fm);
+        s2.position.set(w / 2 - 0.03, H / 2, 0);
+        const r1 = new THREE.Mesh(rail, fm);
+        r1.position.set(0, 0.1, 0);
+        const r2 = new THREE.Mesh(rail.clone(), fm);
+        r2.position.set(0, H - 0.05, 0);
+        g.add(glass, s1, s2, r1, r2);
+        return g;
+      };
+      const left = mk();
+      const right = mk();
+      left.position.set(d.x + d.w / 4, 0, z);
+      right.position.set(d.x + (3 * d.w) / 4, 0, z);
+      this.statics.add(left, right);
+      this.doors.push({ cx: d.x + d.w / 2, cz: L.h - 0.5, w: d.w, left, right, open: 0 });
+    }
+  }
+
+  /** Checkout lanes (long counters) and self-checkouts (one-cell counters). */
+  private buildCounter(c: Rect, L: StoreLayout, B: Batches) {
+    const lane = c.h > 1 || c.w > 1;
+    const F = sframe(c);
+    const t = F.t;
+    const len = F.len;
+    // The customer side is where the engine puts the pay spot: the right/east side if free.
+    const blocked = (x: number, y: number) =>
+      [...L.counters, ...L.fixtures, ...L.shelves].some((r) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
+    const cust = F.vertical ? (blocked(c.x + c.w, c.y + Math.floor(c.h / 2)) ? -1 : 1) : 1;
+    const body = C(0xe9e7e3);
+    const kick = C(0x3b3d42);
+    const steel = C(0xc9ccd1);
+    const darkC = C(0x1c1d20);
+    if (lane) {
+      fbox(B.paint, F, 0.05, len - 0.05, -t / 2 + 0.05, t / 2 - 0.05, 0, 0.16, kick);
+      fbox(B.paint, F, 0.05, len - 0.05, -t / 2 + 0.05, t / 2 - 0.05, 0.16, 1.72, body);
+      // Accent panel on the customer face.
+      fbox(B.paint, F, 0.15, len * 0.68, cust * (t / 2 - 0.05), cust * (t / 2 - 0.03), 0.4, 1.5, C(0x56606e));
+      fbox(B.metal, F, 0.02, len - 0.02, -t / 2 + 0.02, t / 2 - 0.02, 1.72, 1.78, steel);
+      // Belt with side rails.
+      const b0 = 0.1;
+      const b1 = len * 0.5;
+      fbox(B.belt, F, b0, b1, -t * 0.3, t * 0.3, 1.78, 1.82, C(0xffffff), [1, (b1 - b0) * 2]);
+      for (const s of [-1, 1]) fbox(B.metal, F, b0, b1, s * t * 0.3, s * t * 0.36, 1.78, 1.86, steel);
+      // Scanner: flat glass with a glowing line, and a tower.
+      fbox(B.paint, F, len * 0.53, len * 0.66, -t * 0.32, t * 0.32, 1.78, 1.8, darkC);
+      fbox(B.glow, F, len * 0.58, len * 0.6, -t * 0.25, t * 0.25, 1.8, 1.805, C(0xff3b30));
+      fbox(B.paint, F, len * 0.53, len * 0.56, -t * 0.32, t * 0.1, 1.78, 2.2, darkC);
+      // Register screen on a post, facing the cashier; customer display and card reader on the other side.
+      const reg = len * 0.62;
+      fbox(B.metal, F, reg - 0.03, reg + 0.03, -cust * t * 0.42, -cust * t * 0.36, 1.78, 2.5, steel);
+      fbox(B.paint, F, reg - 0.32, reg + 0.32, -cust * t * 0.36, -cust * t * 0.3, 2.3, 2.75, darkC);
+      fbox(B.screen, F, reg - 0.29, reg + 0.29, -cust * t * 0.3, -cust * t * 0.29, 2.33, 2.72, C(0xffffff));
+      fbox(B.metal, F, reg - 0.03, reg + 0.03, cust * t * 0.38, cust * t * 0.44, 1.78, 2.3, steel);
+      fbox(B.paint, F, reg - 0.14, reg + 0.14, cust * t * 0.3, cust * t * 0.42, 2.25, 2.5, darkC);
+      fbox(B.screen, F, reg - 0.12, reg + 0.12, cust * t * 0.42, cust * t * 0.43, 2.28, 2.47, C(0xffffff));
+      // Bagging carousel with white bags.
+      const bag0 = len * 0.72;
+      fbox(B.paint, F, bag0, len - 0.05, -t / 2 + 0.05, t / 2 - 0.05, 1.5, 1.56, steel);
+      const [bx, bz] = at(F, (bag0 + len) / 2, 0);
+      B.metal.cyl(bx, 1.56, bz, 0.04, 0.9, steel);
+      for (let i = 0; i < 3; i++) {
+        const ang = (i / 3) * Math.PI * 2 + 0.3;
+        B.paint.box(bx + Math.cos(ang) * 0.22, 2.05, bz + Math.sin(ang) * 0.22, 0.22, 0.45, 0.22, C(0xf7f7f5), -ang);
+      }
+      // Lane light pole with its number, on the cashier side at the start of the belt.
+      const [px, pz] = at(F, 0.12, -cust * (t / 2 - 0.08));
+      B.metal.cyl(px, 1.78, pz, 0.04, 3.2, steel);
+      B.glow.box(px, 5.05, pz, 0.36, 0.14, 0.36, C(0xfff6d8));
+      const num = (c.label ?? "").replace(/\D+/g, "") || "•";
+      const { tex } = signTexture(num, { bg: "#22262c", fg: "#ffffff", h: 96 });
+      const sign = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.42, 0.42), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
+      sign.position.set(px, 5.4, pz);
       this.statics.add(sign);
+      // Cashier on the other side, facing the customer side.
+      const [sx, sz] = at(F, reg, -cust * (t / 2 + 0.55));
+      this.staff.push({ id: -1 - this.staff.length, x: sx, z: sz, action: "staff", backpack: false, items: 0, look: null, yaw: F.vertical ? (cust > 0 ? 0 : Math.PI) : Math.PI / 2, uniform: "#2c5a7a" });
+    } else {
+      // Self-checkout kiosk: cabinet, scanner bed, angled touchscreen, bag stand, number light.
+      const cx = c.x + c.w / 2;
+      const cz = c.y + c.h / 2;
+      B.paint.box(cx, 0.08, cz, 0.84, 0.16, 0.74, kick);
+      B.paint.box(cx, 0.95, cz, 0.84, 1.6, 0.74, body);
+      B.metal.box(cx, 1.78, cz, 0.88, 0.06, 0.78, steel);
+      // The customer stands on the +x side (where the engine puts the pay spot).
+      B.paint.box(cx + 0.08, 1.82, cz, 0.4, 0.03, 0.5, darkC);
+      B.glow.box(cx + 0.08, 1.84, cz, 0.03, 0.005, 0.3, C(0xff3b30));
+      B.metal.box(cx - 0.3, 2.15, cz, 0.06, 0.7, 0.06, steel);
+      const scr = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.46, 0.04), new THREE.MeshBasicMaterial({ map: screenTexture("self"), toneMapped: false }));
+      scr.position.set(cx - 0.24, 2.6, cz);
+      scr.rotation.order = "YXZ";
+      scr.rotation.y = Math.PI / 2;
+      scr.rotation.x = -0.4;
+      this.statics.add(scr);
+      // Bag stand beside it, and a number light on a pole.
+      B.metal.box(cx, 1.4, cz - 0.62, 0.5, 0.04, 0.04, steel);
+      B.metal.cyl(cx, 0, cz - 0.62, 0.03, 1.42, steel);
+      B.paint.box(cx, 1.15, cz - 0.62, 0.34, 0.5, 0.3, C(0xf7f7f5));
+      B.metal.cyl(cx - 0.32, 1.84, cz + 0.3, 0.025, 1.6, steel);
+      B.glow.box(cx - 0.32, 3.5, cz + 0.3, 0.18, 0.18, 0.18, C(0x34c759));
     }
-    if (L.w > x0) box(x0, L.h - 0.5, L.w - x0, 0.5, 0, FRONT_H, wallC);
+    if (c.label && !lane) this.hangingSign(c.label, c.x + c.w / 2, c.y + c.h / 2, 5.6, { bg: "#22262c", fg: "#ffffff" });
+  }
 
-    // Counters: checkout lanes and self-checkouts.
-    for (const c of L.counters) {
-      const lane = c.h > 1 || c.w > 1;
-      box(c.x + 0.1, c.y + 0.1, c.w - 0.2, c.h - 0.2, 0, lane ? 1.8 : 2.0, counterC);
-      if (lane) box(c.x + 0.2, c.y + 0.2, c.w - 0.4, c.h - 0.4, 1.8, 0.06, darkC);
-      box(c.x + c.w * 0.3, c.y + c.h - 0.6, c.w * 0.4, 0.15, lane ? 1.8 : 2.0, 0.7, darkC);
-      if (c.label) {
-        const s = textSprite(c.label, { bg: dark ? "rgba(40,40,46,0.9)" : "rgba(255,255,255,0.92)", fg: dark ? "#f5f5f7" : "#1d1d1f", height: 0.8, bold: false });
-        s.position.set(c.x + c.w / 2, 3.2, c.y + c.h / 2);
-        this.statics.add(s);
+  /** Café, pharmacy, guest services, service counters and café tables. */
+  private buildFixture(f: Rect, L: StoreLayout, B: Batches) {
+    const label = f.label ?? "";
+    const cx = f.x + f.w / 2;
+    const cz = f.y + f.h / 2;
+    const steel = C(0xc9ccd1);
+    if (!label && f.w === 1 && f.h === 1) {
+      // Café table with two chairs.
+      const top = C(0xe8e2d6);
+      const dark = C(0x2a2b2f);
+      B.paint.cyl(cx, 0, cz, 0.26, 0.04, dark);
+      B.metal.cyl(cx, 0.04, cz, 0.04, 1.42, steel);
+      B.paint.cyl(cx, 1.44, cz, 0.46, 0.06, top);
+      const wood = C(0x9a6b43);
+      for (const s of [-1, 1]) {
+        const x = cx + s * 0.68;
+        B.paint.box(x, 0.9, cz, 0.42, 0.06, 0.42, wood);
+        B.paint.box(x + s * 0.2, 1.35, cz, 0.05, 0.85, 0.42, wood);
+        for (const [dx, dz] of [[-0.17, -0.17], [-0.17, 0.17], [0.17, -0.17], [0.17, 0.17]]) B.metal.box(x + dx, 0.44, cz + dz, 0.04, 0.88, 0.04, dark);
+      }
+      return;
+    }
+    // Which side staff stand on: away from the middle of the store.
+    const F = sframe(f);
+    const mid = F.vertical ? L.w / 2 : L.h / 2;
+    const centre = F.vertical ? cx : cz;
+    const back = centre < mid ? -1 : 1;
+    const t = F.t;
+    const len = F.len;
+    const kick = C(0x3b3d42);
+    const staffAt = (a: number, uniform: string) => {
+      const [sx, sz] = at(F, a, back * (t / 2 + 0.5));
+      const yaw = F.vertical ? (back > 0 ? Math.PI : 0) : back > 0 ? -Math.PI / 2 : Math.PI / 2;
+      this.staff.push({ id: -1 - this.staff.length, x: sx, z: sz, action: "staff", backpack: false, items: 0, look: null, yaw, uniform });
+    };
+    if (/caf/i.test(label)) {
+      const wood = C(0x8a5a36);
+      fbox(B.paint, F, 0, len, -t / 2, t / 2, 0, 0.14, kick);
+      fbox(B.paint, F, 0, len, -t / 2, t / 2, 0.14, 1.8, wood);
+      fbox(B.paint, F, -0.05, len + 0.05, -t / 2 - 0.05, t / 2 + 0.05, 1.8, 1.88, C(0xf1ede6));
+      // Pastry case: glass box with a lit inside and pastries.
+      fbox(B.glass, F, len * 0.08, len * 0.45, -t / 2 + 0.05, t / 2 - 0.05, 1.88, 2.5);
+      fbox(B.glow, F, len * 0.08, len * 0.45, -t / 2 + 0.06, t / 2 - 0.06, 2.47, 2.49, C(0xfff2d0));
+      const r = rng(hash(f.id));
+      for (let i = 0; i < 10; i++) {
+        const [px, pz] = at(F, len * (0.1 + r() * 0.32), (r() - 0.5) * t * 0.6);
+        B.paint.box(px, 1.95, pz, 0.14, 0.08, 0.12, C([0xd4a15c, 0xb5733a, 0xf0d9a8, 0x6b3a1e][i % 4]));
+      }
+      // Espresso machine, grinder, cups.
+      const [ex, ez] = at(F, len * 0.68, back * t * 0.15);
+      B.metal.box(ex, 2.25, ez, 0.75, 0.74, 0.45, steel);
+      B.paint.box(ex, 2.65, ez, 0.75, 0.06, 0.45, C(0x1c1d20));
+      for (const dx of [-0.18, 0.18]) B.paint.box(ex + (F.vertical ? 0 : dx), 2.05, ez + (F.vertical ? dx : 0) - back * 0.2 * (F.vertical ? 0 : 1), 0.08, 0.1, 0.08, C(0x1c1d20));
+      const [gx, gz] = at(F, len * 0.86, back * t * 0.15);
+      B.paint.box(gx, 2.2, gz, 0.22, 0.64, 0.22, C(0x1c1d20));
+      for (let i = 0; i < 4; i++) {
+        const [ux, uz] = at(F, len * 0.55 + i * 0.12, -back * t * 0.25);
+        B.paint.cyl(ux, 1.88, uz, 0.05, 0.12, C(0xfafafa), 0.06);
+      }
+      // Menu board hanging behind, pendant lights over the counter.
+      const [mx, mz] = at(F, len / 2, back * (t / 2 + 0.3));
+      const menu = new THREE.Mesh(new THREE.BoxGeometry(Math.min(len, 4), 2, 0.08), new THREE.MeshBasicMaterial({ map: menuTexture(), toneMapped: false }));
+      menu.position.set(mx, 4.8, mz);
+      if (F.vertical) menu.rotation.y = Math.PI / 2;
+      this.statics.add(menu);
+      for (let i = 0; i < 3; i++) {
+        const [lx, lz] = at(F, len * (0.2 + i * 0.3), 0);
+        B.ceiling.cyl(lx, 3.2, lz, 0.01, CEIL_H - 3.2, C(0x222222));
+        B.paint.cyl(lx, 2.95, lz, 0.22, 0.28, C(0x2a2b2f), 0.06);
+        B.glow.cyl(lx, 2.93, lz, 0.18, 0.03, C(0xffe2a8));
+      }
+      staffAt(len * 0.6, "#2e4a3a");
+      return;
+    }
+    if (/pharm/i.test(label)) {
+      const white = C(0xf4f4f2);
+      const green = C(0x2f7d62);
+      fbox(B.paint, F, 0, len, -t / 2, t / 2, 0, 0.14, kick);
+      fbox(B.paint, F, 0, len, -t / 2, t / 2, 0.14, 2.0, white);
+      fbox(B.paint, F, 0, len, -back * (t / 2), -back * (t / 2 + 0.02), 1.2, 1.5, green);
+      fbox(B.paint, F, -0.04, len + 0.04, -t / 2 - 0.04, t / 2 + 0.04, 2.0, 2.08, C(0xd7d3cc));
+      // Glass partitions between windows, a lit canopy.
+      for (let a = 0; a <= len + 0.01; a += len / 4) fbox(B.metal, F, a - 0.04, a + 0.04, -t / 2, t / 2, 2.08, 3.6, steel);
+      fbox(B.glass, F, 0, len, -back * 0.05, back * 0.05, 2.08, 3.6);
+      fbox(B.paint, F, -0.1, len + 0.1, -t / 2 - 0.2, t / 2 + 0.2, 3.6, 3.9, white);
+      fbox(B.glow, F, -0.1, len + 0.1, -back * (t / 2 + 0.2), -back * (t / 2 + 0.21), 3.62, 3.88, C(0xe9fff4));
+      // Prescription bins on the wall behind.
+      const binA = len * 0.05;
+      const r = rng(hash(f.id));
+      for (let row = 0; row < 4; row++) {
+        for (let a = binA; a < len - 0.3; a += 0.42) {
+          const [bx, bz] = at(F, a + 0.2, back * (t / 2 + 0.85));
+          B.paint.box(bx, 1.4 + row * 0.55, bz, F.vertical ? 0.3 : 0.38, 0.4, F.vertical ? 0.38 : 0.3, C(r() < 0.5 ? 0x4f8fdb : r() < 0.5 ? 0xf2f2f2 : 0xf0b429));
+        }
+      }
+      this.hangingSign("PICK UP", ...at(F, len * 0.25, -back * (t / 2 + 0.2)), 4.6, { bg: "#2f7d62", fg: "#ffffff", h: 0.5 });
+      this.hangingSign("DROP OFF", ...at(F, len * 0.75, -back * (t / 2 + 0.2)), 4.6, { bg: "#2f7d62", fg: "#ffffff", h: 0.5 });
+      this.hangingSign(label.replace(/ counter/i, "").toUpperCase(), cx, cz, 6.4, { bg: "#ffffff", fg: "#1f5e49" });
+      staffAt(len * 0.3, "#f4f4f4");
+      staffAt(len * 0.72, "#f4f4f4");
+      return;
+    }
+    const electronics = /electr/i.test(label);
+    // Service counter: laminate body, a top, screens; electronics gets lit glass cases.
+    const body = C(electronics ? 0x2b2e33 : 0xeeebe5);
+    fbox(B.paint, F, 0, len, -t / 2, t / 2, 0, 0.14, kick);
+    fbox(B.paint, F, 0, len, -t / 2, t / 2, 0.14, electronics ? 1.2 : 1.9, body);
+    if (electronics) {
+      fbox(B.glass, F, 0.05, len - 0.05, -t / 2 + 0.04, t / 2 - 0.04, 1.2, 1.95);
+      fbox(B.glow, F, 0.05, len - 0.05, -t / 2 + 0.06, t / 2 - 0.06, 1.2, 1.22, C(0xe8f2ff));
+      fbox(B.metal, F, 0.02, len - 0.02, -t / 2 + 0.02, t / 2 - 0.02, 1.95, 1.99, steel);
+      const r = rng(hash(f.id));
+      for (let a = 0.3; a < len - 0.2; a += 0.5) {
+        const [px, pz] = at(F, a, (r() - 0.5) * 0.2);
+        B.paint.box(px, 1.26, pz, F.vertical ? 0.2 : 0.22, 0.04, F.vertical ? 0.22 : 0.2, C(r() < 0.5 ? 0x111214 : 0xd9dbe0));
+      }
+    } else {
+      fbox(B.paint, F, -0.04, len + 0.04, -t / 2 - 0.04, t / 2 + 0.04, 1.9, 1.98, C(0x6b4a33));
+    }
+    for (let a = len * 0.25; a < len; a += len * 0.5) {
+      const [sx, sz] = at(F, a, back * 0.15);
+      B.paint.box(sx, 2.25, sz, F.vertical ? 0.06 : 0.55, 0.38, F.vertical ? 0.55 : 0.06, C(0x1c1d20));
+      B.screen.box(sx, 2.25, sz - (F.vertical ? 0 : back * 0.035), F.vertical ? 0.07 : 0.5, 0.32, F.vertical ? 0.5 : 0.07, C(0xffffff));
+      staffAt(a, electronics ? "#2c5a7a" : "#2c5a7a");
+    }
+    if (label) this.hangingSign(label.toUpperCase(), cx, cz, 5.6, { bg: "#22262c", fg: "#ffffff", h: 0.6 });
+  }
+
+  /** A tablet on a stand, with a sign above it. Built facing +z, then turned. */
+  private buildKiosk(k: Kiosk, theme: Theme) {
+    const g = new THREE.Group();
+    const body = new THREE.MeshStandardMaterial({ color: 0xf2f3f5, roughness: 0.4, metalness: 0.1 });
+    const part = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, tilt = 0) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z);
+      m.rotation.x = tilt;
+      m.castShadow = m.receiveShadow = true;
+      g.add(m);
+      return m;
+    };
+    part(new THREE.CylinderGeometry(0.48, 0.5, 0.08, 28), new THREE.MeshStandardMaterial({ color: 0x3b3d42, roughness: 0.5, metalness: 0.4 }), 0, 0.04, 0);
+    part(new THREE.BoxGeometry(0.26, 2.2, 0.14), body, 0, 1.15, -0.08);
+    const tilt = -0.3;
+    part(new THREE.BoxGeometry(1.02, 1.34, 0.1), new THREE.MeshStandardMaterial({ color: 0x1c1d20, roughness: 0.3, metalness: 0.3 }), 0, 2.5, 0, tilt);
+    const screen = part(new THREE.PlaneGeometry(0.92, 1.23), new THREE.MeshBasicMaterial({ map: kioskTexture(theme.accent), toneMapped: false }), 0, 2.5 - Math.sin(tilt) * 0.056, Math.cos(tilt) * 0.056, tilt);
+    screen.castShadow = screen.receiveShadow = false;
+    g.position.set(k.x + 0.5, 0, k.y + 0.5);
+    g.rotation.y = Math.PI / 2 - (k.facing * Math.PI) / 180;
+    this.statics.add(g);
+    this.hangingSign("STORE GUIDE", k.x + 0.5, k.y + 0.5, 4.5, { bg: theme.accent, fg: "#ffffff", h: 0.75, tilt: 0.5 });
+  }
+
+  /** A two-sided sign hanging from the ceiling on cables, tilted up a little to read from above. */
+  private hangingSign(text: string, x: number, z: number, y: number, o: { bg: string; fg: string; sub?: string; h?: number; tilt?: number; yaw?: number }) {
+    const { tex, aspect } = signTexture(text, { bg: o.bg, fg: o.fg, sub: o.sub });
+    const h = o.h ?? 0.8;
+    const w = h * aspect;
+    const g = new THREE.Group();
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.06), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, transparent: true }));
+    panel.rotation.x = -(o.tilt ?? 0.35);
+    g.add(panel);
+    g.position.set(x, y, z);
+    if (o.yaw) g.rotation.y = o.yaw;
+    this.statics.add(g);
+    g.updateMatrixWorld(true);
+    this.signs.push({ mat: panel.material, box: new THREE.Box3().setFromObject(panel).expandByScalar(0.1), shown: new WeakMap() });
+    // Cables up to the ceiling only show with the ceiling (not in the cutaway from above).
+    const cables = new THREE.Group();
+    const cable = new THREE.CylinderGeometry(0.012, 0.012, CEIL_H - y, 4).translate(0, (CEIL_H - y) / 2, 0);
+    const cm = new THREE.MeshBasicMaterial({ color: 0x444444 });
+    for (const s of [-1, 1]) {
+      const c = new THREE.Mesh(s < 0 ? cable : cable.clone(), cm);
+      c.position.set(s * w * 0.4, h / 2 - 0.05, 0);
+      cables.add(c);
+    }
+    cables.position.copy(g.position);
+    cables.rotation.copy(g.rotation);
+    this.ceiling.add(cables);
+  }
+
+  private buildShelf(s: Shelf, L: StoreLayout, B: Batches, prods: ProdInst[][], tags: THREE.Matrix4[]) {
+    const n = Math.max(1, s.products.length);
+    const aisle = L.aisles.find((a) => a.id === s.aisle);
+    const dept = L.departments.find((d) => d.id === aisle?.dept);
+    const hue = dept?.hue ?? 210;
+    const style = productStyle(aisle?.dept ?? "", aisle?.name ?? "", s.kind ?? "shelf");
+    const addP = (kind: number, x: number, y: number, z: number, sx: number, sy: number, sz: number, yaw: number, tile: number, tint: THREE.Color) => {
+      const q = new THREE.Quaternion().setFromAxisAngle(THREE.Object3D.DEFAULT_UP, yaw);
+      prods[kind].push({ m: new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), q, new THREE.Vector3(sx, sy, sz)), tile, tint });
+      return { kind, idx: prods[kind].length - 1 };
+    };
+    const addTag = (x: number, z: number, sx: number, sz: number, y = 0.08) =>
+      tags.push(new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion(), new THREE.Vector3(sx, 0.1, sz))) - 1;
+    const scatter = (sec: Section, order: Slot[]) => {
+      // Empty in a scattered order, so a half-empty shelf looks picked over, not cut in half.
+      const seed = hash(sec.productId);
+      sec.slots = order
+        .map((o, j) => ({ o, k: (Math.imul(j + 1, 2654435761) ^ seed) >>> 0 }))
+        .sort((a, b) => a.k - b.k)
+        .map((x) => x.o);
+      this.sections.push(sec);
+    };
+    const metal = C(0xb8bcc3);
+    const deck = C(0xd9dbdf);
+    const kick = C(0x4a4d53);
+
+    if (s.kind === "rack") {
+      // Round apparel rack: weighted base, pole, ring, hangers and garments.
+      const cx = s.x + s.w / 2;
+      const cz = s.y + s.h / 2;
+      const r = Math.min(s.w, s.h) / 2 - 0.2;
+      const top = 2.75;
+      B.paint.cyl(cx, 0, cz, 0.34, 0.07, kick);
+      for (let k = 0; k < 4; k++) {
+        const a = (k / 4) * Math.PI * 2 + Math.PI / 4;
+        B.metal.box(cx + Math.cos(a) * 0.35, 0.05, cz + Math.sin(a) * 0.35, 0.7, 0.05, 0.06, metal, -a);
+      }
+      B.metal.cyl(cx, 0, cz, 0.045, top, metal);
+      const ring = new THREE.TorusGeometry(r, 0.03, 6, 40).rotateX(Math.PI / 2);
+      B.metal.add(ring, new THREE.Matrix4().makeTranslation(cx, top, cz), metal);
+      for (let k = 0; k < 4; k++) {
+        const a = (k / 4) * Math.PI * 2;
+        B.metal.box(cx + (Math.cos(a) * r) / 2, top, cz + (Math.sin(a) * r) / 2, r, 0.03, 0.03, metal, -a);
+      }
+      const count = 18;
+      const per = Math.max(1, Math.floor(count / n));
+      s.products.forEach((p, pi) => {
+        const base = productColor(p.id);
+        const lenY = 1.05 + ((hash(p.id) >> 4) % 50) / 100;
+        const sec: Section = { productId: p.id, max: p.max, fallback: p.stock, slots: [], matrices: [], tags: [], shown: -1, status: -1 };
+        const order: Slot[] = [];
+        for (let k = 0; k < per; k++) {
+          const th = ((pi * per + k) / (per * n)) * Math.PI * 2;
+          const c = base.clone().offsetHSL(((k % 3) - 1) * 0.02, 0, ((k % 4) - 1.5) * 0.04);
+          // Hanger hook, then the garment hanging radially.
+          B.metal.box(cx + Math.cos(th) * r, top - 0.06, cz + Math.sin(th) * r, 0.03, 0.12, 0.03, metal);
+          B.paint.box(cx + Math.cos(th) * r, top - 0.14, cz + Math.sin(th) * r, 0.42, 0.03, 0.03, C(0x222222), -th);
+          order.push(addP(GARMENT, cx + Math.cos(th) * r, top - 0.13, cz + Math.sin(th) * r, 0.52, lenY, 1, -th, 0, c));
+        }
+        sec.tags.push(addTag(cx, cz + 0.36, 0.5, 0.05, 0.1));
+        scatter(sec, order);
+      });
+      return;
+    }
+
+    const F = sframe(s);
+    const fridge = s.kind === "fridge";
+    const H = fridge ? FRIDGE_H : SHELF_H;
+    const t = F.t;
+    const len = F.len;
+    // Faces that hold products: both long sides, or only the side facing the room for fridges.
+    let faces: (-1 | 1)[] = [-1, 1];
+    if (fridge) {
+      const mid = F.vertical ? s.x + s.w / 2 : s.y + s.h / 2;
+      const centre = F.vertical ? L.w / 2 : L.h / 2;
+      faces = [centre > mid ? 1 : -1];
+    }
+    const levels = fridge ? FRIDGE_LEVELS : LEVELS;
+
+    if (fridge) {
+      const f = faces[0];
+      const cabinet = C(0x2e3136);
+      const liner = C(0xf2f5f7);
+      // Cabinet: back, ends, base, canopy.
+      fbox(B.paint, F, 0, len, -f * t / 2, -f * (t / 2 - 0.08), 0, H, cabinet);
+      fbox(B.paint, F, 0, len, -f * (t / 2 - 0.08), -f * (t / 2 - 0.1), 0.3, H - 0.4, liner);
+      for (const a of [0, len - 0.08]) fbox(B.paint, F, a, a + 0.08, -t / 2, t / 2, 0, H, cabinet);
+      fbox(B.paint, F, 0, len, -t / 2, t / 2, 0, 0.3, cabinet);
+      fbox(B.paint, F, -0.02, len + 0.02, -t / 2, t / 2 + 0.06, H - 0.4, H, cabinet);
+      fbox(B.paint, F, 0.1, len - 0.1, f * (t / 2 + 0.06), f * (t / 2 + 0.07), H - 0.34, H - 0.06, hsl(hue, 0.5, 0.4));
+      fbox(B.glow, F, 0.1, len - 0.1, -f * 0.1, f * 0.3, H - 0.42, H - 0.4, C(0xf4fbff));
+      // Wire shelves.
+      for (const ly of levels.slice(1)) fbox(B.metal, F, 0.08, len - 0.08, -f * (t / 2 - 0.1), f * (t / 2 - 0.12), ly - 0.03, ly, metal);
+      // Doors: frame, glass, handle; LED strips at each mullion.
+      const nd = Math.max(1, Math.round(len / 2));
+      const dw = len / nd;
+      const fc = f * (t / 2 - 0.02);
+      for (let i = 0; i < nd; i++) {
+        const a0 = i * dw;
+        const a1 = a0 + dw;
+        const frame = C(0x3c4046);
+        fbox(B.metal, F, a0, a0 + 0.07, fc - 0.03, fc + 0.03, 0.3, H - 0.4, frame);
+        fbox(B.metal, F, a1 - 0.07, a1, fc - 0.03, fc + 0.03, 0.3, H - 0.4, frame);
+        fbox(B.metal, F, a0, a1, fc - 0.03, fc + 0.03, 0.3, 0.4, frame);
+        fbox(B.metal, F, a0, a1, fc - 0.03, fc + 0.03, H - 0.5, H - 0.4, frame);
+        fbox(B.glass, F, a0 + 0.07, a1 - 0.07, fc - 0.01, fc + 0.01, 0.4, H - 0.5);
+        fbox(B.metal, F, a1 - 0.2, a1 - 0.16, fc + f * 0.06, fc + f * 0.1, 1.2, 2.8, C(0xd0d3d8));
+        fbox(B.glow, F, a0 + 0.08, a0 + 0.11, fc - f * 0.06, fc - f * 0.04, 0.45, H - 0.55, C(0xeaf6ff));
+      }
+    } else {
+      // Gondola: kick plate, base deck, pegboard spine with uprights, shelves with price channels, top cap.
+      fbox(B.paint, F, 0.02, len - 0.02, -t / 2 + 0.03, t / 2 - 0.03, 0, 0.14, kick);
+      fbox(B.paint, F, 0.02, len - 0.02, -t / 2 + 0.02, t / 2 - 0.02, 0.14, levels[0], deck);
+      fbox(B.peg, F, 0.02, len - 0.02, -0.04, 0.04, 0, H, C(0xffffff), [len * 2, H * 2]);
+      const bays = Math.max(1, Math.round(len / 2.4));
+      for (let i = 0; i <= bays; i++) {
+        const a = Math.min(len - 0.04, Math.max(0.04, (i / bays) * len));
+        fbox(B.metal, F, a - 0.04, a + 0.04, -0.07, 0.07, 0, H + 0.02, metal);
+      }
+      for (const f of faces) {
+        for (const ly of levels.slice(1)) {
+          fbox(B.metal, F, 0.04, len - 0.04, f * 0.05, f * (t / 2 - 0.02), ly - 0.04, ly, deck);
+          fbox(B.price, F, 0.04, len - 0.04, f * (t / 2 - 0.02), f * (t / 2 + 0.005), ly - 0.12, ly, C(0xffffff), [len, 1]);
+        }
+        fbox(B.price, F, 0.04, len - 0.04, f * (t / 2 - 0.02), f * (t / 2 + 0.005), levels[0] - 0.12, levels[0], C(0xffffff), [len, 1]);
+      }
+      fbox(B.metal, F, 0, len, -0.09, 0.09, H, H + 0.06, metal);
+      // End caps at both ends: a panel in the department colour and promo stock facing the cross aisle.
+      if (len >= 3) {
+        const capC = hsl(hue, 0.52, 0.44);
+        for (const e of [-1, 1]) {
+          const a0 = e < 0 ? -0.42 : len;
+          const a1 = e < 0 ? 0 : len + 0.42;
+          fbox(B.paint, F, a0, a1, -t / 2 + 0.03, t / 2 - 0.03, 0, 0.14, kick);
+          fbox(B.paint, F, a0, a1, -t / 2, t / 2, 0.14, 0.3, deck);
+          const back0 = e < 0 ? -0.06 : len;
+          fbox(B.paint, F, back0, back0 + 0.06, -t / 2, t / 2, 0, H, deck);
+          fbox(B.paint, F, a0, a1, -t / 2 - 0.02, t / 2 + 0.02, H - 0.55, H + 0.1, capC);
+          for (const ly of [1.1, 1.9]) fbox(B.metal, F, a0, a1, -t / 2 + 0.02, t / 2 - 0.02, ly - 0.04, ly, deck);
+          const tile = hash(s.id + e) % 64;
+          for (const ly of [0.3, 1.1, 1.9]) {
+            for (let k = 0; k < 2; k++) {
+              const c = (k - 0.5) * (t * 0.46);
+              const [x, z] = at(F, (a0 + a1) / 2 + e * 0.02, c);
+              const w = t * 0.42;
+              addP(BOX, x, ly, z, F.vertical ? w : 0.3, 0.62, F.vertical ? 0.3 : w, 0, tile, new THREE.Color(1, 1, 1));
+            }
+          }
+        }
       }
     }
-    // Fixtures: café, service desks, tables.
-    for (const f of L.fixtures) {
-      const table = !f.label && f.w === 1 && f.h === 1;
-      if (table) {
-        const t = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 1.5, 16).translate(0, 0.75, 0), new THREE.MeshStandardMaterial({ color: fixtureC }));
-        t.position.set(f.x + 0.5, 0, f.y + 0.5);
-        this.statics.add(t);
-      } else box(f.x + 0.05, f.y + 0.05, f.w - 0.1, f.h - 0.1, 0, 2.1, fixtureC);
-      if (f.label) {
-        const s = textSprite(f.label, { bg: dark ? "rgba(60,50,72,0.92)" : "rgba(255,255,255,0.92)", fg: dark ? "#f5f5f7" : "#3a2f4a", height: 0.9, bold: false });
-        s.position.set(f.x + f.w / 2, 3.4, f.y + f.h / 2);
-        this.statics.add(s);
+
+    s.products.forEach((p, i) => {
+      const r = sectionRect(s, i, n);
+      const a0 = (F.vertical ? r.y : r.x) - (F.vertical ? s.y : s.x);
+      const slen = F.vertical ? r.h : r.w;
+      const h32 = hash(p.id);
+      const pr = rng(h32);
+      const shape = style.shapes[h32 % style.shapes.length];
+      const tile = h32 % 64;
+      const sec: Section = { productId: p.id, max: p.max, fallback: p.stock, slots: [], matrices: [], tags: [], shown: -1, status: -1 };
+      const order: Slot[] = [];
+      for (const f of faces) {
+        const inner = fridge ? -f * (t / 2 - 0.12) : f * 0.06;
+        const outer = fridge ? f * (t / 2 - 0.1) : f * (t / 2 - 0.03);
+        const depth = Math.abs(outer - inner);
+        for (let li = 0; li < levels.length; li++) {
+          const ly = levels[li];
+          const gap = (li + 1 < levels.length ? levels[li + 1] - 0.05 : fridge ? H - 0.55 : H - 0.1) - ly;
+          let w: number;
+          let h: number;
+          let rows: number;
+          let stack = 1;
+          if (shape === BOTTLE) {
+            w = style.small ? 0.13 + pr() * 0.05 : 0.18 + pr() * 0.08;
+            h = Math.min(gap - 0.06, (style.small ? 0.32 : 0.55) + pr() * 0.2);
+            rows = 1;
+          } else if (shape === CAN) {
+            w = 0.2 + pr() * 0.04;
+            h = 0.24 + pr() * 0.06;
+            rows = 1;
+            stack = h * 2 + 0.02 < gap ? 2 : 1;
+          } else {
+            w = style.small ? 0.2 + pr() * 0.08 : 0.3 + pr() * 0.18;
+            h = Math.min(gap - 0.06, (style.small ? 0.3 : 0.45) + pr() * 0.25);
+            rows = style.flat ? 2 : 1;
+          }
+          const per = Math.max(1, Math.floor((slen - 0.06) / (w + 0.03)));
+          const step = (slen - 0.06) / per;
+          for (let k = 0; k < per; k++) {
+            const a = a0 + 0.03 + step * (k + 0.5);
+            for (let row = 0; row < rows; row++) {
+              const c = rows === 1 ? (inner + outer) / 2 : inner + (outer - inner) * (row === 0 ? 0.72 : 0.28);
+              const dd = rows === 1 ? depth * 0.9 : (depth / 2) * 0.88;
+              const [x, z] = at(F, a, c);
+              const tint = new THREE.Color().setScalar(0.92 + ((k * 7 + li * 3 + row) % 5) * 0.025);
+              const variant = (tile + [0, 9, 0, 23, 41][(li + (k > per / 2 ? 1 : 0)) % 5]) % 64;
+              for (let st = 0; st < stack; st++) {
+                const y = ly + st * (h + 0.01);
+                if (shape === BOX) order.push(addP(BOX, x, y, z, F.vertical ? dd : step * 0.9, h, F.vertical ? step * 0.9 : dd, 0, variant, tint));
+                else {
+                  const d = Math.min(step * 0.92, dd, w);
+                  order.push(addP(shape, x, y, z, d, h, d, (k * 1.7) % 6.28, variant, tint));
+                }
+              }
+            }
+          }
+        }
+        // Stock-state tag on the kick plate.
+        const [tx, tz] = at(F, a0 + slen / 2, f * (t / 2 + 0.01));
+        sec.tags.push(F.vertical ? addTag(tx, tz, 0.03, slen * 0.86) : addTag(tx, tz, slen * 0.86, 0.03));
+      }
+      scatter(sec, order);
+    });
+  }
+
+  /** Face-out wall racks along the side wall next to apparel. */
+  private buildApparelWall(L: StoreLayout, B: Batches, prods: ProdInst[][]) {
+    const dept = L.departments.find((d) => d.id === "apparel");
+    if (!dept) return;
+    const metal = C(0xb8bcc3);
+    for (const z of dept.zones) {
+      const right = L.w - 0.5 - (z.x + z.w);
+      const left = z.x - 0.5;
+      if (Math.min(right, left) > 6) continue;
+      const east = right <= left;
+      const wx = east ? L.w - 0.5 : 0.5;
+      const s = east ? -1 : 1;
+      // Slatwall panel.
+      B.paint.slab(east ? wx - 0.06 : wx, z.y, 0.06, z.h, 0, 4.4, C(0xe6e1d8));
+      for (let y = 0.4; y < 4.4; y += 0.25) B.paint.slab(east ? wx - 0.07 : wx + 0.06, z.y, 0.01, z.h, y, 0.02, C(0xc9c3b8));
+      const r = rng(hash(dept.id + z.y));
+      for (let zz = z.y + 1; zz < z.y + z.h - 1; zz += 2.2) {
+        // Waterfall arm with five face-out garments, and a shelf of folded stock under it.
+        B.metal.box(wx + s * 0.35, 3.1, zz, 0.7, 0.03, 0.03, metal);
+        const c = new THREE.Color().setHSL(r(), 0.35 + r() * 0.3, 0.3 + r() * 0.35);
+        for (let k = 0; k < 5; k++) {
+          const m = new THREE.Matrix4().compose(
+            new THREE.Vector3(wx + s * (0.15 + k * 0.1), 3.08, zz),
+            new THREE.Quaternion().setFromAxisAngle(THREE.Object3D.DEFAULT_UP, Math.PI / 2),
+            new THREE.Vector3(0.62, 1.2, 1),
+          );
+          prods[GARMENT].push({ m, tile: 0, tint: c.clone().offsetHSL(0, 0, (k % 2) * 0.03) });
+        }
+        B.paint.box(wx + s * 0.3, 1.2, zz, 0.6, 0.05, 1.6, C(0xe6e1d8));
+        for (let k = 0; k < 4; k++) B.paint.box(wx + s * 0.3, 1.27 + k * 0.08, zz - 0.5 + (k % 2) * 0.05, 0.5, 0.07, 0.55, C(0x3a4a6b).offsetHSL(0, 0, k * 0.03));
+        for (let k = 0; k < 4; k++) B.paint.box(wx + s * 0.3, 1.27 + k * 0.08, zz + 0.4, 0.5, 0.07, 0.55, C(0x6b5a48).offsetHSL(0, 0, k * 0.03));
       }
     }
+  }
 
-    // Shelves.
-    const slots: { m: THREE.Matrix4; color: THREE.Color; owner: string }[] = [];
-    const tags: { m: THREE.Matrix4 }[] = [];
-    const glassMat = new THREE.MeshStandardMaterial({ color: 0xbfe6ff, transparent: true, opacity: 0.18, roughness: 0.1, depthWrite: false });
-    const ringMat = new THREE.MeshStandardMaterial({ color: dark ? 0xc0c0c8 : 0x8e8e96, metalness: 0.6, roughness: 0.35 });
-    const q = new THREE.Quaternion();
-    const addSlot = (x: number, y: number, z: number, sx: number, sy: number, sz: number, yaw: number, c: THREE.Color, owner: string) => {
-      q.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, yaw);
-      slots.push({ m: new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), q.clone(), new THREE.Vector3(sx, sy, sz)), color: c, owner });
-      return slots.length - 1;
-    };
-    const addTag = (x: number, z: number, sx: number, sz: number) => {
-      tags.push({ m: new THREE.Matrix4().compose(new THREE.Vector3(x, 0.18, z), new THREE.Quaternion(), new THREE.Vector3(sx, 0.22, sz)) });
-      return tags.length - 1;
-    };
-    for (const s of L.shelves) this.buildShelf(s, L, box, addSlot, addTag, { frameC, boardC, glassMat, ringMat, dark });
+  /** A row of nested carts beside the entrance. */
+  private buildCartCorral(L: StoreLayout, B: Batches) {
+    const door = L.doors.find((d) => d.kind === "entrance");
+    if (!door) return;
+    const zc = L.h - 1.4;
+    const free = (x0: number, x1: number) =>
+      x0 >= 0.6 && x1 <= L.w - 0.6 && ![...L.fixtures, ...L.counters, ...L.shelves].some((r) => r.x < x1 && r.x + r.w > x0 && r.y < zc + 0.7 && r.y + r.h > zc - 0.7);
+    const n = 6;
+    const span = 1.6 + (n - 1) * 0.42;
+    let x0 = door.x - 0.6 - span;
+    if (!free(x0, x0 + span)) {
+      x0 = door.x + door.w + 0.6;
+      if (!free(x0, x0 + span) || L.doors.some((d) => d !== door && d.x < x0 + span && d.x + d.w > x0)) return;
+    }
+    const { frame, wire } = cartGeometry();
+    const wires = new Batch();
+    const white = new THREE.Color(1, 1, 1);
+    for (let i = 0; i < n; i++) {
+      const m = new THREE.Matrix4().compose(new THREE.Vector3(x0 + 0.8 + i * 0.42, 0, zc), new THREE.Quaternion().setFromAxisAngle(THREE.Object3D.DEFAULT_UP, Math.PI), new THREE.Vector3(2, 2, 2));
+      B.metal.add(frame, m, white);
+      wires.add(wire, m, white, [1, 1]);
+    }
+    const mesh = batchMesh(wires, cartWireMaterial(), { receive: false });
+    if (mesh) {
+      mesh.renderOrder = 2;
+      this.statics.add(mesh);
+    }
+    frame.dispose();
+    wire.dispose();
+  }
 
-    // The instanced meshes.
-    const unit = new THREE.BoxGeometry(1, 1, 1);
-    const struct = new THREE.InstancedMesh(unit, new THREE.MeshStandardMaterial({ roughness: 0.75 }), Math.max(1, boxes.length));
-    this.structOwner = [];
-    boxes.forEach((b, i) => {
-      struct.setMatrixAt(i, this.tmpM.compose(this.tmpV.set(b.x, b.y, b.z), this.tmpQ.identity(), this.tmpS.set(b.w, b.h, b.d)));
-      struct.setColorAt(i, b.color);
-      this.structOwner[i] = b.owner ?? "";
-    });
-    struct.count = boxes.length;
-    struct.computeBoundingSphere();
-    this.structMesh = struct;
-
-    const products = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), new THREE.MeshStandardMaterial({ roughness: 0.6 }), Math.max(1, slots.length));
-    products.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.productOwner = [];
-    slots.forEach((sl, i) => {
-      products.setMatrixAt(i, sl.m);
-      products.setColorAt(i, sl.color);
-      this.productOwner[i] = sl.owner;
-    });
-    products.count = slots.length;
-    products.computeBoundingSphere();
-    this.productMesh = products;
-
-    const tagMesh = new THREE.InstancedMesh(unit.clone(), new THREE.MeshBasicMaterial(), Math.max(1, tags.length));
-    tags.forEach((t, i) => {
-      tagMesh.setMatrixAt(i, t.m);
-      tagMesh.setColorAt(i, this.statusColors[0]);
-    });
-    tagMesh.count = tags.length;
-    this.tagMesh = tagMesh;
-    this.statics.add(struct, products, tagMesh);
-    // Keep each section's matrices so a slot can be shown again after a restock.
-    for (const sec of this.sections) sec.matrices = sec.slots.map((i) => slots[i].m);
-
-    // Department names floating over their zones; aisle signs over the aisles.
+  /** Hanging department signs and aisle blade signs. */
+  private buildSigns(L: StoreLayout, theme: Theme) {
     for (const d of L.departments) {
       const z = d.zones[0];
       if (!z) continue;
-      const s = textSprite(d.name.toUpperCase(), { bg: `hsl(${d.hue} 55% ${dark ? "34%" : "42%"} / 0.92)`, fg: "#ffffff", height: 1.5 });
-      s.position.set(z.x + z.w / 2, z.h <= 6 ? 6.2 : 7.4, z.y + Math.min(z.h / 2, z.h <= 6 ? z.h / 2 : 1));
-      this.statics.add(s);
+      const big = z.h > 6;
+      this.hangingSign(d.name.toUpperCase(), z.x + z.w / 2, big ? z.y - 0.6 : z.y + z.h / 2, big ? 7.6 : 6.6, {
+        bg: `hsl(${d.hue} 52% 38%)`,
+        fg: "#ffffff",
+        h: 1.7,
+        tilt: 0.55,
+      });
     }
     for (const a of aisleLabelSpots(L)) {
-      const code = L.aisles.find((x) => x.id === a.aisle)?.code || String(a.aisle);
-      const s = textSprite(code, { bg: theme.accent, fg: "#ffffff", height: 1.1 });
-      s.position.set(a.x, SHELF_H + 1.1, a.bottom + 0.5);
-      this.statics.add(s);
+      const info = L.aisles.find((x) => x.id === a.aisle);
+      const code = info?.code || String(a.aisle);
+      this.hangingSign(code, a.x, a.bottom + 0.6, 5.4, { bg: theme.accent, fg: "#ffffff", sub: info?.name, h: 1.8, tilt: 0.7 });
     }
+  }
 
-    // Cameras on poles, with their view cones.
-    const camBody = new THREE.BoxGeometry(0.9, 0.42, 0.46);
-    const lens = new THREE.CylinderGeometry(0.17, 0.2, 0.2, 14).rotateZ(Math.PI / 2).translate(0.52, 0, 0);
-    const pole = new THREE.CylinderGeometry(0.07, 0.07, CAM_H, 8).translate(0, CAM_H / 2, 0);
-    const camMat = new THREE.MeshStandardMaterial({ color: dark ? 0xe8e8ec : 0x2a2a30, roughness: 0.4 });
-    const lensMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.2, metalness: 0.4 });
-    const ledMat = new THREE.MeshBasicMaterial({ color: color(theme.danger) });
+  /** Open ceiling: steel joists, a duct and light fixtures. Hidden when looking from above. */
+  private buildCeiling(L: StoreLayout, B: Batches) {
+    const steel = C(0x5b6068);
+    const duct = C(0xb5b9bf);
+    // Roof deck and the walls above the cut line.
+    const deck = C(0x8d9096);
+    B.ceiling.box(L.w / 2, CEIL_H + 0.65, L.h / 2, L.w, 0.1, L.h, deck);
+    const wall = C(0xe4e0d9);
+    const up = CEIL_H + 0.7 - WALL_H;
+    B.ceiling.slab(0, 0, L.w, 0.5, WALL_H, up, wall);
+    B.ceiling.slab(0, 0, 0.5, L.h, WALL_H, up, wall);
+    B.ceiling.slab(L.w - 0.5, 0, 0.5, L.h, WALL_H, up, wall);
+    B.ceiling.slab(0, L.h - 0.5, L.w, 0.5, 5.2, CEIL_H + 0.7 - 5.2, C(0xd8dadd));
+    for (let x = 6; x < L.w; x += 8) {
+      B.ceiling.box(x, CEIL_H, L.h / 2, 0.18, 0.6, L.h, steel);
+      B.ceiling.box(x, CEIL_H - 0.28, L.h / 2, 0.5, 0.05, L.h, steel);
+    }
+    for (let z = 4; z < L.h; z += 6) B.ceiling.box(L.w / 2, CEIL_H + 0.35, z, L.w, 0.14, 0.12, steel);
+    B.ceiling.add(new THREE.CylinderGeometry(0.5, 0.5, L.w, 16).rotateZ(Math.PI / 2), new THREE.Matrix4().makeTranslation(L.w / 2, CEIL_H - 0.9, L.h * 0.35), duct);
+    for (let z = 5; z < L.h - 2; z += 5)
+      for (let x = 4; x < L.w - 2; x += 8) {
+        B.ceiling.box(x, CEIL_H - 1.6, z, 3, 0.12, 0.4, C(0xd9dbe0));
+        B.ceilingGlow.box(x, CEIL_H - 1.67, z, 2.8, 0.02, 0.3, C(0xfff7e8));
+        B.ceiling.box(x - 1.2, CEIL_H - 0.8, z, 0.02, 1.6, 0.02, steel);
+        B.ceiling.box(x + 1.2, CEIL_H - 0.8, z, 0.02, 1.6, 0.02, steel);
+      }
+  }
+
+  /** Dome cameras on drop rods, bullet cameras on wall brackets; view cones. */
+  private buildCameras(L: StoreLayout, theme: Theme) {
+    const dark = theme.dark;
+    const housing = new THREE.MeshStandardMaterial({ color: 0xeeeeee, roughness: 0.35, metalness: 0.1 });
+    const smoke = new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.05, metalness: 0.5, transparent: true, opacity: 0.85 });
+    const rodMat = new THREE.MeshStandardMaterial({ color: 0x3a3d42, roughness: 0.4, metalness: 0.7 });
+    const ledMat = new THREE.MeshBasicMaterial({ color: color(theme.danger), toneMapped: false });
     const accent = color(theme.accent);
     for (const cam of L.cameras) {
       const a = THREE.MathUtils.degToRad(cam.angle);
       const g = new THREE.Group();
-      g.position.set(cam.x, 0, cam.y);
-      const p = new THREE.Mesh(pole, camMat);
-      p.userData.cameraId = cam.id;
-      g.add(p);
-      const head = new THREE.Group();
-      head.position.y = CAM_H;
-      head.rotation.y = -a;
-      const tilt = new THREE.Group();
-      tilt.rotation.z = -Math.atan2(CAM_H, cam.range * 0.5);
-      const b = new THREE.Mesh(camBody, camMat);
-      b.userData.cameraId = cam.id;
-      const led = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 6), ledMat);
-      led.position.set(-0.2, 0.23, 0.12);
-      tilt.add(b, new THREE.Mesh(lens, lensMat), led);
-      head.add(tilt);
-      g.add(head);
+      g.position.set(cam.x, CAM_H, cam.y);
+      const nearBack = cam.y < 2.2;
+      const nearSide = cam.x < 2.2 || cam.x > L.w - 2.2;
+      const tag = (m: THREE.Mesh) => {
+        m.userData.cameraId = cam.id;
+        this.cameraMeshes.push(m);
+        return m;
+      };
+      if (nearBack || nearSide) {
+        // Bullet camera on an arm from the nearest tall wall.
+        const wx = cam.x < 2.2 ? 0.5 : cam.x > L.w - 2.2 ? L.w - 0.5 : cam.x;
+        const wz = nearBack ? 0.5 : cam.y;
+        const dx = wx - cam.x;
+        const dz = wz - cam.y;
+        const armLen = Math.hypot(dx, dz);
+        if (armLen > 0.05) {
+          const arm = new THREE.Mesh(new THREE.BoxGeometry(armLen, 0.08, 0.08), rodMat);
+          arm.position.set(dx / 2, 0.35, dz / 2);
+          arm.rotation.y = -Math.atan2(dz, dx);
+          const plate = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.4, 0.3), rodMat);
+          plate.position.set(dx, 0.35, dz);
+          plate.rotation.y = -Math.atan2(dz, dx);
+          g.add(arm, plate);
+        }
+        const drop = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.35, 8), rodMat);
+        drop.position.y = 0.18;
+        g.add(drop);
+        const head = new THREE.Group();
+        head.rotation.y = -a;
+        const tilt = new THREE.Group();
+        tilt.rotation.z = -Math.atan2(CAM_H, cam.range * 0.5);
+        const body = tag(new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.3, 0.32), housing));
+        const shield = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.03, 0.4), housing);
+        shield.position.set(0.05, 0.18, 0);
+        const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.04, 16).rotateZ(Math.PI / 2), smoke);
+        lens.position.x = 0.41;
+        const led = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 6), ledMat);
+        led.position.set(0.41, -0.09, 0.1);
+        tilt.add(body, shield, lens, led);
+        head.add(tilt);
+        g.add(head);
+      } else {
+        // Dome: rod to the ceiling, mounting box, white base, smoked bubble.
+        const rodLen = CEIL_H - CAM_H;
+        const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, rodLen, 6), rodMat);
+        rod.position.set(cam.x, CAM_H + rodLen / 2 + 0.2, cam.y);
+        this.ceiling.add(rod);
+        const stub = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.5, 8), rodMat.clone());
+        stub.position.y = 0.45;
+        const base = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.36, 0.16, 20), housing));
+        base.position.y = 0.12;
+        const dome = tag(new THREE.Mesh(new THREE.SphereGeometry(0.28, 18, 10, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), smoke));
+        dome.position.y = 0.05;
+        const led = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 6), ledMat);
+        led.position.set(Math.cos(a) * 0.3, 0.1, Math.sin(a) * 0.3);
+        g.add(stub, base, dome, led);
+      }
       this.statics.add(g);
 
       // Cone: a sheet from the lens to the arc on the floor, and the floor sector.
@@ -746,143 +1582,22 @@ export class StoreScene3D {
       const mk = (pts: number[], opacity: number) => {
         const geo = new THREE.BufferGeometry();
         geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
-        const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide }));
+        const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
         m.renderOrder = 1;
         return m;
       };
       const edge = new THREE.BufferGeometry().setFromPoints([arc[0], apex, arc[n], ...arc.slice().reverse()]);
-      const lines = new THREE.Line(edge, new THREE.LineBasicMaterial({ color: accent, transparent: true, opacity: 0.5 }));
+      const lines = new THREE.Line(edge, new THREE.LineBasicMaterial({ color: accent, transparent: true, opacity: 0.5, toneMapped: false }));
       this.conesGroup.add(mk(sheet, dark ? 0.06 : 0.07), mk(fan, dark ? 0.12 : 0.14), lines);
     }
-
-    if (firstTime) {
-      // Start on the overview, no flight.
-      this.preset("overview", null, new Set());
-      if (this.fly) {
-        const goal = this.fly.to();
-        if (goal) {
-          this.camera.position.copy(goal.pos);
-          this.controls.target.copy(goal.target);
-        }
-        this.fly = null;
-      }
-    }
-  }
-
-  private buildShelf(
-    s: Shelf,
-    L: StoreLayout,
-    box: (x0: number, z0: number, w: number, d: number, y0: number, h: number, c: THREE.Color, owner?: string) => void,
-    addSlot: (x: number, y: number, z: number, sx: number, sy: number, sz: number, yaw: number, c: THREE.Color, owner: string) => number,
-    addTag: (x: number, z: number, sx: number, sz: number) => number,
-    m: { frameC: THREE.Color; boardC: THREE.Color; glassMat: THREE.Material; ringMat: THREE.Material; dark: boolean },
-  ) {
-    const n = Math.max(1, s.products.length);
-    const productColor = (id: string) => new THREE.Color().setHSL((hash(id) % 360) / 360, m.dark ? 0.5 : 0.55, m.dark ? 0.5 : 0.55);
-
-    if (s.kind === "rack") {
-      const cx = s.x + s.w / 2;
-      const cz = s.y + s.h / 2;
-      const r = Math.min(s.w, s.h) / 2 - 0.15;
-      box(cx - 0.08, cz - 0.08, 0.16, 0.16, 0, 2.9, m.frameC, s.id);
-      box(cx - r * 0.7, cz - r * 0.7, r * 1.4, r * 1.4, 0, 0.12, m.frameC, s.id);
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(r, 0.05, 6, 32).rotateX(Math.PI / 2), m.ringMat);
-      ring.position.set(cx, 2.8, cz);
-      this.statics.add(ring);
-      s.products.forEach((p) => {
-        const base = productColor(p.id);
-        const count = 14;
-        const sec: Section = { productId: p.id, max: p.max, fallback: p.stock, slots: [], matrices: [], tags: [], shown: -1, status: -1 };
-        for (let k = 0; k < count; k++) {
-          const t = (k / count) * Math.PI * 2;
-          const c = base.clone().offsetHSL(0, 0, ((k % 3) - 1) * 0.06);
-          sec.slots.push(addSlot(cx + Math.cos(t) * r, 1.4, cz + Math.sin(t) * r, 0.62, 1.3, 0.07, -t, c, s.id));
-        }
-        sec.tags.push(addTag(cx, cz + r * 0.7 + 0.02, 0.9, 0.06));
-        this.sections.push(sec);
-      });
-      return;
-    }
-
-    const vertical = s.h >= s.w;
-    const fridge = s.kind === "fridge";
-    const height = fridge ? 3.8 : SHELF_H;
-    // Frame: base, centre spine (or back panel for fridges), boards, top cap.
-    box(s.x + 0.05, s.y + 0.05, s.w - 0.1, s.h - 0.1, 0, 0.3, m.frameC, s.id);
-    // Faces that hold products: both long sides, or only the side facing the room for fridges.
-    let faces: (-1 | 1)[] = [-1, 1];
-    if (fridge) {
-      const mid = vertical ? s.x + s.w / 2 : s.y + s.h / 2;
-      const centre = vertical ? L.w / 2 : L.h / 2;
-      faces = [centre > mid ? 1 : -1];
-    }
-    const thick = vertical ? s.w : s.h;
-    if (fridge) {
-      const back = faces[0] > 0 ? 0 : thick - 0.15;
-      if (vertical) box(s.x + back, s.y, 0.15, s.h, 0, height, m.frameC, s.id);
-      else box(s.x, s.y + back, s.w, 0.15, 0, height, m.frameC, s.id);
-      if (vertical) {
-        box(s.x, s.y, s.w, 0.12, 0, height, m.frameC, s.id);
-        box(s.x, s.y + s.h - 0.12, s.w, 0.12, 0, height, m.frameC, s.id);
-      } else {
-        box(s.x, s.y, 0.12, s.h, 0, height, m.frameC, s.id);
-        box(s.x + s.w - 0.12, s.y, 0.12, s.h, 0, height, m.frameC, s.id);
-      }
-      const glass = new THREE.Mesh(new THREE.BoxGeometry(s.w, height, s.h), m.glassMat);
-      glass.position.set(s.x + s.w / 2, height / 2, s.y + s.h / 2);
-      glass.renderOrder = 1;
-      this.statics.add(glass);
-    } else if (vertical) box(s.x + s.w / 2 - 0.06, s.y + 0.05, 0.12, s.h - 0.1, 0, height, m.frameC, s.id);
-    else box(s.x + 0.05, s.y + s.h / 2 - 0.06, s.w - 0.1, 0.12, 0, height, m.frameC, s.id);
-    for (const ly of LEVELS.slice(1)) box(s.x + 0.05, s.y + 0.05, s.w - 0.1, s.h - 0.1, ly - 0.06, 0.06, m.boardC, s.id);
-    box(s.x + 0.05, s.y + 0.05, s.w - 0.1, s.h - 0.1, height - 0.08, 0.08, m.frameC, s.id);
-
-    s.products.forEach((p, i) => {
-      const r = sectionRect(s, i, n);
-      const len = vertical ? r.h : r.w;
-      const per = Math.max(1, Math.floor(len / 0.7));
-      const step = len / per;
-      const base = productColor(p.id);
-      const tall = 0.55 + ((hash(p.id) >> 8) % 30) / 100;
-      const sec: Section = { productId: p.id, max: p.max, fallback: p.stock, slots: [], matrices: [], tags: [], shown: -1, status: -1 };
-      const order: number[] = [];
-      for (const face of faces) {
-        const depth = fridge ? thick * 0.7 : thick * 0.36;
-        const across = fridge ? thick / 2 + face * (thick * 0.05) : thick / 2 + face * (thick * 0.25);
-        for (const ly of LEVELS) {
-          for (let k = 0; k < per; k++) {
-            const along = (vertical ? r.y : r.x) + step * (k + 0.5);
-            const x = vertical ? s.x + across : along;
-            const z = vertical ? along : s.y + across;
-            const c = base.clone().offsetHSL(0, 0, (((k + ly * 3) % 3) - 1) * 0.05);
-            const idx = vertical
-              ? addSlot(x, ly, z, depth, tall, step * 0.82, 0, c, s.id)
-              : addSlot(x, ly, z, step * 0.82, tall, depth, 0, c, s.id);
-            order.push(idx);
-          }
-        }
-        // Shelf-edge tag on the floor-level base, the colour of the stock state.
-        const tx = vertical ? s.x + thick / 2 + face * (thick / 2 + 0.01) : r.x + r.w / 2;
-        const tz = vertical ? r.y + r.h / 2 : s.y + thick / 2 + face * (thick / 2 + 0.01);
-        sec.tags.push(vertical ? addTag(tx, tz, 0.04, len * 0.9) : addTag(tx, tz, len * 0.9, 0.04));
-      }
-      // Empty in a scattered order, so a half-empty shelf looks picked over, not cut in half.
-      const seed = hash(p.id);
-      sec.slots = order
-        .map((idx, j) => ({ idx, k: (Math.imul(j + 1, 2654435761) ^ seed) >>> 0 }))
-        .sort((a, b) => a.k - b.k)
-        .map((o) => o.idx);
-      this.sections.push(sec);
-    });
   }
 
   /* ---------------- Per frame ---------------- */
 
   private updateStock(sim: StoreSim | null) {
-    const prod = this.productMesh;
     const tags = this.tagMesh;
-    if (!prod || !tags) return;
-    let dirty = false;
+    if (!tags || this.prodMeshes.length === 0) return;
+    const dirty = new Set<number>();
     let tagDirty = false;
     for (const sec of this.sections) {
       const left = sim ? (sim.stock.get(sec.productId) ?? 0) : sec.fallback;
@@ -890,9 +1605,11 @@ export class StoreScene3D {
       const shown = left <= 0 ? 0 : Math.max(1, Math.round(ratio * sec.slots.length));
       const status = left <= 0 ? 2 : ratio <= 0.25 ? 1 : 0;
       if (shown !== sec.shown) {
-        sec.slots.forEach((idx, j) => prod.setMatrixAt(idx, j < shown ? sec.matrices[j] : HIDDEN));
+        sec.slots.forEach((s, j) => {
+          this.prodMeshes[s.kind].setMatrixAt(s.idx, j < shown ? sec.matrices[j] : HIDDEN);
+          dirty.add(s.kind);
+        });
         sec.shown = shown;
-        dirty = true;
       }
       if (status !== sec.status) {
         for (const t of sec.tags) tags.setColorAt(t, this.statusColors[status]);
@@ -900,57 +1617,56 @@ export class StoreScene3D {
         tagDirty = true;
       }
     }
-    if (dirty) prod.instanceMatrix.needsUpdate = true;
+    for (const k of dirty) this.prodMeshes[k].instanceMatrix.needsUpdate = true;
     if (tagDirty && tags.instanceColor) tags.instanceColor.needsUpdate = true;
   }
 
-  private updateShoppers(list: Shopper[], f: Frame3D) {
-    const dark = f.theme.dark;
-    let i = 0;
-    const seen = new Set<number>();
-    const up = THREE.Object3D.DEFAULT_UP;
+  /** What a standing shopper looks at: the nearest shelf face. */
+  private lookAt(x: number, z: number): { x: number; z: number } | null {
+    let best: { x: number; z: number } | null = null;
+    let bd = 3.5;
+    for (const r of this.shelfRects) {
+      const px = Math.max(r.x, Math.min(x, r.x + r.w));
+      const pz = Math.max(r.y, Math.min(z, r.y + r.h));
+      const d = Math.hypot(px - x, pz - z);
+      if (d < bd) {
+        bd = d;
+        best = { x: px, z: pz };
+      }
+    }
+    return best;
+  }
+
+  private updatePeople(list: Shopper[], f: Frame3D) {
+    const out = this.people;
+    out.length = 0;
     for (const s of list) {
-      if (i >= MAX_SHOPPERS) break;
-      seen.add(s.id);
+      if (out.length >= MAX_PEOPLE - this.staff.length) break;
       const x = s.x + s.ox;
       const z = s.y + s.oy;
-      let p = this.pose.get(s.id);
-      if (!p) {
-        p = { x, y: z, yaw: -Math.PI / 2, phase: 0 };
-        this.pose.set(s.id, p);
-      }
-      const dx = x - p.x;
-      const dz = z - p.y;
-      const moved = Math.hypot(dx, dz);
-      if (moved > 0.002) {
-        const want = Math.atan2(dz, dx);
-        let diff = want - p.yaw;
-        diff = Math.atan2(Math.sin(diff), Math.cos(diff));
-        p.yaw += diff * Math.min(1, f.dt * 10);
-        p.phase += moved * 3.2;
-      }
-      p.x = x;
-      p.y = z;
-      const bob = s.action === "walk" ? Math.abs(Math.sin(p.phase)) * 0.1 : 0;
-      this.tmpQ.setFromAxisAngle(up, -p.yaw);
-      this.tmpM.compose(this.tmpV.set(x, bob, z), this.tmpQ, this.tmpS.set(1, 1, 1));
-      this.bodies.setMatrixAt(i, this.tmpM);
-      this.heads.setMatrixAt(i, this.tmpM);
-      this.packs.setMatrixAt(i, s.backpack ? this.tmpM : HIDDEN);
-      this.blobs.setMatrixAt(i, this.tmpM.compose(this.tmpV.set(x, 0, z), this.tmpQ.identity(), this.tmpS.set(1, 1, 1)));
-      this.tmpC.setHSL(s.hue / 360, 0.45, dark ? 0.58 : 0.46);
-      this.bodies.setColorAt(i, this.tmpC);
-      const skins = [0xf1c27d, 0xe0ac69, 0xc68642, 0x8d5524, 0xffdbac];
-      this.heads.setColorAt(i, this.tmpC.set(skins[s.id % skins.length]));
-      i++;
+      const standing = s.action === "browse" || s.action === "conceal";
+      out.push({
+        id: s.id,
+        x,
+        z,
+        action: s.action,
+        backpack: s.backpack,
+        items: s.basket.length,
+        look: standing ? this.lookAt(x, z) : s.action === "pay" ? { x: x - 1, z } : null,
+      });
     }
-    for (const id of this.pose.keys()) if (!seen.has(id)) this.pose.delete(id);
-    for (const m of [this.bodies, this.heads, this.packs, this.blobs]) {
-      m.count = i;
-      m.instanceMatrix.needsUpdate = true;
+    for (const st of this.staff) out.push(st);
+    this.crowd.update(out, f.dt, f.now);
+  }
+
+  private updateDoors(list: Shopper[], dt: number) {
+    for (const d of this.doors) {
+      const near = list.some((s) => Math.abs(s.x + s.ox - d.cx) < d.w / 2 + 1.5 && Math.abs(s.y + s.oy - d.cz) < 3.2);
+      d.open += ((near ? 1 : 0) - d.open) * Math.min(1, dt * 3);
+      const slide = d.open * (d.w / 2 - 0.15);
+      d.left.position.x = d.cx - d.w / 4 - slide;
+      d.right.position.x = d.cx + d.w / 4 + slide;
     }
-    if (this.bodies.instanceColor) this.bodies.instanceColor.needsUpdate = true;
-    if (this.heads.instanceColor) this.heads.instanceColor.needsUpdate = true;
   }
 
   private updateLabels(list: Shopper[], f: Frame3D) {
@@ -970,7 +1686,7 @@ export class StoreScene3D {
       const ty = (-top.y * 0.5 + 0.5) * h;
       const tx = (top.x * 0.5 + 0.5) * w;
       const bh = Math.max(14, fy - ty + 4);
-      const bw = Math.max(10, bh * 0.55);
+      const bw = Math.max(10, bh * 0.5);
       const cx = (fx + tx) / 2;
       if (cx < -bw || cx > w + bw || fy < 0 || ty > h) continue;
       let el = this.labelPool[used];
@@ -1032,16 +1748,16 @@ export class StoreScene3D {
         geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
         geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
         geo.setIndex(idx);
-        const under = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.3, depthWrite: false, side: THREE.DoubleSide }));
+        const under = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.3, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
         const dashes = new THREE.Mesh(
           geo.clone(),
-          new THREE.MeshBasicMaterial({ color: accent, map: this.dashTex, transparent: true, depthWrite: false, side: THREE.DoubleSide }),
+          new THREE.MeshBasicMaterial({ color: accent, map: this.dashTex, transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }),
         );
         // The dash texture is shared; don't let disposeTree dispose it.
         (dashes.material as THREE.MeshBasicMaterial).userData.shared = true;
         under.renderOrder = 4;
         dashes.renderOrder = 5;
-        const start = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.1, 20), new THREE.MeshBasicMaterial({ color: color(f.theme.success) }));
+        const start = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.1, 20), new THREE.MeshBasicMaterial({ color: color(f.theme.success), toneMapped: false }));
         start.position.set(pts[0].x, 0.08, pts[0].y);
         this.route.add(under, dashes, start);
       }
@@ -1080,7 +1796,7 @@ export class StoreScene3D {
           const target = new THREE.Vector3(ev.x, 1.5, ev.y);
           this.followId = null;
           this.framed = null;
-          this.flyTo(() => ({ pos: target.clone().add(new THREE.Vector3(0, 20, 18)), target }));
+          this.flyTo(() => ({ pos: target.clone().add(new THREE.Vector3(0, 15, 14)), target }));
         }
       }
     }
@@ -1090,7 +1806,9 @@ export class StoreScene3D {
     const inStore = (id?: number) => shoppers.some((s) => s.id === id && f.flagged.has(s.id));
     const focused = f.focus?.shopperId;
     this.flaggedId = inStore(focused) ? focused! : ([...f.flagged].reverse().find(inStore) ?? null);
-    this.updateShoppers(shoppers, f);
+    this.updatePeople(shoppers, f);
+    this.updateDoors(shoppers, f.dt);
+    if (this.beltTex && sim) this.beltTex.offset.y = (this.beltTex.offset.y + f.dt * 0.5) % 1;
 
     // Heat map.
     this.heatPlane.visible = f.heat && !!sim;
@@ -1129,12 +1847,18 @@ export class StoreScene3D {
     this.outline.visible = !!sel;
     if (sel) {
       this.outline.position.set(sel.x + sel.w / 2, 0, sel.y + sel.h / 2);
-      this.outline.scale.set(sel.w + 0.3, (sel.kind === "fridge" ? 3.8 : sel.kind === "rack" ? 3 : SHELF_H) + 0.3, sel.h + 0.3);
+      this.outline.scale.set(sel.w + 0.3, shelfHeight(sel) + 0.3, sel.h + 0.3);
+    }
+    const kiosk = f.selected ? L.kiosks.find((k) => k.id === f.selected) : null;
+    if (kiosk) {
+      this.outline.visible = true;
+      this.outline.position.set(kiosk.x + 0.5, 0, kiosk.y + 0.5);
+      this.outline.scale.set(1.3, KIOSK_H + 0.2, 1.3);
     }
     const found = f.found ? L.shelves.find((s) => s.id === f.found!.shelfId) : null;
     this.highlight.visible = this.pin.visible = !!found;
     if (found && f.found) {
-      const h = found.kind === "fridge" ? 3.8 : found.kind === "rack" ? 3 : SHELF_H;
+      const h = shelfHeight(found);
       this.highlight.position.set(found.x + found.w / 2, 0, found.y + found.h / 2);
       this.highlight.scale.set(found.w + 0.4, h + 0.4, found.h + 0.4);
       (this.highlight.material as THREE.MeshBasicMaterial).opacity = 0.16 + 0.1 * Math.sin(t * 4);
@@ -1145,8 +1869,42 @@ export class StoreScene3D {
 
     this.updateCamera(f.now, f.dt, sim);
     this.extra.render();
+    this.dress(this.camera, f.dt, f.cones, this.followId !== null ? [this.controls.target, this.tmpS.copy(this.controls.target).setY(PERSON_H * 0.6)] : [this.controls.target]);
     this.renderer.render(this.scene, this.camera);
     this.updateLabels(shoppers, f);
+  }
+
+  /** Whatever depends on where the viewer stands. Every view, main or extra, calls this right before it renders. */
+  private dress(camera: THREE.PerspectiveCamera, dt: number, cones: boolean, goals: THREE.Vector3[]) {
+    const L = this.layout;
+    const cp = camera.position;
+    // Cutaway: the ceiling only shows when the camera is down inside the store.
+    this.ceiling.visible = !!L && cp.y < CEIL_H - 0.8 && cp.x > 0 && cp.x < L.w && cp.z > 0 && cp.z < L.h;
+    this.conesGroup.visible = cones;
+    this.fadeSigns(camera, dt, goals);
+  }
+
+  /** Signs hanging between a camera and what it looks at turn see-through, for that camera only. */
+  private fadeSigns(camera: THREE.PerspectiveCamera, dt: number, goals: THREE.Vector3[]) {
+    const cam = camera.position;
+    for (const s of this.signs) {
+      let hit = false;
+      for (const g of goals) {
+        this.ray.origin.copy(cam);
+        this.ray.direction.copy(g).sub(cam);
+        const len = this.ray.direction.length();
+        this.ray.direction.divideScalar(len || 1);
+        const p = this.ray.intersectBox(s.box, this.tmpV);
+        if (p && p.distanceTo(cam) < len) {
+          hit = true;
+          break;
+        }
+      }
+      const want = hit ? 0.18 : 1;
+      const shown = s.shown.get(camera) ?? want;
+      s.mat.opacity = Math.abs(shown - want) > 0.001 ? shown + (want - shown) * Math.min(1, dt * 6) : want;
+      s.shown.set(camera, s.mat.opacity);
+    }
   }
 
   private detachRoute() {
@@ -1158,4 +1916,21 @@ export class StoreScene3D {
     this.route.clear();
     this.routeKey = null;
   }
+}
+
+function productColor(id: string): THREE.Color {
+  return new THREE.Color().setHSL((hash(id) % 360) / 360, 0.5, 0.45);
+}
+
+/** Which shapes a department's shelves hold. */
+function productStyle(dept: string, aisleName: string, kind: string): { shapes: number[]; small?: boolean; flat?: boolean } {
+  const n = aisleName.toLowerCase();
+  if (kind === "fridge") return { shapes: [BOTTLE, BOX, BOTTLE, CAN] };
+  if (/drink|coffee|beverage/.test(n)) return { shapes: [BOTTLE, BOTTLE, CAN, BOX] };
+  if (dept === "grocery") return { shapes: [BOX, CAN, BOX, BOTTLE] };
+  if (dept === "beauty") return { shapes: [BOTTLE, BOX, BOTTLE], small: true };
+  if (dept === "pharmacy") return { shapes: [BOX, BOTTLE, BOX], small: true };
+  if (dept === "electronics") return { shapes: [BOX], flat: true };
+  if (dept === "home" && /bath|bed/.test(n)) return { shapes: [BOX, BOTTLE] };
+  return { shapes: [BOX] };
 }

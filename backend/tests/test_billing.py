@@ -1,4 +1,4 @@
-"""Membership: 3-day Pro trial, then Home or Pro (monthly) via Whop."""
+"""Membership: 3-day free trial, then Home or Business (monthly) via Whop."""
 
 from __future__ import annotations
 
@@ -108,7 +108,7 @@ def test_new_account_gets_three_day_pro_trial(env) -> None:
     assert me["trial_days"] == 3
     left = (datetime.fromisoformat(me["trial_ends_at"]) - datetime.now(UTC)).total_seconds() / 86400
     assert 2.99 < left <= 3
-    # Pro features during the trial, no limits
+    # Business features during the trial, no limits
     assert client.get("/api/features/theft-check").status_code == 200
     assert client.get("/api/features/guide-me").status_code == 200
     for _ in range(12):

@@ -28,7 +28,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/cn";
-import { buildGrid, clockLabel, productIndex, routeToProduct, StoreSim, type ConcealmentEvent } from "./engine";
+import { buildGrid, clockLabel, productIndex, StoreSim, type ConcealmentEvent } from "./engine";
 import {
   aisleCode,
   aisleName,
@@ -43,6 +43,7 @@ import {
   saveLayout,
   saveStock,
   type Camera,
+  type Kiosk,
   type Shelf,
   type StoreLayout,
 } from "./layout";
@@ -63,6 +64,8 @@ import {
   AlarmBanner,
   AlertLog,
   CameraEditor,
+  KioskCard,
+  KioskEditor,
   LowStockCard,
   NowCard,
   ShelfCard,
@@ -76,10 +79,11 @@ import { useFullscreen } from "../shared/use-fullscreen";
 import { StoreScene3D, type Preset } from "./render3d";
 import { searchProducts } from "./search";
 import { Siren } from "./siren";
+import { routeFrom, startPoint } from "./wayfinding";
 import { darkQuery } from "@/lib/theme";
 
 type Mode = "run" | "draw";
-type Tool = "select" | "shelf" | "camera";
+type Tool = "select" | "shelf" | "camera" | "kiosk";
 type Speed = "1" | "4" | "16";
 type ViewKind = "3d" | "2d";
 
@@ -91,10 +95,12 @@ interface Hover {
   shelfId?: string;
   section?: number;
   cameraId?: string;
+  kioskId?: string;
 }
 
 type Drag =
   | { kind: "move-shelf"; id: string; dx: number; dy: number }
+  | { kind: "move-kiosk"; id: string }
   | { kind: "move-camera"; id: string; dx: number; dy: number }
   | { kind: "new-shelf"; x0: number; y0: number; x1: number; y1: number };
 
@@ -117,12 +123,12 @@ interface View {
 
 const SEED = 20261212;
 
-/** Whether a shelf rectangle can go here: inside the walls, not on a counter or another shelf. */
+/** Whether a shelf or kiosk can go here: inside the walls, not on anything else. */
 function fits(layout: StoreLayout, r: { x: number; y: number; w: number; h: number }, ignore?: string): boolean {
   if (r.w < 1 || r.h < 1 || r.x < 1 || r.y < 1 || r.x + r.w > layout.w - 1 || r.y + r.h > layout.h - 2) return false;
   const hit = (o: { x: number; y: number; w: number; h: number }) =>
     r.x < o.x + o.w && r.x + r.w > o.x && r.y < o.y + o.h && r.y + r.h > o.y;
-  return !layout.shelves.some((s) => s.id !== ignore && hit(s)) && !layout.counters.some(hit) && !layout.fixtures.some(hit);
+  return !layout.shelves.some((s) => s.id !== ignore && hit(s)) && !layout.counters.some(hit) && !layout.fixtures.some(hit) && !layout.kiosks.some((k) => k.id !== ignore && hit({ ...k, w: 1, h: 1 }));
 }
 
 function normRect(d: { x0: number; y0: number; x1: number; y1: number }) {
@@ -155,6 +161,8 @@ export function StoreSimulator() {
   const [notice, setNotice] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [foundId, setFoundId] = useState<string | null>(null);
+  /** Kiosk the route starts at; null for the entrance doors. */
+  const [fromId, setFromId] = useState<string | null>(null);
   const [focusId, setFocusId] = useState<number | null>(null);
 
   const { full, enter, exit } = useFullscreen();
@@ -202,11 +210,12 @@ export function StoreSimulator() {
     const grid = buildGrid(layout);
     return { grid, products: productIndex(layout, grid) };
   }, [layout]);
+  const from = layout.kiosks.find((k) => k.id === fromId) ?? null;
   const found = useMemo(() => {
     const info = foundId ? index.products.get(foundId) : null;
     if (!info) return null;
-    return { info, shelfId: info.shelf.id, section: info.section - 1, route: routeToProduct(layout, index.grid, info) };
-  }, [foundId, index, layout]);
+    return { info, shelfId: info.shelf.id, section: info.section - 1, route: routeFrom(index.grid, startPoint(layout, index.grid, from), info) };
+  }, [foundId, index, layout, from]);
   const results = useMemo(
     () =>
       searchProducts(
@@ -538,12 +547,16 @@ export function StoreSimulator() {
   const updateCamera = useCallback((id: string, patch: Partial<Camera>) => {
     setLayout((l) => ({ ...l, cameras: l.cameras.map((c) => (c.id === id ? { ...c, ...patch } : c)) }));
   }, []);
+  const updateKiosk = useCallback((id: string, patch: Partial<Kiosk>) => {
+    setLayout((l) => ({ ...l, kiosks: l.kiosks.map((k) => (k.id === id ? { ...k, ...patch } : k)) }));
+  }, []);
   const deleteSelected = useCallback(() => {
     if (!selected) return;
     setLayout((l) => ({
       ...l,
       shelves: l.shelves.filter((s) => s.id !== selected),
       cameras: l.cameras.filter((c) => c.id !== selected),
+      kiosks: l.kiosks.filter((k) => k.id !== selected),
     }));
     setSelected(null);
   }, [selected]);
@@ -579,6 +592,8 @@ export function StoreSimulator() {
   const hitTest = (fx: number, fy: number): Hover => {
     const cam = layout.cameras.find((c) => Math.hypot(c.x - fx, c.y - fy) < 0.9);
     if (cam) return { px: 0, py: 0, cameraId: cam.id };
+    const kiosk = layout.kiosks.find((k) => Math.hypot(k.x + 0.5 - fx, k.y + 0.5 - fy) < 0.9);
+    if (kiosk) return { px: 0, py: 0, kioskId: kiosk.id };
     const shelf = layout.shelves.find((s) => fx >= s.x && fx < s.x + s.w && fy >= s.y && fy < s.y + s.h);
     if (shelf) {
       const n = shelf.products.length;
@@ -596,7 +611,7 @@ export function StoreSimulator() {
     const { fx, fy } = toCell(e);
     const hit = hitTest(fx, fy);
     if (mode === "run") {
-      setSelected(hit.shelfId ?? hit.cameraId ?? null);
+      setSelected(hit.shelfId ?? hit.cameraId ?? hit.kioskId ?? null);
       return;
     }
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -616,7 +631,20 @@ export function StoreSimulator() {
       setTool("select");
       return;
     }
-    if (hit.cameraId) {
+    if (tool === "kiosk") {
+      const x = Math.floor(fx);
+      const y = Math.floor(fy);
+      if (!fits(layout, { x, y, w: 1, h: 1 })) return;
+      const kiosk: Kiosk = { id: newId("kiosk-", layout.kiosks), name: `Kiosk ${layout.kiosks.length + 1}`, x, y, facing: 90 };
+      setLayout((l) => ({ ...l, kiosks: [...l.kiosks, kiosk] }));
+      setSelected(kiosk.id);
+      setTool("select");
+      return;
+    }
+    if (hit.kioskId) {
+      setSelected(hit.kioskId);
+      dragRef.current = { kind: "move-kiosk", id: hit.kioskId };
+    } else if (hit.cameraId) {
       const c = layout.cameras.find((x) => x.id === hit.cameraId)!;
       setSelected(c.id);
       dragRef.current = { kind: "move-camera", id: c.id, dx: fx - c.x, dy: fy - c.y };
@@ -641,6 +669,11 @@ export function StoreSimulator() {
         const nx = Math.floor(fx) - d.dx;
         const ny = Math.floor(fy) - d.dy;
         if (s && (nx !== s.x || ny !== s.y) && fits(layout, { x: nx, y: ny, w: s.w, h: s.h }, s.id)) updateShelf(s.id, { x: nx, y: ny });
+      } else if (d.kind === "move-kiosk") {
+        const x = Math.floor(fx);
+        const y = Math.floor(fy);
+        const k = layout.kiosks.find((o) => o.id === d.id);
+        if (k && (k.x !== x || k.y !== y) && fits(layout, { x, y, w: 1, h: 1 }, k.id)) updateKiosk(k.id, { x, y });
       } else {
         const x = Math.round((fx - d.dx) * 2) / 2;
         const y = Math.round((fy - d.dy) * 2) / 2;
@@ -650,7 +683,7 @@ export function StoreSimulator() {
     }
     if (e.pointerType === "touch") return; // a finger has no hover; tapping shows the shelf
     const hit = hitTest(fx, fy);
-    setHover(hit.shelfId || hit.cameraId ? { ...hit, px, py, boxW: e.currentTarget.clientWidth } : null);
+    setHover(hit.shelfId || hit.cameraId || hit.kioskId ? { ...hit, px, py, boxW: e.currentTarget.clientWidth } : null);
   };
 
   const onPointerUp = () => {
@@ -713,6 +746,8 @@ export function StoreSimulator() {
 
   const selShelf = layout.shelves.find((s) => s.id === selected) ?? null;
   const selCamera = layout.cameras.find((c) => c.id === selected) ?? null;
+  const selKiosk = layout.kiosks.find((k) => k.id === selected) ?? null;
+  const hoverKiosk = hover?.kioskId ? layout.kiosks.find((k) => k.id === hover.kioskId) : null;
   const hoverShelf = hover?.shelfId ? layout.shelves.find((s) => s.id === hover.shelfId) : null;
   const hoverCamera = hover?.cameraId ? layout.cameras.find((c) => c.id === hover.cameraId) : null;
 
@@ -866,6 +901,7 @@ export function StoreSimulator() {
                     { value: "select", label: "Select & move", icon: <MousePointer2 className="size-3.5" /> },
                     { value: "shelf", label: "Add shelf", icon: <Square className="size-3.5" /> },
                     { value: "camera", label: "Add camera", icon: <Cctv className="size-3.5" /> },
+                    { value: "kiosk", label: "Add kiosk", icon: <Tablet className="size-3.5" /> },
                   ]}
                 />
                 <p className={cn("text-xs text-subtle", !full && "max-md:order-1")}>
@@ -873,7 +909,9 @@ export function StoreSimulator() {
                     ? "Drag on the floor to draw a shelf."
                     : tool === "camera"
                       ? "Tap where the camera goes."
-                      : "Drag shelves and cameras to move them. Delete key removes the selected one."}
+                      : tool === "kiosk"
+                        ? "Tap an empty spot on the floor for the kiosk."
+                        : "Drag shelves, cameras and kiosks to move them. Delete key removes the selected one."}
                 </p>
                 <Button size="sm" variant="ghost" icon={<RotateCcw className="size-3.5" />} onClick={resetLayout} className="ml-auto">
                   Reset to default
@@ -929,7 +967,7 @@ export function StoreSimulator() {
               ))}
             </div>
             <p className={cn("pointer-events-none absolute bottom-2 left-3 z-10 text-[11px] text-subtle max-md:hidden", angleCount !== "1" && "hidden")}>
-              Drag to turn · pinch or scroll to zoom · two fingers or right-drag to pan · tap a shelf for details
+              Drag to turn · pinch or scroll to zoom · two fingers or right-drag to pan · tap a shelf or kiosk for details
             </p>
             </AngleGrid>
             {noted && (
@@ -958,7 +996,7 @@ export function StoreSimulator() {
               role="img"
               aria-label="Floor plan of the simulated store with shoppers and camera views"
             />
-            {hover && mode === "run" && (hoverShelf || hoverCamera) && (
+            {hover && mode === "run" && (hoverShelf || hoverCamera || hoverKiosk) && (
               <div
                 className="pointer-events-none absolute z-10 w-56 rounded-xl bg-elevated p-3 text-xs shadow-lg ring-1 ring-border"
                 style={{
@@ -966,7 +1004,12 @@ export function StoreSimulator() {
                   top: hover.py + 14,
                 }}
               >
-                {hoverShelf ? (
+                {hoverKiosk ? (
+                  <>
+                    <p className="font-semibold text-fg">{hoverKiosk.name} kiosk</p>
+                    <p className="text-subtle">Customers look up items here</p>
+                  </>
+                ) : hoverShelf ? (
                   <>
                     <p className="font-semibold text-fg">
                       Shelf {hoverShelf.label} · {aislePlace(layout, hoverShelf.aisle)}
@@ -1088,7 +1131,21 @@ export function StoreSimulator() {
                 )}
                 {found && (
                   <div className="mt-2 flex items-center justify-between gap-2 text-xs text-subtle">
-                    <span>Route from the entrance is on the map.</span>
+                    <label className="flex min-w-0 items-center gap-1.5">
+                      <span className="shrink-0">{found.route ? "Route from" : "No way there from"}</span>
+                      <select
+                        value={from?.id ?? ""}
+                        onChange={(e) => setFromId(e.target.value || null)}
+                        className="min-h-8 min-w-0 rounded-lg bg-fill px-2 text-xs text-fg"
+                      >
+                        <option value="">the entrance doors</option>
+                        {layout.kiosks.map((k) => (
+                          <option key={k.id} value={k.id}>
+                            the {k.name} kiosk
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                     <button
                       type="button"
                       className="min-h-9 px-2 font-semibold text-accent"
@@ -1102,6 +1159,9 @@ export function StoreSimulator() {
                   </div>
                 )}
               </Card>
+              {selKiosk && (
+                <KioskCard kiosk={selKiosk} isStart={from?.id === selKiosk.id} onStart={() => setFromId(selKiosk.id)} onClose={() => setSelected(null)} />
+              )}
               {selShelf && (
                 <ShelfCard
                   shelf={selShelf}
@@ -1148,16 +1208,18 @@ export function StoreSimulator() {
                   onRemoveProduct={(pid) => updateShelf(selShelf.id, { products: selShelf.products.filter((p) => p.id !== pid) })}
                   onDelete={deleteSelected}
                 />
+              ) : selKiosk ? (
+                <KioskEditor key={selKiosk.id} kiosk={selKiosk} onChange={(patch) => updateKiosk(selKiosk.id, patch)} onDelete={deleteSelected} />
               ) : selCamera ? (
                 <CameraEditor key={selCamera.id} camera={selCamera} onChange={(patch) => updateCamera(selCamera.id, patch)} onDelete={deleteSelected} />
               ) : (
                 <div className="space-y-2 text-sm text-subtle">
                   <p className="font-semibold text-fg">Edit the floor plan</p>
-                  <p>Select a shelf to name its aisle and products, or a camera to aim it. Everything snaps to the grid.</p>
+                  <p>Select a shelf to name its aisle and products, a camera to aim it, or a kiosk to name and turn it. Everything snaps to the grid.</p>
                   <p>
-                    {layout.shelves.length} shelves · {layout.cameras.length} cameras · {layout.aisles.length} aisles
+                    {layout.shelves.length} shelves · {layout.cameras.length} cameras · {layout.kiosks.length} kiosks · {layout.aisles.length} aisles
                   </p>
-                  <p>Changes save on this device. The kiosk uses the same plan.</p>
+                  <p>Changes save on this device. The kiosks use the same plan.</p>
                 </div>
               )}
               <Button variant="primary" className="mt-4 w-full" onClick={() => setMode("run")} icon={<Play className="size-4" />}>

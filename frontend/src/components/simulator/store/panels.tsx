@@ -1,14 +1,15 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { BellOff, Camera as CameraIcon, Check, PackageX, ShieldAlert, Trash2, X } from "lucide-react";
+import Link from "next/link";
+import { BellOff, Camera as CameraIcon, Check, ExternalLink, Navigation, PackageX, ShieldAlert, Trash2, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/cn";
 import { clockLabel, type AisleStat, type ConcealmentEvent, type Sighting } from "./engine";
-import { aisleCode, aisleName, aislePlace, deptName, type Camera, type Shelf, type StoreLayout } from "./layout";
+import { aisleCode, aisleName, aislePlace, deptName, type Camera, type Kiosk, type Shelf, type StoreLayout } from "./layout";
 
 export interface Alert {
   ev: ConcealmentEvent;
@@ -571,6 +572,65 @@ export function CameraEditor({
       <Slider label="Range" value={camera.range} min={3} max={30} unit=" cells" onChange={(v) => onChange({ range: v })} />
       <Button variant="danger" size="sm" icon={<Trash2 className="size-3.5" />} onClick={onDelete}>
         Delete camera
+      </Button>
+    </div>
+  );
+}
+
+/** The customer page for one kiosk: directions there start at that kiosk. */
+export const kioskHref = (id: string) => `/simulator/store/kiosk?at=${encodeURIComponent(id)}`;
+
+export function KioskCard({ kiosk, isStart, onStart, onClose }: { kiosk: Kiosk; isStart: boolean; onStart: () => void; onClose: () => void }) {
+  return (
+    <Card className="p-4">
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <p className="text-sm font-semibold text-fg">{kiosk.name} kiosk</p>
+          <p className="mt-0.5 text-xs text-subtle">Customers search here and get directions from this spot.</p>
+        </div>
+        <button type="button" onClick={onClose} aria-label="Close" className="pressable flex size-8 shrink-0 items-center justify-center rounded-full bg-fill text-muted">
+          <X className="size-4" />
+        </button>
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <Link
+          href={kioskHref(kiosk.id)}
+          target="_blank"
+          className="pressable inline-flex min-h-9 items-center gap-1.5 rounded-full bg-accent px-4 text-xs font-medium text-white"
+        >
+          <ExternalLink className="size-3.5" /> Open this kiosk
+        </Link>
+        <Button size="sm" variant="secondary" icon={<Navigation className="size-3.5" />} disabled={isStart} onClick={onStart}>
+          {isStart ? "Routes start here" : "Start routes here"}
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
+export function KioskEditor({ kiosk, onChange, onDelete }: { kiosk: Kiosk; onChange: (patch: Partial<Kiosk>) => void; onDelete: () => void }) {
+  return (
+    <div className="space-y-3">
+      <label className="block">
+        <span className="text-xs text-subtle">Kiosk name</span>
+        <input className={field} value={kiosk.name} maxLength={24} onChange={(e) => onChange({ name: e.target.value })} />
+      </label>
+      <div>
+        <p className="mb-1 text-xs text-subtle">Screen faces, on the plan</p>
+        <Segmented
+          label="Screen faces"
+          value={String(kiosk.facing)}
+          onChange={(v) => onChange({ facing: Number(v) })}
+          options={[
+            { value: "270", label: "Up" },
+            { value: "0", label: "Right" },
+            { value: "90", label: "Down" },
+            { value: "180", label: "Left" },
+          ]}
+        />
+      </div>
+      <Button variant="danger" size="sm" icon={<Trash2 className="size-3.5" />} onClick={onDelete}>
+        Delete kiosk
       </Button>
     </div>
   );

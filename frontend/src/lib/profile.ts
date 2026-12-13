@@ -14,6 +14,12 @@ export interface Profile {
 export type AppMode = "home" | "business";
 export type BusinessType = "store" | "warehouse";
 
+/** What each account type is for, wherever people pick one. */
+export const ACCOUNT_BLURB: Record<AppMode, string> = {
+  home: "Find your own things around the house.",
+  business: "Inventory, restocking and simulators for a store or warehouse.",
+};
+
 export type ProfileField = Exclude<keyof Profile, "use" | "businessType">;
 
 export const EMPTY_PROFILE: Profile = { firstName: "", lastName: "", phone: "", use: "home", businessType: "store", storeName: "" };

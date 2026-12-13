@@ -1,4 +1,4 @@
-"""Plan-gated features. Theft check and guide-me are Pro-only placeholders for
+"""Plan-gated features. Theft check and guide-me are Business-only placeholders for
 now: the endpoints enforce the plan so the frontend and demo flow are real."""
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ async def room_3d(user_id: UserId, billing: Billing, memory: Memory) -> Placehol
 
 @router.get("/features/theft-check", response_model=PlaceholderFeature)
 async def theft_check(user_id: UserId, billing: Billing) -> PlaceholderFeature:
-    """Pro only: an item leaves the shelf and isn't paid for."""
+    """Business only: an item leaves the shelf and isn't paid for."""
     await asyncio.to_thread(billing.require, user_id, "theft_check")
     return PlaceholderFeature(
         feature="theft_check",
@@ -60,7 +60,7 @@ async def theft_check(user_id: UserId, billing: Billing) -> PlaceholderFeature:
 
 @router.get("/features/guide-me", response_model=PlaceholderFeature)
 async def guide_me(user_id: UserId, billing: Billing) -> PlaceholderFeature:
-    """Pro only: a path to the searched item, drawn in the live camera view and the
+    """Business only: a path to the searched item, drawn in the live camera view and the
     3D room, updating as the cameras see the user walk."""
     await asyncio.to_thread(billing.require, user_id, "guide_me")
     return PlaceholderFeature(
