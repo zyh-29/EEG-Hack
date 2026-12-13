@@ -350,8 +350,10 @@ export interface Shopper {
   speed: number;
   hue: number;
   backpack: boolean;
-  /** Will hide an item and leave without paying (simulation truth; not shown to security). */
+  /** Will put an item in their bag; some pay for it after all (simulation truth; not shown to security). */
   concealer: boolean;
+  /** The alert a camera raised about them, while it can still change. */
+  alert: ConcealmentEvent | null;
   action: Action;
   wait: number;
   plan: Task[];
@@ -374,14 +376,19 @@ export interface Shopper {
 
 /** One thing a camera saw. "lost" is the gap when no camera has the person. */
 export interface Sighting {
-  kind: "view" | "take" | "bag" | "exitward" | "passed" | "left" | "lost";
+  kind: "view" | "take" | "bag" | "exitward" | "passed" | "exit" | "paid" | "left" | "lost";
   time: number;
   text: string;
   cameraName: string | null;
 }
 
+/** warning: an item went into a bag. severe: that person is about to leave, and hasn't paid. */
+export type AlertLevel = "warning" | "severe";
+
 export interface ConcealmentEvent {
   type: "concealment";
+  /** Goes up when they near the exit unpaid. */
+  level: AlertLevel;
   id: number;
   time: number;
   shopperId: number;
@@ -403,7 +410,13 @@ export interface RestockEvent {
   productName: string;
 }
 
-export type SimEvent = ConcealmentEvent | RestockEvent;
+/** An alert that changed: it became severe, or the person paid and it is settled. */
+export interface AlertUpdate {
+  type: "severe" | "paid";
+  alert: ConcealmentEvent;
+}
+
+export type SimEvent = ConcealmentEvent | AlertUpdate | RestockEvent;
 
 export interface AisleStat {
   aisle: number;
@@ -426,6 +439,10 @@ const PAN_SPEED = 75;
 const MAX_ZOOM = 1.8;
 const MIN_FOV = 18;
 const RESTOCK_AFTER = 75;
+/** How close to an exit (in cells, about 4 seconds' walk) someone who hasn't paid is about to leave. */
+const LEAVING = 10;
+/** Alert ids go on counting when an edited floor plan starts a new simulation. */
+let nextAlert = 1;
 
 export interface SimOptions {
   seed?: number;
@@ -450,7 +467,6 @@ export class StoreSim {
   served = 0;
   private rng: () => number;
   private nextId = 1;
-  private nextEvent = 1;
   private spawnTimer = 0;
   private incidentTimer: number;
   private emptyFor = new Map<string, number>();
@@ -511,6 +527,11 @@ export class StoreSim {
   /** Point the cameras at a shopper (null: back to their posts). */
   track(shopperId: number | null): void {
     this.trackedId = shopperId;
+  }
+
+  /** How serious the alert about the tracked shopper is. */
+  get trackedLevel(): AlertLevel | null {
+    return this.shoppers.find((s) => s.id === this.trackedId)?.alert?.level ?? null;
   }
 
   /** Cameras turned toward the tracked shopper right now. */
@@ -575,7 +596,7 @@ export class StoreSim {
       this.incidentTimer -= dt;
       if (this.incidentTimer <= 0) {
         this.incidentTimer = this.range(160, 320);
-        if (!this.shoppers.some((s) => s.concealer && !s.done)) this.spawnConcealer(false);
+        if (!this.shoppers.some((s) => s.concealer && !s.done)) this.spawnConcealer(false, this.rng() < 0.5);
       }
     }
     for (const s of this.shoppers) this.update(s, dt);
@@ -606,6 +627,7 @@ export class StoreSim {
       hue: Math.floor(this.rng() * 360),
       backpack: concealer || this.rng() < 0.18,
       concealer,
+      alert: null,
       action: "walk",
       wait: 0,
       plan: [],
@@ -664,10 +686,11 @@ export class StoreSim {
   }
 
   /**
-   * Send in a shopper with a backpack who will hide an item and head for the exit.
-   * When staged for a demo, the item is one a camera can see. Returns the shopper id.
+   * Send in a shopper with a backpack who will put an item in it, then head for the
+   * exit, or to a checkout first if they pay. When staged for a demo, the item is one
+   * a camera can see. Returns the shopper id.
    */
-  spawnConcealer(staged = true): number | null {
+  spawnConcealer(staged = true, pays = false): number | null {
     let options = this.reachable().filter((p) => (this.stock.get(p.product.id) ?? 0) > 0);
     if (staged) {
       const seen = options.filter((p) => coveringCamera(this.layout.cameras, p.access!.x + 0.5, p.access!.y + 0.5));
@@ -679,7 +702,7 @@ export class StoreSim {
     const target = this.pick(options);
     const s = this.makeShopper(true);
     s.speed = this.range(2.4, 2.9);
-    s.plan = [{ kind: "conceal", productId: target.product.id }, { kind: "exit" }];
+    s.plan = [{ kind: "conceal", productId: target.product.id }, ...(pays ? [{ kind: "checkout" as const }] : []), { kind: "exit" }];
     this.shoppers.push(s);
     this.startTask(s);
     return s.id;
@@ -722,7 +745,7 @@ export class StoreSim {
       }
       this.goTo(s, info.access);
     } else if (t.kind === "checkout") {
-      if (s.basket.length === 0 || this.lanes.length === 0) {
+      if (s.basket.length + s.concealed.length === 0 || this.lanes.length === 0) {
         s.plan.shift();
         this.startTask(s);
         return;
@@ -757,13 +780,14 @@ export class StoreSim {
     } else if (t.kind === "checkout") {
       if (s.queuePos === 0) {
         s.action = "pay";
-        s.wait = 20 + 4 * s.basket.length; // scanning each item, then paying
+        s.wait = 20 + 4 * (s.basket.length + s.concealed.length); // scanning each item, then paying
       } else {
         s.action = "queue";
         s.wait = 0;
       }
     } else {
       s.done = true;
+      if (s.alert?.level === "warning" && s.seenBy) this.escalate(s); // nobody saw them come up to the door
       const unpaid = s.concealed.map((id) => this.products.get(id)?.product.name ?? "the item");
       this.note(s, "left", unpaid.length > 0 ? `Left through the exit without paying for ${unpaid.join(", ")}` : "Left through the exit");
       if (!s.seenBy && s.trail[s.trail.length - 1]?.kind !== "lost")
@@ -795,11 +819,35 @@ export class StoreSim {
     const tills = Math.max(0, ...this.layout.counters.map((c) => c.y + c.h));
     if (tills > 0 && s.y > tills && s.lane < 0) {
       if (!has("passed")) this.note(s, "passed", "Went past the checkouts without stopping to pay");
-    } else if (s.plan[0]?.kind === "exit" && !has("exitward")) {
+    }
+    if (s.alert?.level === "warning" && s.lane < 0 && s.aisle < 0 && this.exits.some((d) => Math.hypot(d.x + 0.5 - s.x, d.y + 0.5 - s.y) <= LEAVING)) this.escalate(s);
+    else if (s.plan[0]?.kind === "exit" && !has("exitward") && !has("passed")) {
       // Only once they have walked a few steps, so there is a direction to see.
       const bag = s.trail.findLast((n) => n.kind === "bag");
       if (bag && this.time - bag.time > 1.5) this.note(s, "exitward", "Walking toward the front of the store");
     }
+  }
+
+  /** Nearly out of the door with something they haven't paid for. */
+  private escalate(s: Shopper): void {
+    if (!s.alert) return;
+    this.note(s, "exit", "Close to the exit and hasn't paid");
+    s.alert.level = "severe";
+    this.trackedId = s.id;
+    this.pending.push({ type: "severe", alert: s.alert });
+  }
+
+  /** They paid for what was in the bag: nothing to see after all. */
+  private settle(s: Shopper): void {
+    const names = s.concealed.map((id) => this.products.get(id)?.product.name ?? "the item").join(", ");
+    s.basket.push(...s.concealed);
+    s.concealed = [];
+    if (!s.alert) return;
+    // From here on they are any other shopper, so the account ends with the payment.
+    s.alert.trail = [...s.trail, { kind: "paid", time: this.time, text: `Paid for ${names} at the checkout`, cameraName: null }];
+    this.pending.push({ type: "paid", alert: s.alert });
+    s.alert = null;
+    if (this.trackedId === s.id) this.trackedId = null;
   }
 
   private waitDone(s: Shopper): void {
@@ -832,9 +880,10 @@ export class StoreSim {
         s.trail.push({ kind: "bag", time: this.time, text: `Put ${info.product.name} in their backpack, not in a basket`, cameraName: cam.name });
         // Start the account where this camera picked the person up.
         s.trail = s.trail.slice(Math.max(0, s.trail.findLastIndex((n) => n.kind === "view")));
-        this.pending.push({
+        s.alert = {
           type: "concealment",
-          id: this.nextEvent++,
+          level: "warning",
+          id: nextAlert++,
           time: this.time,
           shopperId: s.id,
           aisle: info.aisle,
@@ -845,13 +894,16 @@ export class StoreSim {
           cameraId: cam.id,
           cameraName: cam.name,
           trail: s.trail,
-        });
-        this.trackedId = s.id; // every camera that can turns to follow them
+        };
+        this.pending.push(s.alert);
+        // Every camera that can turns to follow them, unless someone else is about to leave unpaid.
+        if (this.trackedLevel !== "severe") this.trackedId = s.id;
       }
       s.plan.shift();
       this.startTask(s);
     } else if (t.kind === "checkout") {
       this.served++;
+      if (s.concealed.length > 0) this.settle(s);
       const lane = this.lanes[s.lane];
       lane.queue = lane.queue.filter((id) => id !== s.id);
       s.lane = -1;

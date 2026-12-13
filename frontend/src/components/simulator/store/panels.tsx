@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/cn";
-import { clockLabel, type AisleStat, type ConcealmentEvent, type Sighting } from "./engine";
+import { clockLabel, type AisleStat, type AlertLevel, type ConcealmentEvent, type Sighting } from "./engine";
 import { aisleCode, aisleName, aislePlace, deptName, type Camera, type Kiosk, type Shelf, type StoreLayout } from "./layout";
 
 export interface Alert {
@@ -17,11 +17,21 @@ export interface Alert {
   aisleCode: string;
   /** e.g. "Electronics · Aisle E1" */
   place: string;
-  status: "active" | "acknowledged" | "dismissed";
+  level: AlertLevel;
+  /** acknowledged: someone saw the warning. confirmed, dismissed: what staff decided. paid: settled by itself. */
+  status: "active" | "acknowledged" | "confirmed" | "dismissed" | "paid";
   snapshot?: string;
   /** Copy of the event's trail, refreshed as the sim adds to it. */
   trail: Sighting[];
 }
+
+/** The open alert to show first: someone about to leave comes before a newer warning. */
+export function topAlert(alerts: Alert[]): Alert | undefined {
+  const active = alerts.filter((a) => a.status === "active");
+  return active.findLast((a) => a.level === "severe") ?? active[active.length - 1];
+}
+
+const hasLeft = (a: Alert) => a.trail.some((n) => n.kind === "left");
 
 export interface Stats {
   time: number;
@@ -39,6 +49,7 @@ export function AlarmBanner({
   alerts,
   muted,
   onAck,
+  onConfirm,
   onDismiss,
   onToggleMute,
   onDetails,
@@ -48,7 +59,9 @@ export function AlarmBanner({
 }: {
   alerts: Alert[];
   muted: boolean;
+  /** Seen the warning; a severe alert can still follow. */
   onAck: (id: number) => void;
+  onConfirm: (id: number) => void;
   onDismiss: (id: number) => void;
   onToggleMute: () => void;
   /** Alerts whose replay can be watched, and how to watch one. */
@@ -60,17 +73,21 @@ export function AlarmBanner({
   inline?: boolean;
 }) {
   const active = alerts.filter((a) => a.status === "active");
-  const a = active[active.length - 1];
+  const a = topAlert(alerts);
   if (!a) return null;
+  const severe = a.level === "severe";
+  const quiet = severe ? "bg-black/25" : "bg-black/10";
   return (
     <div
+      key={a.level}
       role="alert"
       aria-live="assertive"
       className={cn(
-        "sim-flash px-3 pb-2 text-white",
+        "px-3 pb-2",
+        severe ? "sim-flash text-white" : "bg-[#ffb340] text-black",
         inline
           ? "shrink-0 rounded-2xl pt-2"
-          : "fixed inset-x-0 top-0 z-[70] border-b-4 border-white/70 pt-[max(env(safe-area-inset-top),0.5rem)] shadow-2xl",
+          : cn(severe && "border-b-4 border-white/70", "fixed inset-x-0 top-0 z-[70] pt-[max(env(safe-area-inset-top),0.5rem)] shadow-2xl"),
       )}
     >
       <style>{`
@@ -82,8 +99,8 @@ export function AlarmBanner({
         <p className="flex min-w-0 items-center gap-2 text-base leading-tight font-bold sm:text-lg">
           <ShieldAlert className="size-5 shrink-0" />
           <span>
-            Possible concealment · Aisle {a.aisleCode}
-            {active.length > 1 && <span className="font-medium text-white/80"> · +{active.length - 1}</span>}
+            {severe ? `${hasLeft(a) ? "Left" : "About to leave"} without paying · #${a.ev.shopperId}` : `Possible concealment · Aisle ${a.aisleCode}`}
+            {active.length > 1 && <span className="font-medium opacity-80"> · +{active.length - 1}</span>}
           </span>
         </p>
         <div className="flex shrink-0 items-center gap-1.5">
@@ -93,35 +110,37 @@ export function AlarmBanner({
               onClick={() => onReplay(a)}
               aria-label="Watch the replay again"
               title="Watch the replay again"
-              className="pressable inline-flex min-h-10 items-center gap-1.5 rounded-full bg-black/25 px-3 text-sm font-semibold"
+              className={cn("pressable inline-flex min-h-10 items-center gap-1.5 rounded-full px-3 text-sm font-semibold", quiet)}
             >
               <RotateCcw className="size-4" />
               <span className="max-sm:hidden">Replay</span>
             </button>
           )}
-          <button type="button" onClick={onDetails} className="pressable min-h-10 rounded-full bg-black/25 px-3.5 text-sm font-semibold">
+          <button type="button" onClick={onDetails} className={cn("pressable min-h-10 rounded-full px-3.5 text-sm font-semibold", quiet)}>
             Details
           </button>
-          <button type="button" onClick={() => onAck(a.ev.id)} className="pressable min-h-10 rounded-full bg-white px-3.5 text-sm font-bold text-[#b00012]">
-            Acknowledge
+          {severe ? (
+            <button type="button" onClick={() => onConfirm(a.ev.id)} className="pressable min-h-10 rounded-full bg-white px-3.5 text-sm font-bold text-[#b00012]">
+              Confirm
+            </button>
+          ) : (
+            <button type="button" onClick={() => onAck(a.ev.id)} className="pressable min-h-10 rounded-full bg-black px-3.5 text-sm font-bold text-white">
+              OK
+            </button>
+          )}
+          <button type="button" onClick={() => onDismiss(a.ev.id)} className={cn("pressable min-h-10 rounded-full px-3.5 text-sm font-semibold", quiet)}>
+            False alarm
           </button>
-          <button
-            type="button"
-            onClick={onToggleMute}
-            aria-label={muted ? "Unmute siren" : "Mute siren"}
-            className="pressable inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-black/25 max-sm:hidden"
-          >
-            <BellOff className={cn("size-4", !muted && "opacity-60")} />
-          </button>
-          <button
-            type="button"
-            onClick={() => onDismiss(a.ev.id)}
-            aria-label="Dismiss as false alarm"
-            title="False alarm"
-            className="pressable inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-black/25"
-          >
-            <X className="size-4" />
-          </button>
+          {severe && (
+            <button
+              type="button"
+              onClick={onToggleMute}
+              aria-label={muted ? "Unmute siren" : "Mute siren"}
+              className={cn("pressable inline-flex size-10 shrink-0 items-center justify-center rounded-full max-sm:hidden", quiet)}
+            >
+              <BellOff className={cn("size-4", !muted && "opacity-60")} />
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -234,9 +253,21 @@ export function AislesCard({ stats, layout, onClear }: { stats: Stats | null; la
   );
 }
 
+/** Nobody has said yet whether it was real, and no payment settled it. */
+const undecided = (a: Alert) => a.status === "active" || a.status === "acknowledged";
+
+function StatusBadge({ alert: a }: { alert: Alert }) {
+  if (a.status === "paid") return <Badge tone="success">Paid</Badge>;
+  if (a.status === "dismissed") return <Badge>False alarm</Badge>;
+  if (a.status === "confirmed") return <Badge tone="danger">Confirmed</Badge>;
+  if (a.level === "severe") return <Badge tone="danger">{hasLeft(a) ? "Left unpaid" : "Leaving unpaid"}</Badge>;
+  return <Badge tone="warning">{a.status === "active" ? "Warning" : "Watching"}</Badge>;
+}
+
 export function AlertLog({
   alerts,
   onAck,
+  onConfirm,
   onDismiss,
   onFocus,
   replayable = [],
@@ -244,6 +275,7 @@ export function AlertLog({
 }: {
   alerts: Alert[];
   onAck: (id: number) => void;
+  onConfirm: (id: number) => void;
   onDismiss: (id: number) => void;
   onFocus: (a: Alert) => void;
   /** Alerts whose replay can be watched, and how to watch one. */
@@ -277,19 +309,13 @@ export function AlertLog({
                   <p className="truncate text-sm font-semibold text-fg">
                     Aisle {a.aisleCode} · person #{a.ev.shopperId}
                   </p>
-                  {a.status === "active" ? (
-                    <Badge tone="danger">Open</Badge>
-                  ) : a.status === "acknowledged" ? (
-                    <Badge tone="warning">Acknowledged</Badge>
-                  ) : (
-                    <Badge>False alarm</Badge>
-                  )}
+                  <StatusBadge alert={a} />
                 </div>
                 <p className="mt-0.5 text-xs text-subtle">
                   {clockLabel(a.ev.time)} · {a.ev.productName} · {a.place} · {a.ev.cameraName} camera
                 </p>
                 <ol className="mt-1.5 space-y-1 text-xs" aria-label="What the cameras saw">
-                  {a.trail.map((n, i) => (
+                  {[...a.trail].sort((x, y) => x.time - y.time).map((n, i) => (
                     <li key={i} className="flex gap-2">
                       <span className="shrink-0 text-subtle tabular-nums">{clockLabel(n.time)}</span>
                       <span className={n.kind === "lost" ? "text-subtle italic" : "text-fg"}>
@@ -299,17 +325,22 @@ export function AlertLog({
                     </li>
                   ))}
                 </ol>
-                {(a.status === "active" || (onReplay && replayable.includes(a.ev.id))) && (
+                {(undecided(a) || (onReplay && replayable.includes(a.ev.id))) && (
                   <div className="mt-2 flex flex-wrap gap-2">
-                    {a.status === "active" && (
-                      <>
-                        <Button size="sm" variant="danger" onClick={() => onAck(a.ev.id)}>
-                          Acknowledge
-                        </Button>
-                        <Button size="sm" onClick={() => onDismiss(a.ev.id)}>
-                          False alarm
-                        </Button>
-                      </>
+                    {undecided(a) && a.level === "severe" && (
+                      <Button size="sm" variant="danger" onClick={() => onConfirm(a.ev.id)}>
+                        Confirm
+                      </Button>
+                    )}
+                    {a.status === "active" && a.level === "warning" && (
+                      <Button size="sm" onClick={() => onAck(a.ev.id)}>
+                        OK
+                      </Button>
+                    )}
+                    {undecided(a) && (
+                      <Button size="sm" onClick={() => onDismiss(a.ev.id)}>
+                        False alarm
+                      </Button>
                     )}
                     {onReplay && replayable.includes(a.ev.id) && (
                       <Button size="sm" onClick={() => onReplay(a)}>

@@ -12,7 +12,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { ExtraViews, type Pose } from "../shared/extra-views";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import type { Aim, ConcealmentEvent, Shopper, StoreSim } from "./engine";
+import type { Aim, AlertLevel, ConcealmentEvent, Shopper, StoreSim } from "./engine";
 import type { Camera, Kiosk, Rect, Shelf, StoreLayout } from "./layout";
 import {
   Batch,
@@ -41,7 +41,7 @@ import {
 import { Crowd, cartGeometry, cartWireMaterial, type PersonIn } from "./people3d";
 import { fitNear } from "../depth";
 import { FreeMove } from "../shared/free-move";
-import { aisleLabelSpots, paintHeat, sectionRect, type Theme } from "./render";
+import { ALERT_COLOR, aisleLabelSpots, paintHeat, sectionRect, type Flagged, type Theme } from "./render";
 
 export type Preset = "overview" | "iso" | "follow";
 
@@ -54,7 +54,7 @@ export interface Frame3D {
   heat: boolean;
   cones: boolean;
   detections: boolean;
-  flagged: Set<number>;
+  flagged: Flagged;
   focus: ConcealmentEvent | null;
   selected: string | null;
   found: { shelfId: string; section: number; route: { x: number; y: number }[] | null } | null;
@@ -104,7 +104,8 @@ interface CamView {
   fan: THREE.Mesh;
   lines: THREE.Line;
   drawn: Aim | null;
-  red: boolean;
+  /** The alert it is following someone for, or null. */
+  alert: AlertLevel | null;
 }
 
 /** A product instance: which shape mesh it is in, and its index there. */
@@ -409,7 +410,7 @@ export class StoreScene3D {
         this.followId = null;
         this.framed = null;
       },
-      onOff: () => this.preset("overview", null, new Set()),
+      onOff: () => this.preset("overview", null, new Map()),
     });
 
     this.extra = new ExtraViews(this.renderer, this.scene, {
@@ -466,12 +467,12 @@ export class StoreScene3D {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    if (this.framed) this.preset(this.framed, null, new Set());
+    if (this.framed) this.preset(this.framed, null, new Map());
   };
 
   /* ---------------- Camera ---------------- */
 
-  preset(p: Preset, sim: StoreSim | null, flagged: Set<number>): void {
+  preset(p: Preset, sim: StoreSim | null, flagged: Flagged): void {
     const L = this.layout;
     if (!L) return;
     if (p === "follow") {
@@ -818,7 +819,7 @@ export class StoreScene3D {
 
     if (firstTime) {
       // Start on the overview, no flight.
-      this.preset("overview", null, new Set());
+      this.preset("overview", null, new Map());
       if (this.fly) {
         const goal = this.fly.to();
         if (goal) {
@@ -1652,7 +1653,7 @@ export class StoreScene3D {
       sheet.renderOrder = fan.renderOrder = 1;
       const lines = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: accent, transparent: true, opacity: 0.5, toneMapped: false }));
       this.conesGroup.add(sheet, fan, lines);
-      const view: CamView = { cam, head: domeLed ? null : head, led: domeLed, sheet, fan, lines, drawn: null, red: false };
+      const view: CamView = { cam, head: domeLed ? null : head, led: domeLed, sheet, fan, lines, drawn: null, alert: null };
       this.camViews.push(view);
       this.drawCone(view, cam, L);
     }
@@ -1695,12 +1696,12 @@ export class StoreScene3D {
     v.drawn = { angle: aim.angle, fov: aim.fov, range: aim.range };
   }
 
-  /** Cameras turn toward a flagged person: follow them, and draw their cones bright red. */
+  /** Cameras turn toward a flagged person: follow them, and draw their cones in the alert's colour. */
   private aimCameras(sim: StoreSim | null, t: number) {
     const L = this.layout;
     if (!L || !this.theme) return;
     const tracking = new Set(sim?.trackingCameras() ?? []);
-    const red = new THREE.Color(0xff1a1a);
+    const level = sim?.trackedLevel ?? "severe";
     const accent = color(this.theme.accent);
     const pulse = 0.5 + 0.5 * Math.sin(t * 6);
     for (const v of this.camViews) {
@@ -1708,9 +1709,10 @@ export class StoreScene3D {
       const d = v.drawn;
       if (!d || Math.abs(d.angle - aim.angle) > 0.2 || Math.abs(d.range - aim.range) > 0.05 || Math.abs(d.fov - aim.fov) > 0.2) this.drawCone(v, aim, L);
       const on = tracking.has(v.cam.id);
-      if (on !== v.red) {
-        v.red = on;
-        for (const m of [v.sheet.material, v.fan.material, v.lines.material] as (THREE.MeshBasicMaterial | THREE.LineBasicMaterial)[]) m.color.copy(on ? red : accent);
+      const alert = on ? level : null;
+      if (alert !== v.alert) {
+        v.alert = alert;
+        for (const m of [v.sheet.material, v.fan.material, v.lines.material] as (THREE.MeshBasicMaterial | THREE.LineBasicMaterial)[]) m.color.copy(alert ? color(ALERT_COLOR[alert]) : accent);
       }
       const dark = this.theme.dark;
       (v.sheet.material as THREE.MeshBasicMaterial).opacity = on ? 0.035 + 0.02 * pulse : dark ? 0.06 : 0.07;
@@ -1780,7 +1782,7 @@ export class StoreScene3D {
         backpack: s.backpack,
         items: s.basket.length,
         look: standing ? this.lookAt(x, z) : s.action === "pay" ? { x: x - 1, z } : null,
-        flagged: f.flagged.has(s.id),
+        flagged: f.flagged.get(s.id),
       });
     }
     for (const st of this.staff) out.push(st);
@@ -1803,7 +1805,7 @@ export class StoreScene3D {
     const w = this.width;
     const h = this.height;
     for (const s of list) {
-      const flagged = f.flagged.has(s.id);
+      const flagged = f.flagged.get(s.id);
       if (!flagged && !(f.detections && s.seenBy)) continue;
       const x = s.x + s.ox;
       const z = s.y + s.oy;
@@ -1829,7 +1831,7 @@ export class StoreScene3D {
         this.labels.append(el);
         this.labelPool.push(el);
       }
-      const col = flagged ? f.theme.danger : f.theme.success;
+      const col = flagged ? (flagged === "severe" ? f.theme.danger : ALERT_COLOR.warning) : f.theme.success;
       el.style.display = "block";
       el.style.zIndex = flagged ? "1" : "0";
       el.style.width = `${bw}px`;
@@ -1838,6 +1840,7 @@ export class StoreScene3D {
       el.style.transform = `translate(${cx - bw / 2}px, ${ty - 4}px)`;
       const tab = el.firstChild as HTMLSpanElement;
       tab.style.background = col;
+      tab.style.color = flagged === "warning" ? "#000" : "#fff";
       // Only the flagged person is named; for everyone else the box says enough.
       tab.style.display = flagged ? "block" : "none";
       const text = `Flagged #${s.id}`;
@@ -1936,7 +1939,7 @@ export class StoreScene3D {
     const shoppers = sim?.shoppers ?? [];
     const inStore = (id?: number) => shoppers.some((s) => s.id === id && f.flagged.has(s.id));
     const focused = f.focus?.shopperId;
-    this.flaggedId = inStore(focused) ? focused! : ([...f.flagged].reverse().find(inStore) ?? null);
+    this.flaggedId = inStore(focused) ? focused! : ([...f.flagged.keys()].reverse().find(inStore) ?? null);
     this.updatePeople(shoppers, f);
     this.aimCameras(sim, t);
     this.updateDoors(shoppers, f.dt);
@@ -1954,10 +1957,12 @@ export class StoreScene3D {
     const pulse = (t * 1.5) % 1;
     let r = 0;
     for (const s of shoppers) {
-      if (!f.flagged.has(s.id) || r >= this.rings.length) continue;
+      const level = f.flagged.get(s.id);
+      if (!level || r >= this.rings.length) continue;
       const ring = this.rings[r];
       const beam = this.beams[r];
       ring.visible = beam.visible = true;
+      for (const m of [ring, beam]) (m.material as THREE.MeshBasicMaterial).color.set(ALERT_COLOR[level]);
       ring.position.set(s.x + s.ox, 0.08, s.y + s.oy);
       ring.scale.setScalar(1 + pulse * 1.6);
       (ring.material as THREE.MeshBasicMaterial).opacity = 1 - pulse * 0.8;
@@ -1970,6 +1975,7 @@ export class StoreScene3D {
       this.marker.visible = true;
       this.marker.position.set(f.focus.x, 0.07, f.focus.y);
       this.marker.scale.setScalar(1.3);
+      (this.marker.material as THREE.MeshBasicMaterial).color.set(ALERT_COLOR[f.focus.level]);
       (this.marker.material as THREE.MeshBasicMaterial).opacity = 0.5 + 0.4 * Math.sin(t * 5);
     } else this.marker.visible = false;
 
