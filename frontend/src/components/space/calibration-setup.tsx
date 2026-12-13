@@ -52,6 +52,14 @@ export function CalibrationSetup() {
     }
   }
 
+  /** Skip the 12 ChArUco views: estimate every lens still missing from the
+   * GridBoard each phone sees now. */
+  async function estimateAll() {
+    for (const c of cameras) {
+      if (c.device && (c.step === "lens" || c.step === "changed")) await run("estimate_lens", { device: c.device });
+    }
+  }
+
   async function start() {
     if (await run("start", { sync, height: meters })) router.push("/space");
   }
@@ -67,7 +75,10 @@ export function CalibrationSetup() {
       <Card className="mb-4 p-5 text-sm text-muted">
         <p className="font-medium text-fg">Before you start</p>
         <ul className="mt-2 list-disc space-y-1 pl-5">
-          <li>Print both A3 boards at 100% size (docs/calibration).</li>
+          <li>
+            Print the A3 boards at 100% size (docs/calibration). In a hurry, the GridBoard (sheet 02) alone is enough:
+            step 2 can estimate each lens from it.
+          </li>
           <li>
             Mount the phones so each is within about {MAX_BOARD_DISTANCE_M} m of where the shared board will lie. Farther
             away its markers are too small to find, and the model pauses.
@@ -79,8 +90,9 @@ export function CalibrationSetup() {
       <fieldset disabled={busy} className="min-w-0 space-y-4">
         <Step n={1} title="Connect three cameras" done={connected === 3}>
           <p>
-            On each phone open <Link className="text-accent underline" href="/station">Station</Link>, turn on{" "}
-            <b>Fixed rig</b>, choose Camera A, B or C, enter the same environment and start watching.
+            On each phone open <Link className="text-accent underline" href="/station">Station</Link>. Under{" "}
+            <b>Advanced</b>, enter the same environment ID, choose role camera_a, camera_b or camera_c, tick{" "}
+            <b>Part of a fixed rig</b>, then start watching.
           </p>
           <div className="flex flex-wrap items-end gap-2">
             <label className="flex flex-col gap-1 text-xs">
@@ -122,6 +134,19 @@ export function CalibrationSetup() {
               Hold the ChArUco board (sheet 01) in front of one phone, still for 2 seconds, then capture. Get{" "}
               {LENS_VIEWS} different views per phone: near and far, tilted each way, in every corner of the picture.
             </p>
+            <div className="flex flex-wrap items-center gap-3 rounded-xl bg-fill px-3 py-2">
+              <p className="min-w-0 flex-1 text-xs">
+                <b className="text-fg">Short on time?</b> Lay the GridBoard (sheet 02) where all three phones see it, at an
+                angle to each camera, and estimate the lenses from it instead. Quicker, a few percent less exact.
+              </p>
+              <Button
+                size="sm"
+                disabled={!cameras.some((c) => c.device && (c.step === "lens" || c.step === "changed"))}
+                onClick={() => void estimateAll()}
+              >
+                Estimate lenses from the board
+              </Button>
+            </div>
             <ul className="space-y-2">
               {cameras.map((c) => (
                 <li key={c.role} className="flex flex-wrap items-center gap-2 rounded-xl bg-fill px-3 py-2">
@@ -143,7 +168,7 @@ export function CalibrationSetup() {
                     </>
                   ) : (
                     <Badge tone="success">
-                      <Check className="size-3" /> Lens done
+                      <Check className="size-3" /> {c.estimated ? "Lens estimated" : "Lens done"}
                     </Badge>
                   )}
                   {c.device && c.step !== "offline" && (
@@ -225,7 +250,12 @@ export function CalibrationSetup() {
         )}
       </fieldset>
 
-      <p role="status" aria-live="polite" className="mt-4 min-h-5 text-sm">
+      {/* Sticks to the bottom of the screen: a refused capture says why right where you are. */}
+      <p
+        role="status"
+        aria-live="polite"
+        className={cn("sticky bottom-4 mt-4 min-h-5 text-sm", (busy || problem) && "rounded-xl bg-bar px-3 py-2 ring-1 ring-border backdrop-blur-xl")}
+      >
         {busy ? (
           <span className="text-muted">Checking the cameras…</span>
         ) : problem ? (

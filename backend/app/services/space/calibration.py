@@ -69,6 +69,38 @@ def fit_lens(samples, size):
                 rms_px=float(rms), samples=len(samples), at=datetime.now(UTC).isoformat())
 
 
+# A phone's main camera is about 26 mm (35 mm equivalent): its focal length is
+# about this share of the picture's long side. Only used when the board can't tell.
+TYPICAL_FOCAL = 0.75
+ESTIMATE_SPREAD = 0.05  # largest uncertainty of a focal length read off one board view
+
+
+def estimate_lens(xyz, uv, size):
+    """A lens without the 12 ChArUco views: the focal length from one view of the
+    shared GridBoard, with the centre in the middle of the picture and no
+    distortion (phones correct most of it). A board seen nearly face-on can't
+    tell the focal length; then a typical phone lens is assumed.
+    Less exact than a full fit: expect distances a few percent off."""
+    w, h = size
+    typical = TYPICAL_FOCAL * max(size)
+    guess = np.array([[typical, 0, (w - 1) / 2], [0, typical, (h - 1) / 2], [0, 0, 1.]])
+    flags = (cv2.CALIB_USE_INTRINSIC_GUESS | cv2.CALIB_FIX_PRINCIPAL_POINT | cv2.CALIB_FIX_ASPECT_RATIO |
+             cv2.CALIB_ZERO_TANGENT_DIST | cv2.CALIB_FIX_K1 | cv2.CALIB_FIX_K2 | cv2.CALIB_FIX_K3)
+    source, k, rms = "typical", guess, None
+    try:
+        rms, fitted, _, _, _, std, _, _ = cv2.calibrateCameraExtended(
+            [np.float32(xyz)], [np.float32(uv)], (w, h), guess.copy(), np.zeros(5), flags=flags)
+        f = fitted[1, 1]
+        if (np.isfinite(rms) and rms < 1.5 and np.isfinite(std).all() and std.ravel()[1] / f < ESTIMATE_SPREAD
+                and .45 < f / max(size) < 1.3):
+            source, k = "board", fitted
+    except cv2.error:
+        pass
+    return dict(k=np.asarray(k).tolist(), distortion=[0.] * 5, resolution=list(size),
+                rms_px=float(rms) if source == "board" else 0.0, samples=0,
+                estimated=source, at=datetime.now(UTC).isoformat())
+
+
 def grid_points(gray):
     params = aruco.DetectorParameters()
     params.cornerRefinementMethod = aruco.CORNER_REFINE_SUBPIX

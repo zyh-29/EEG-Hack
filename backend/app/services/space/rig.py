@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 
 from app.services.space.calibration import (
-    BOARD, MIN_VIEWS, POSE_VIEWS, fit_lens, grid_points, lens_points, resize_k,
+    BOARD, MIN_VIEWS, POSE_VIEWS, estimate_lens, fit_lens, grid_points, lens_points, resize_k,
     signature, solve_pose, stable_pose,
 )
 
@@ -104,6 +104,19 @@ class RigDraft:
         self.profiles.pop(d, None)
         if len(samples) >= MIN_VIEWS:
             self.profiles[d] = dict(config=cfg, lens=fit_lens(samples, cfg["size"]))
+
+    def estimate(self, c):
+        """Skip the ChArUco views: estimate this camera's lens from the shared
+        GridBoard it sees now. Replaces any lens views collected so far."""
+        d = c.device_id
+        cfg = config(c)
+        if max(cfg["size"]) < 960:
+            raise ValueError("Use at least 960 pixels on the long side for calibration.")
+        lens = estimate_lens(*grid_points(gray(c)), cfg["size"])
+        self.samples.pop(d, None)
+        self.poses.clear()
+        self.profiles[d] = dict(config=cfg, lens=lens)
+        return lens["estimated"]
 
     def shared(self, live, height):
         validate_group(live, self.environment)

@@ -92,6 +92,12 @@ async def calibration(command: RigCommand, user_id: UserId, space: Space, contai
                 if not space.enabled:
                     raise ValueError("Enable SPACE_3D and VISION_MODE=yolo_world to start reconstruction.")
                 space.switch_mode(user_id, env, draft.validated(live, command.height_m), command.sync_mode)
+            elif action == "estimate_lens":
+                camera = next((c for c in live if c.device_id == command.device_id), None)
+                if not camera:
+                    raise ValueError("No recent fixed frame. Check Station, role and environment.")
+                await asyncio.to_thread(draft.estimate, camera)
+                await persist()
             elif action in ("lens", "reset_lens"):
                 camera = next((c for c in live if c.device_id == command.device_id), None)
                 if not camera:

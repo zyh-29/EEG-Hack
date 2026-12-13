@@ -482,7 +482,7 @@ export interface SpaceShelf {
   corners: [Vec3, Vec3, Vec3, Vec3];
 }
 
-export type RigAction = "resume" | "save" | "restart" | "discard" | "status" | "lens" | "reset_lens" | "pose" | "start" | "handheld";
+export type RigAction = "resume" | "save" | "restart" | "discard" | "status" | "lens" | "reset_lens" | "estimate_lens" | "pose" | "start" | "handheld";
 
 export interface RigStatus {
   revision: number;
@@ -494,7 +494,8 @@ export interface RigStatus {
   rounds: number;
   cameras: {
     device: string; role: string; version?: string; size: number[]; samples: number; mismatch: boolean;
-    lens: { k: number[][]; rms_px: number; distortion: number[] } | null;
+    /** `estimated`: read off the GridBoard ("board") or a typical phone lens ("typical"). */
+    lens: { k: number[][]; rms_px: number; distortion: number[]; estimated?: "board" | "typical" } | null;
     pose: { c2w: number[][]; worst_px: number; height: number } | null;
   }[];
 }

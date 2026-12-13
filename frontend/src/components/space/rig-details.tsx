@@ -27,7 +27,7 @@ export function RigDetails({ state }: { state: SpaceState | null }) {
             {c.mismatch && <p className="text-warning">Capture settings changed since calibration.</p>}
             {c.lens ? (
               <p>
-                Lens RMS {num(c.lens.rms_px, 2)} px · f {num(c.lens.k[0][0], 0)}, {num(c.lens.k[1][1], 0)} px · c{" "}
+                {c.lens.estimated ? `Lens estimated (${c.lens.estimated === "board" ? "from the board" : "typical phone lens"})` : `Lens RMS ${num(c.lens.rms_px, 2)} px`} · f {num(c.lens.k[0][0], 0)}, {num(c.lens.k[1][1], 0)} px · c{" "}
                 {num(c.lens.k[0][2], 1)}, {num(c.lens.k[1][2], 1)} px
                 <br />
                 Distortion [{c.lens.distortion.map((d) => num(d, 4)).join(", ")}]

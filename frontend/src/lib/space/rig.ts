@@ -21,15 +21,17 @@ export interface RigCamera {
   device: string | null;
   step: RigStep;
   samples: number;
+  /** The lens was estimated from the GridBoard, not fitted from ChArUco views. */
+  estimated: boolean;
 }
 
 /** One entry per role, connected or not. */
 export function rigCameras(status: RigStatus | null): RigCamera[] {
   return RIG_ROLES.map((role) => {
     const c = status?.cameras.find((x) => x.role === role);
-    if (!c) return { role, label: roleLabel(role), device: null, step: "offline", samples: 0 };
+    if (!c) return { role, label: roleLabel(role), device: null, step: "offline", samples: 0, estimated: false };
     const step: RigStep = c.mismatch ? "changed" : !c.lens ? "lens" : !c.pose ? "board" : "ready";
-    return { role, label: roleLabel(role), device: c.device, step, samples: c.samples };
+    return { role, label: roleLabel(role), device: c.device, step, samples: c.samples, estimated: !!c.lens?.estimated };
   });
 }
 
