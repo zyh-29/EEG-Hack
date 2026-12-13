@@ -6,7 +6,7 @@ from itertools import combinations
 import cv2
 import numpy as np
 
-from app.services.space.calibration import grid_points, moved, resize_k, solve_pose
+from app.services.space.calibration import SHIFT_ROUNDS, grid_points, resize_k, shifted, solve_pose
 from app.services.space.geometry import feature_matches, sample
 from app.services.space.geometry_model import View
 from app.services.space.mapper import Keyframe, Placement, SpaceMap, UpdateResult, people_mask
@@ -80,6 +80,7 @@ class FixedMap(SpaceMap):
         self.metrics = {}
         self.sources = {}
         self.references = None
+        self.shifts: dict[str, int] = {}  # rounds in a row each camera has looked moved
 
     def update(self, images):
         if {i.device_id for i in images} != self.profiles.keys() or len(images) != 3:
@@ -100,8 +101,12 @@ class FixedMap(SpaceMap):
                 if not refs or not refs.rows:
                     raise ValueError(f"{img.device_id}: {exc}") from exc
                 uv, current, error = None, None, None
-            if current is not None and moved(np.array(pose["c2w"]), current) and not (refs and refs.rows):
-                raise ValueError(f"{img.device_id}: Camera or board moved. Recalibrate the shared board.")
+            # The calibrated pose holds. Only a big shift, round after round, means the camera was moved.
+            if current is not None and not (refs and refs.rows):
+                far = shifted(np.array(pose["c2w"]), current)
+                self.shifts[img.device_id] = self.shifts.get(img.device_id, 0) + 1 if far else 0
+                if self.shifts[img.device_id] >= SHIFT_ROUNDS:
+                    raise ValueError(f"{img.device_id}: Camera or board moved. Recalibrate the shared board.")
             anchors[img.device_id] = (k, uv, pose, error, current)
         start = time.monotonic()
         predictions = self.model.infer([i.image for i in images])
@@ -125,7 +130,7 @@ class FixedMap(SpaceMap):
                     view.c2w = camera
                     sources[d] = "landmarks"
                     if current is not None:
-                        if moved(camera, current):
+                        if shifted(camera, current):
                             raise ValueError(f"{d}: board and static background disagree. Check board position.")
                         board_scale, board_mad = anchor(view, uv, img.image.size, pose["height"])
                         if abs(scale/board_scale - 1) > .05:

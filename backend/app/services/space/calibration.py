@@ -118,6 +118,19 @@ def moved(a, b):
             rotation_angle(a[:3, :3].T @ b[:3, :3]) > 2)
 
 
+# Once calibrated, a camera keeps its pose. Smaller differences than this are
+# measurement noise (a hand on the table, light changing) and change nothing.
+SHIFT_M = .2
+SHIFT_DEG = 6
+SHIFT_ROUNDS = 3  # ...and it must look moved this many rounds in a row
+
+
+def shifted(a, b):
+    """Moved far enough that the calibration no longer holds."""
+    return (np.linalg.norm(a[:3, 3] - b[:3, 3]) > SHIFT_M or
+            rotation_angle(a[:3, :3].T @ b[:3, :3]) > SHIFT_DEG)
+
+
 def stable_pose(samples, height):
     if len(samples) < POSE_VIEWS:
         raise ValueError("Capture three fresh frames.")

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from functools import lru_cache
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -19,6 +20,8 @@ TUCK = 0.22  # m a chair reaches under a tabletop
 SAME_LEVEL = 0.06  # m: standing on the same surface
 PEOPLE_GAP = 0.5  # m between two people's middles; closer than SAME_PERSON is one
 SAME_PERSON = 0.4
+LEG = 0.07  # m: side of a table leg, a little more than the model's
+LEG_INSET = 0.05  # m from the tabletop's corner to the middle of a leg
 
 
 def corners(t: Any, grow: float = 0.0) -> np.ndarray:
@@ -87,9 +90,23 @@ def find_room(t: Any, shape: np.ndarray, others: Sequence[np.ndarray], reach: fl
     return True
 
 
-def keep_apart(tracks: list, tables: list, tops: list, nudges: dict, floor_kinds: dict) -> list:
+def legs(table: Any) -> list[np.ndarray]:
+    """Footprints of a table's four legs: a chair can tuck under the top, not through these."""
+    half = np.maximum(np.asarray(table.size)[[0, 2]] / 2 - LEG_INSET, 0.0)
+    c, s = np.cos(table.yaw), np.sin(table.yaw)
+    out = []
+    for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+        x, z = a * half[0], b * half[1]
+        middle = np.asarray(table.position)[[0, 2]] + np.array([c * x + s * z, -s * x + c * z])
+        leg = SimpleNamespace(position=np.array([middle[0], 0.0, middle[1]]), size=np.array([LEG, 0.0, LEG]), yaw=table.yaw)
+        out.append(corners(leg))
+    return out
+
+
+def keep_apart(tracks: list, tables: list, tops: list, nudges: dict, floor_kinds: dict, items: bool = True) -> list:
     """`tables`: every tabletop. `tops`: (position, size, yaw) of everything items
-    can stand on. `floor_kinds`: name -> rank for floor-standing furniture."""
+    can stand on. `floor_kinds`: name -> rank for floor-standing furniture.
+    `items`: also sort out small things on the same surface."""
     gone: set[int] = set()
 
     def everywhere(xz: np.ndarray) -> np.ndarray:
@@ -98,11 +115,27 @@ def keep_apart(tracks: list, tables: list, tops: list, nudges: dict, floor_kinds
     def sure(t) -> float:
         return t.hits * t.confidence
 
+    # Tables first: scanned tabletops hold their place, detected tables find room
+    # around them and each other, the surest first. One that finds none is a
+    # second look at a table already there.
+    detected = sorted((t for t in tracks if t.name == "table"), key=lambda t: (-sure(t), t.id))
+    ids = {id(t) for t in detected}
+    held = [corners(x) for x in tables if id(x) not in ids]
+    for t in detected:
+        if find_room(t, corners(t), held, 0.6, nudges, everywhere):
+            held.append(corners(t))
+        else:
+            gone.add(t.id)
+    tables = [x for x in tables if getattr(x, "id", None) not in gone]
+
     # Furniture on the floor: tables hold their place, the rest finds room around them.
     placed: list[tuple[Any, np.ndarray]] = []
     for t in sorted((t for t in tracks if t.name in floor_kinds), key=lambda t: (floor_kinds[t.name], -sure(t), t.id)):
         tuck = TUCK if t.name == "chair" else 0.0
-        blocks = [corners(x, -min(tuck, 0.45 * min(x.size[0], x.size[2]))) for x in tables if t.size[1] > x.size[1] - 0.02]
+        under = [x for x in tables if t.size[1] > x.size[1] - 0.02]
+        blocks = [corners(x, -min(tuck, 0.45 * min(x.size[0], x.size[2]))) for x in under]
+        if tuck:
+            blocks += [leg for x in under for leg in legs(x)]
         blocks += [shape for _, shape in placed]
         if find_room(t, corners(t), blocks, 0.8, nudges, everywhere):
             placed.append((t, corners(t)))
@@ -110,7 +143,7 @@ def keep_apart(tracks: list, tables: list, tops: list, nudges: dict, floor_kinds
             gone.add(t.id)  # squeezed between surer things: a second look at one of them
 
     # Things on the same surface, bigger ones first.
-    loose = [t for t in tracks if t.kind != "person" and t.name not in floor_kinds and t.name != "table"]
+    loose = [t for t in tracks if items and t.kind != "person" and t.name not in floor_kinds and t.name != "table"]
     spots: list[tuple[Any, np.ndarray]] = []
     for t in sorted(loose, key=lambda t: (-round(float(t.size[0] * t.size[2]), 2), -sure(t), t.id)):
         level = [(x, shape) for x, shape in spots if abs(x.position[1] - t.position[1]) < SAME_LEVEL]

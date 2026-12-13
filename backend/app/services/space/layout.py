@@ -423,11 +423,12 @@ def arrange(tracks: list[Track], layout: Layout) -> tuple[list[Track], list[Slab
                 near_top = any(abs(t.position[1] - p[1] - size[1]) < SNAP and _over(t.position, p, size, yaw) for p, size, yaw in tops)
                 if near_top or not (t.kind == "item" and held(t, out)):
                     t.position[1] = resting_height(t, tops, [x for x in out if x.name in SHELVES])
-    if not layout.fixed:
-        out = keep_apart(out, [x for x in [*out, *plain] if x.name == "table"], tops, layout.nudges, FLOOR_KINDS)
-        for t in out:  # keeping people apart may have pushed one into something
-            if t.kind == "person":
-                walk_around(t, [*out, *plain])
+    # Furniture never stands inside furniture. Fixed cameras place small things on
+    # the measured surface themselves, so only furniture is sorted out for them.
+    out = keep_apart(out, [x for x in [*out, *plain] if x.name == "table"], tops, layout.nudges, FLOOR_KINDS, items=not layout.fixed)
+    for t in out:  # keeping people apart may have pushed one into something
+        if t.kind == "person":
+            walk_around(t, [*out, *plain])
     boards = [(t.name, t.position, t.size, t.yaw) for t in [*out, *plain] if t.name in SUPPORTS]
     return out, loose + ground(out, boards, [t for t in out if t.name in SHELVES], layout, _over)
 

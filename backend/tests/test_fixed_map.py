@@ -105,10 +105,26 @@ def test_moved_camera_and_invalid_config():
     from PIL import Image
     from io import BytesIO
     live, profiles = scene()
-    profiles["a"]["pose"]["c2w"][0][3] += .2
+    images = lambda: [CameraImage(c.device_id, Image.open(BytesIO(c.image.data))) for c in live]  # noqa: E731
+
+    def not_moved():
+        try:
+            mapping.update(images())
+        except ValueError as e:
+            assert "moved" not in str(e)
+
+    # A small difference from the calibration is noise: never "moved".
+    profiles["a"]["pose"]["c2w"][0][3] += .1
     mapping = FixedMap(PlaneDepth(profiles), profiles)
+    for _ in range(4):
+        not_moved()
+    # A big one is a moved camera, once it has held for three rounds.
+    profiles["a"]["pose"]["c2w"][0][3] += .4
+    mapping = FixedMap(PlaneDepth(profiles), profiles)
+    not_moved()
+    not_moved()
     with pytest.raises(ValueError, match="moved"):
-        mapping.update([CameraImage(c.device_id, Image.open(BytesIO(c.image.data))) for c in live])
+        mapping.update(images())
     with pytest.raises(ValueError):
         rectify(live, profiles, "other")
 
