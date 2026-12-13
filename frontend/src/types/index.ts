@@ -425,6 +425,8 @@ export interface SpaceObject {
   /** Version of its picture; 0 or missing: none. */
   paint?: number;
   paint_face?: "top" | "front" | null;
+  /** What it stands on: floor, table, bookshelf..., wall, hand, or surface (not recognized). */
+  on?: string | null;
 }
 
 /** The tidy room read out of the scan: what the "Model" view draws. */
@@ -436,7 +438,7 @@ export interface SpaceLayout {
   floor_size: [number, number];
   walls: { id: number; start: [number, number]; end: [number, number] }[];
   /** Tabletops no detected table accounts for. */
-  tables: { id: number; position: Vec3; size: Vec3; yaw: number; color?: string | null }[];
+  tables: { id: number; position: Vec3; size: Vec3; yaw: number; color?: string | null; inferred?: boolean }[];
 }
 
 /** Which directions around the room's middle have been scanned. */

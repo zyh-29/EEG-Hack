@@ -123,14 +123,18 @@ def test_cabinet_beside_the_desk_and_keyboard_fully_on_it():
 
 def test_the_view_works_without_the_outline_model(tmp_path):
     from app.services.space.outlines import Outliner
-    from app.services.space.space_service import SpaceService
+    from app.services.space.space_service import Session, SpaceService
 
     broken = Outliner(tmp_path)
     broken.status = "error"
     assert broken.outline(None, []) == []
     service = SpaceService(None, None, None, None, outliner=None)  # type: ignore[arg-type]
-    service.vision = SimpleNamespace(detect_objects=lambda data: asyncio.sleep(0, result=["x"]))
-    camera = SimpleNamespace(image=SimpleNamespace(data=b""))
+    service.vision = SimpleNamespace(
+        detect_objects=lambda data: asyncio.sleep(0, result=["x"]),
+        detect_window=lambda data, window: asyncio.sleep(0, result=[]),
+    )
+    service._sessions["u"] = Session(None)  # type: ignore[arg-type]
+    camera = SimpleNamespace(device_id="p", image=SimpleNamespace(data=b"", width=640, height=480))
     assert asyncio.run(service._detect("u", camera)) == ["x"]
 
 

@@ -54,6 +54,11 @@ class VisionService(ABC):
     @abstractmethod
     async def detect_objects(self, image: bytes) -> list[DetectedObject]: ...
 
+    async def detect_window(self, image: bytes, window: BoundingBox) -> list[DetectedObject]:
+        """Objects in one part of the picture, looked at up close. Boxes are those of
+        the whole picture. Detectors that can't do this find nothing extra."""
+        return []
+
     @abstractmethod
     async def describe_scene(self, image: bytes) -> str | None: ...
 

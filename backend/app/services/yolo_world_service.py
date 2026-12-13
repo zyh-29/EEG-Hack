@@ -140,12 +140,15 @@ class YoloWorldVisionService(VisionService):
         return new
 
     # --- inference ----------------------------------------------------------
-    def _predict(self, image: bytes) -> list[DetectedObject]:
+    def _predict(self, image: bytes, window: BoundingBox | None = None) -> list[DetectedObject]:
         self.load()
         if self._model is None:
             raise RuntimeError(self.error or "YOLO-World is not available")
         with Image.open(io.BytesIO(image)) as img:
             rgb = img.convert("RGB")
+        if window is not None:
+            w, h = rgb.size
+            rgb = rgb.crop((round(window.x * w), round(window.y * h), round((window.x + window.width) * w), round((window.y + window.height) * h)))
         with self._lock:  # the model object is not thread-safe
             result = self._model.predict(
                 rgb, device=self.device, conf=self.track_confidence, verbose=False
@@ -157,6 +160,9 @@ class YoloWorldVisionService(VisionService):
             x1, y1, x2, y2 = (min(1.0, max(0.0, v)) for v in xyxyn)
             if x2 - x1 <= 0.001 or y2 - y1 <= 0.001:
                 continue
+            if window is not None:
+                x1, x2 = (window.x + v * window.width for v in (x1, x2))
+                y1, y2 = (window.y + v * window.height for v in (y1, y2))
             prompt = str(result.names[int(cls)])
             name = self.prompt_to_name.get(prompt, prompt)
             detections.append(
@@ -172,6 +178,9 @@ class YoloWorldVisionService(VisionService):
 
     async def detect_objects(self, image: bytes) -> list[DetectedObject]:
         return await asyncio.to_thread(self._predict, image)
+
+    async def detect_window(self, image: bytes, window: BoundingBox) -> list[DetectedObject]:
+        return await asyncio.to_thread(self._predict, image, window)
 
     async def describe_scene(self, image: bytes) -> str | None:
         return None  # YOLO only localizes; locations come from bounding boxes.

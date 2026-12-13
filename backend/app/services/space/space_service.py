@@ -70,8 +70,10 @@ from app.services.space.objects import (
 )
 from app.services.space.outlines import Outliner
 from app.services.space.shelves import TRUSTED_STATES, panel
+from app.services.space.support import FloorMemory
 from app.services.vision_service import VisionService
-from app.utils.spatial import iou
+from app.utils.spatial import containment, iou
+from app.schemas.observations import BoundingBox
 from app.services.watch_service import LIVE_VIEWER_SECONDS, LiveImage, WatchService
 from app.services.space.recording import Recorder
 
@@ -106,6 +108,7 @@ SCENE_CLASSES = (
     "soda can=soda can|drink can,box=cardboard box,lamp,teddy bear"
 )
 SCENE_CONFIDENCE = 0.35
+CLOSEUP_SHARE = 0.6  # of the picture's long side: two overlapping windows cover it
 UNOUTLINED = {"person", "table"}  # people stay plain figures; tables come from the scan
 
 
@@ -120,6 +123,7 @@ class Session:
     votes: deque = field(default_factory=lambda: deque(maxlen=SCALE_VOTES))
     scale_references: int = 0
     table_tops: deque = field(default_factory=lambda: deque(maxlen=12))
+    floor: FloorMemory = field(default_factory=FloorMemory)
     above_floor: float = 0.0  # height of the lowest visible surface over the real floor
     viewer_until: float = 0.0
     task: asyncio.Task | None = None
@@ -128,6 +132,7 @@ class Session:
     mapped_by: set[str] = field(default_factory=set)  # cameras placed on this map at some point
     detecting: asyncio.Task | None = None  # objects being looked for, in frames already mapped
     detected_at: float = -1e9
+    closeups: dict[str, int] = field(default_factory=dict)  # device -> half of the picture looked at up close last
     poses: dict = field(default_factory=dict)  # (device, seq) -> placement of that frame
     people: dict = field(default_factory=dict)  # device -> (time, person boxes)
     shelves: list[ShelfOut] = field(default_factory=list)
@@ -317,6 +322,7 @@ class SpaceService:
         s.frame = s.origin = s.forward = None
         s.votes.clear()
         s.table_tops.clear()
+        s.floor.clear()
         s.above_floor = 0.0
         s.scale_references, s.last_map_at, s.map_dirty = 0, 0.0, False
         s.map_bytes, s.map_version, s.coverage = b"", s.map_version + 1, None
@@ -462,11 +468,21 @@ class SpaceService:
 
     async def _detect(self, user_id: str, camera: LiveImage) -> list[DetectedObject]:
         found = await self.vision.detect_objects(camera.image.data)
+        found = add_small_things(found, *await self._closeup(user_id, camera))
         if self.recognizer is not None:
             found = await self.recognizer.refine(user_id, camera.image.data, found)
         if self.outliner is not None and self._time_to_outline(user_id, camera):
             await asyncio.to_thread(self._outline, camera, found)
         return found
+
+    async def _closeup(self, user_id: str, camera: LiveImage) -> tuple[list[DetectedObject], BoundingBox]:
+        """A second look at one half of the picture, enlarged. The detector shrinks
+        each picture, so keys or a phone across the room are a few pixels there.
+        The halves take turns: the tracker remembers what the other one showed."""
+        s = self._session(user_id)
+        half = s.closeups[camera.device_id] = 1 - s.closeups.get(camera.device_id, 1)
+        window = closeup_window(camera.image.width, camera.image.height, half)
+        return await self.vision.detect_window(camera.image.data, window), window
 
     def _time_to_outline(self, user_id: str, camera: LiveImage) -> bool:
         s, now = self._sessions.get(user_id), time.monotonic()
@@ -649,7 +665,8 @@ class SpaceService:
         level = floor_height(upright, surface.triangles)
         level = floor_level(upright[:, 1]) if level is None else level
         shift = -scale * (rotation @ s.origin)
-        shift[1] = s.above_floor - level
+        # The level is remembered relative to the origin, the one point that stays put.
+        shift[1] = s.above_floor + shift[1] - s.floor.settle(level + shift[1])
         frame = Similarity(scale, rotation, shift)
         if s.frame is not None:
             tracker.transform(s.frame.inverse().then(frame))
@@ -666,6 +683,42 @@ class SpaceService:
         s.map_bytes = pack_surface(placed)
         s.scan, s.tints = placed, {}
         s.map_version += 1
+
+
+def closeup_window(width: int, height: int, half: int) -> BoundingBox:
+    start = half * (1 - CLOSEUP_SHARE)
+    if height > width:
+        return BoundingBox(x=0, y=start, width=1, height=CLOSEUP_SHARE)
+    return BoundingBox(x=start, y=0, width=CLOSEUP_SHARE, height=1)
+
+
+def add_small_things(found: list[DetectedObject], close: list[DetectedObject], window: BoundingBox) -> list[DetectedObject]:
+    """Both looks together. Only whole items are taken from the close-up: big things
+    are better judged in the full picture, and one cut by the window's edge has the
+    wrong size."""
+    out = list(found)
+    for d in close:
+        b = d.bounding_box
+        if b is None or d.name == "person" or d.name in FURNITURE:
+            continue
+        cut = any(
+            abs(side - edge) < 0.005 and 0.005 < edge < 0.995
+            for side, edge in (
+                (b.x, window.x), (b.y, window.y),
+                (b.x + b.width, window.x + window.width), (b.y + b.height, window.y + window.height),
+            )
+        )  # fmt: skip
+        if cut or max(b.width, b.height) > 0.35:
+            continue
+        twin = next((
+            i for i, o in enumerate(out)
+            if o.name == d.name and o.bounding_box and (iou(o.bounding_box, b) > 0.3 or containment(b, o.bounding_box) > 0.75)
+        ), None)  # fmt: skip
+        if twin is None:
+            out.append(d)
+        elif d.confidence > out[twin].confidence:
+            out[twin] = d
+    return out
 
 
 def _people_boxes(found: list[DetectedObject]) -> list[tuple[float, float, float, float]]:
@@ -764,7 +817,7 @@ def _layout_out(layout: Layout, tables: list[Slab]) -> SpaceLayout | None:
     for t in tables:
         x, z = point(*(t.lo + t.hi) / 2)
         size = (round(float(t.hi[0] - t.lo[0]), 3), round(t.height, 3), round(float(t.hi[1] - t.lo[1]), 3))
-        out.tables.append(SpaceTable(id=t.id, position=(x, 0.0, z), size=size, yaw=out.yaw))
+        out.tables.append(SpaceTable(id=t.id, position=(x, 0.0, z), size=size, yaw=out.yaw, inferred=t.inferred))
     return out
 
 
@@ -848,4 +901,5 @@ def _object_out(t, now: float, tint: str | None = None) -> SpaceObject:
         color=None if t.kind == "person" else tint or hex_color(t.color),
         paint=t.paint_version if t.paint is not None else 0,
         paint_face=t.paint.face if t.paint is not None else None,
+        on=t.on,
     )
