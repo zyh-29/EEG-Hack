@@ -412,7 +412,7 @@ def arrange(tracks: list[Track], layout: Layout) -> tuple[list[Track], list[Slab
     # than being pushed aside as another one.
     real = {t.id for t in drop_ghosts([t for t in out if t.name == "table"])}
     out = [t for t in out if t.name != "table" or t.id in real]
-    out, kept = tables_apart(out, plain, layout.nudges, FLOOR_KINDS)
+    out, kept = tables_apart(out, plain, layout.nudges, FLOOR_KINDS, lambda t: in_room(t, layout))
     loose = [s for s, p in zip(loose, plain, strict=True) if any(p is k for k in kept)]
     plain = kept
     face_tables([*out, *plain])  # chairs at the final tables' edges
@@ -604,6 +604,24 @@ def inside_walls(t: Track, layout: Layout) -> None:
         if 0 < through < WALL_PUSH:
             xz[a] -= side * through
     t.position[[0, 2]] = layout.to_space(xz)
+
+
+def in_room(t: Track, layout: Layout):
+    """Spots (space x, z) where table `t` pokes no further past the scanned floor
+    than it already does: making room for it never pushes it through a wall."""
+    if layout.floor is None or not layout.walls:
+        return lambda xz: np.ones(len(xz), bool)
+    lo, hi = layout.floor
+    turn = t.yaw + (layout.heading or 0.0)
+    c, s = abs(np.cos(turn)), abs(np.sin(turn))
+    half = np.array([c * t.size[0] + s * t.size[2], s * t.size[0] + c * t.size[2]]) / 2  # room x, z
+
+    def out(xz: np.ndarray) -> np.ndarray:
+        r = layout.to_room(np.atleast_2d(xz))
+        return (np.maximum(lo + half - r, 0) + np.maximum(r + half - hi, 0)).sum(axis=1)
+
+    now = out(t.position[[0, 2]])[0]
+    return lambda xz: out(xz) <= now + 1e-6
 
 
 def walk_around(person: Track, things: list) -> None:

@@ -105,13 +105,14 @@ def legs(table: Any) -> list[np.ndarray]:
     return out
 
 
-def tables_apart(tracks: list, scanned: list, nudges: dict, floor_kinds: dict) -> tuple[list, list]:
+def tables_apart(tracks: list, scanned: list, nudges: dict, floor_kinds: dict, room=None) -> tuple[list, list]:
     """Tables don't stand in each other. Scanned tabletops (`scanned`) hold their
     place; detected tables find room around them and each other, the surest first,
     and what stands on one moves with it. A detected table that only fits where a
     scanned tabletop is, is that tabletop seen by a camera: the scan's copy goes,
     not the table. One that finds no room among other detected tables is a second
     look at one of them. Returns the tracks and the scanned tabletops left.
+    `room(t)`, if given, says which spots keep table `t` inside the walls.
 
     Run this before chairs are put at table edges and items onto tabletops, so
     they follow the table's final place."""
@@ -123,9 +124,10 @@ def tables_apart(tracks: list, scanned: list, nudges: dict, floor_kinds: dict) -
     gone: set[int] = set()
     for t in detected:
         was = t.position.copy()
-        if not find_room(t, corners(t), [corners(s) for s in left] + placed, 0.6, nudges, _everywhere):
+        fits = room(t) if room else _everywhere
+        if not find_room(t, corners(t), [corners(s) for s in left] + placed, 0.6, nudges, fits):
             rest = [s for s in left if overlap(corners(t), corners(s)) <= TOUCH]
-            if len(rest) == len(left) or not find_room(t, corners(t), [corners(s) for s in rest] + placed, 0.6, nudges, _everywhere):
+            if len(rest) == len(left) or not find_room(t, corners(t), [corners(s) for s in rest] + placed, 0.6, nudges, fits):
                 gone.add(t.id)
                 continue
             left = rest
