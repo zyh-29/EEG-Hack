@@ -6,7 +6,7 @@ from itertools import combinations
 import cv2
 import numpy as np
 
-from app.services.space.calibration import grid_points, moved, resize_k, solve_pose
+from app.services.space.calibration import SHIFT_ROUNDS, drift, grid_points, moved, resize_k, shifted, solve_pose
 from app.services.space.geometry import feature_matches, sample
 from app.services.space.geometry_model import View
 from app.services.space.mapper import Keyframe, Placement, SpaceMap, UpdateResult, people_mask
@@ -29,8 +29,10 @@ def rectify(live, profiles, environment):
     return corrected
 
 
-def anchor(view: View, uv, input_size, height):
-    """True optical-axis z from intersecting camera rays with the measured board."""
+def anchor(view: View, uv, input_size, height, c2w=None):
+    """True optical-axis z from intersecting camera rays with the measured board.
+    c2w: the pose the board was seen from this round, if it differs from view.c2w."""
+    c2w = view.c2w if c2w is None else c2w
     h, w = view.depth.shape
     hull = cv2.convexHull(np.float32((uv + .5) * [w, h] / input_size - .5))
     mask = np.zeros((h, w), np.uint8)
@@ -38,9 +40,9 @@ def anchor(view: View, uv, input_size, height):
     mask = cv2.erode(mask, np.ones((5, 5), np.uint8))
     y, x = np.where((mask > 0) & view.solid())
     rays = np.column_stack([x+.5, y+.5, np.ones_like(y)]) @ np.linalg.inv(view.k).T
-    vertical = rays @ view.c2w[1, :3]
+    vertical = rays @ c2w[1, :3]
     good = vertical < -.02
-    z = (height - view.c2w[1, 3]) / vertical[good]
+    z = (height - c2w[1, 3]) / vertical[good]
     ratios = z / view.depth[y[good], x[good]]
     if len(ratios) < 35 or not np.isfinite(ratios).all():
         raise ValueError("Insufficient confident board depth. Bring the board closer.")
@@ -80,6 +82,8 @@ class FixedMap(SpaceMap):
         self.metrics = {}
         self.sources = {}
         self.references = None
+        self.shifts: dict[str, int] = {}  # rounds in a row each camera has looked moved
+        self.notes: dict[str, str] = {}  # non-blocking: "slightly moved, calibration kept"
 
     def update(self, images):
         if {i.device_id for i in images} != self.profiles.keys() or len(images) != 3:
@@ -100,13 +104,18 @@ class FixedMap(SpaceMap):
                 if not refs or not refs.rows:
                     raise ValueError(f"{img.device_id}: {exc}") from exc
                 uv, current, error = None, None, None
-            if current is not None and moved(np.array(pose["c2w"]), current) and not (refs and refs.rows):
-                raise ValueError(f"{img.device_id}: Camera or board moved. Recalibrate the shared board.")
+            # The calibrated pose holds. Only a big shift, round after round, means the camera was moved.
+            # A round without the board neither adds to nor clears the count.
+            if current is not None and not (refs and refs.rows):
+                far = shifted(np.array(pose["c2w"]), current)
+                self.shifts[img.device_id] = self.shifts.get(img.device_id, 0) + 1 if far else 0
+                if self.shifts[img.device_id] >= SHIFT_ROUNDS:
+                    raise ValueError(f"{img.device_id}: Camera or board moved. Recalibrate the shared board.")
             anchors[img.device_id] = (k, uv, pose, error, current)
         start = time.monotonic()
         predictions = self.model.infer([i.image for i in images])
         self.depth_ms = (time.monotonic() - start) * 1000
-        placed, metrics, failures = {}, {}, []
+        placed, metrics, failures, notes = {}, {}, [], {}
         for img, raw in zip(images, predictions, strict=True):
             d = img.device_id
             k, uv, pose, error, current = anchors[d]
@@ -116,6 +125,11 @@ class FixedMap(SpaceMap):
             view = View(raw.image, raw.depth, raw.conf, resize_k(k, img.image.size, (w, h), network=True),
                         np.array(pose["c2w"]), people_mask((h, w), img.people))
             sources[d] = "board verified"
+            # Depth scale comes from the board as seen this round: if the camera sits slightly
+            # off its calibration, the calibrated pose would bias the ray-board depths.
+            live = current if current is not None and moved(view.c2w, current) else None
+            if current is not None:
+                notes[d] = drift(view.c2w, current, self.shifts.get(d, 0))
             if refs:
                 view.c2w = refs.poses[d]
                 masks[d] = mask_for(view, pose["height"], img.exclusions + img.people)
@@ -124,10 +138,12 @@ class FixedMap(SpaceMap):
                     camera, scale, spread, error = refs.check(d, view, masks[d])
                     view.c2w = camera
                     sources[d] = "landmarks"
+                    notes[d] = refs.status[d].get("reason")
                     if current is not None:
-                        if moved(camera, current):
+                        if shifted(camera, current):
                             raise ValueError(f"{d}: board and static background disagree. Check board position.")
-                        board_scale, board_mad = anchor(view, uv, img.image.size, pose["height"])
+                        live = current if moved(camera, current) else None
+                        board_scale, board_mad = anchor(view, uv, img.image.size, pose["height"], live)
                         if abs(scale/board_scale - 1) > .05:
                             raise ValueError(f"{d}: board and background scales disagree.")
                         scale, spread = board_scale, board_mad
@@ -136,7 +152,7 @@ class FixedMap(SpaceMap):
                     failures.append(str(exc))
                     continue
             else:
-                scale, spread = anchor(view, uv, img.image.size, pose["height"])
+                scale, spread = anchor(view, uv, img.image.size, pose["height"], live)
             prior = self.metrics.get(d, {}).get("depth_scale")
             metrics[d] = dict(depth_scale=scale, scale_mad=spread, pose_error_px=error,
                               scale_change=scale/prior - 1 if prior else None)
@@ -155,6 +171,7 @@ class FixedMap(SpaceMap):
         if refs and not refs.rows:
             refs.learn({d:p.view for d,p in placed.items()}, masks)
         self.sources = sources
+        self.notes = {d: n for d, n in notes.items() if n}
         self.metrics = metrics
         now = self.clock()
         self.keyframes = [Keyframe(d, p.view, now) for d, p in placed.items()]

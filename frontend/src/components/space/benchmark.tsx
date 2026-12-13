@@ -71,7 +71,7 @@ export function Benchmark({ state: s }: { state: SpaceState }) {
       {t?.references && <div>
         <b>Experimental background references</b>
         {Object.entries(t.references).map(([d,r])=><p key={d}>{t.buffers?.[d]?.role ?? d} · {r.state} · {r.points ?? r.inliers ?? "N/A"} points · held-out {fmt(r.held_out_px,2)} px · {fmt(r.translation_m,3)} m / {fmt(r.rotation_deg)}° {r.reason}</p>)}
-        <p>Distances use saved calibration. Recalibrate after a mount moves to save a new baseline.</p>
+        <p>Distances use saved calibration. It holds through shifts up to 20 cm / 6°; a bigger one that lasts three rounds pauses updates. Recalibrate after a mount moves to save a new baseline.</p>
       </div>}
       {t?.geometry && <div>
         <b>Spatial evidence · heuristic score</b>

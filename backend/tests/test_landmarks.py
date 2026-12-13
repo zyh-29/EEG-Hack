@@ -101,12 +101,17 @@ def test_movement_recovery():
     mask[:, :90] = 1
     refs.check("a", observe(0), mask)
     assert refs.status["a"]["state"] == "Stable"
+    # A small shift is noise: the calibrated pose stays, nothing is rejected.
+    for _ in range(4):
+        pose, _, _, _ = refs.check("a", observe(0.13, 0.06), mask)
+        assert pose[0, 3] == 0 and refs.status["a"]["state"] == "Stable"
+    # A big one, seen three rounds in a row, is a moved camera.
     for n in (1, 2):
         with pytest.raises(ValueError, match="movement|invalid"):
-            refs.check("a", observe(0.13, 0.06), mask)
+            refs.check("a", observe(0.3, 0.12), mask)
         assert refs.poses["a"][0, 3] == 0
-    pose, scale, _, _ = refs.check("a", observe(0.13, 0.06), mask)
-    assert np.isclose(pose[0, 3], 0.13, atol=0.001) and abs(scale - 2) < 0.01
+    pose, scale, _, _ = refs.check("a", observe(0.3, 0.12), mask)
+    assert np.isclose(pose[0, 3], 0.3, atol=0.002) and abs(scale - 2) < 0.01
     assert refs.initial["a"][0, 3] == refs.poses["b"][0, 3] == 0
     for _ in range(4):
         with pytest.raises(ValueError):

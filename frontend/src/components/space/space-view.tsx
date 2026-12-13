@@ -14,7 +14,7 @@ import { useRig } from "@/hooks/use-rig";
 import { api } from "@/services/api";
 import { cn } from "@/lib/cn";
 import { titleCase } from "@/lib/format";
-import { pauseReason, rigCameras, rigReady, savedHeight, stepText } from "@/lib/space/rig";
+import { driftNotes, pauseReason, rigCameras, rigReady, savedHeight, stepText } from "@/lib/space/rig";
 import { cameraName } from "@/lib/place";
 import { CAMERA_COLORS, defaultLayers, SpaceScene, type SurfaceStyle, type Viewpoint } from "@/lib/space/scene";
 import { useAppMode } from "@/hooks/use-app-mode";
@@ -389,6 +389,7 @@ function RigStrip({ state, rig }: { state: SpaceState; rig: RigStatus | null }) 
             ? "success"
             : "neutral";
   const recalibrate = paused && /moved|changed|recalibrate/i.test(paused.text);
+  const drifted = live ? driftNotes(state.cameras) : [];
   return (
     <div className="pointer-events-auto mt-2 max-w-sm space-y-1 text-xs">
       <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -399,6 +400,11 @@ function RigStrip({ state, rig }: { state: SpaceState; rig: RigStatus | null }) 
           </span>
         ))}
       </p>
+      {drifted.map((note) => (
+        <p key={note} className="text-muted">
+          {note}.
+        </p>
+      ))}
       {paused && (
         <p className="text-warning/90">
           {paused.cameras.length ? `${paused.cameras.join(" / ")}: ` : ""}

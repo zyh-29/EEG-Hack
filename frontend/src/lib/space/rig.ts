@@ -73,6 +73,18 @@ export function pauseReason(message: string, status: RigStatus | null): { camera
   return { cameras: [], text: message };
 }
 
+/** Cameras sitting a little off their calibration. Not a pause: the model keeps
+ * using the calibrated pose until a shift of over 20 cm or 6° holds for three rounds.
+ * The backend appends "… calibration kept" to a camera's calibration text. */
+export function driftNotes(cameras: { camera_role?: string | null; calibration?: string | null }[]): string[] {
+  return cameras.flatMap((c) => {
+    const note = c.calibration?.split(" · ").find((part) => part.endsWith("calibration kept"));
+    if (!note) return [];
+    const label = c.camera_role ? roleLabel(c.camera_role) : "A camera";
+    return [`${label} ${note.replace(", calibration kept", "")}, still using its calibration`];
+  });
+}
+
 export function loadEnvironment(fallback = "demo"): string {
   try {
     return localStorage.getItem(ENV_KEY) || fallback;

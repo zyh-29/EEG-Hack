@@ -101,6 +101,7 @@ class Sighting:
 
     identity_score: float | None = None
     spatial_score: float | None = None
+    faced: bool = False  # yaw read from its own long side, not just "faces the camera"
 
     @property
     def spread(self) -> np.ndarray:
@@ -213,7 +214,7 @@ def _lift(det: DetectedObject, view: View, camera: str) -> Sighting | None:
     if det.name == "person":
         return _person(det, body, middle, away, distance, camera)
 
-    yaw = _heading(body, -away, det.name in ELONGATED)
+    yaw, faced = _heading(body, -away, det.name in ELONGATED)
     local = _rotate(body - middle, -yaw)
     lo, hi = np.percentile(local, [4, 96], axis=0)
     extent = hi - lo
@@ -224,9 +225,9 @@ def _lift(det: DetectedObject, view: View, camera: str) -> Sighting | None:
             top = float(np.percentile(body[:, 1], 75))
             size[1] = max(top, 0.04)
             position = np.array([base[0], 0.0 if top > 0.25 else top - size[1], base[2]])
-            return Sighting(det.name, det.confidence, position, size, yaw, distance, {camera})
+            return Sighting(det.name, det.confidence, position, size, yaw, distance, {camera}, faced=faced)
         position = np.array([base[0], middle[1] + lo[1], base[2]])
-        return Sighting(det.name, det.confidence, position, size, yaw, distance, {camera})
+        return Sighting(det.name, det.confidence, position, size, yaw, distance, {camera}, faced=faced)
 
     if det.name in STANDS_ON_FLOOR:
         top = float(np.percentile(body[:, 1], 95))
@@ -314,9 +315,11 @@ def _person(
     )  # fmt: skip
 
 
-def _heading(body: np.ndarray, toward_camera: np.ndarray, elongated: bool) -> float:
-    """Yaw of the front. Long things align to their long side, facing the camera."""
-    front = toward_camera
+def _heading(body: np.ndarray, toward_camera: np.ndarray, elongated: bool) -> tuple[float, bool]:
+    """Yaw of the front, and whether it was read from the shape. Long things align
+    to their long side, facing the camera; anything else is only a guess: it faces
+    whichever camera looked."""
+    front, faced = toward_camera, False
     if elongated and len(body) >= 30:
         flat = body[:, [0, 2]] - np.median(body[:, [0, 2]], axis=0)
         values, vectors = np.linalg.eigh(flat.T @ flat / len(flat))
@@ -325,8 +328,8 @@ def _heading(body: np.ndarray, toward_camera: np.ndarray, elongated: bool) -> fl
             normal = np.array([-side[1], side[0]])
             if normal @ toward_camera[[0, 2]] < 0:
                 normal = -normal
-            front = np.array([normal[0], 0, normal[1]])
-    return float(np.arctan2(front[0], front[2]))
+            front, faced = np.array([normal[0], 0, normal[1]]), True
+    return float(np.arctan2(front[0], front[2])), faced
 
 
 def _rotate(p: np.ndarray, yaw: float) -> np.ndarray:
@@ -367,6 +370,8 @@ def face_tables(sightings: list[Sighting], reach: float = 1.1) -> None:
         chair.position = np.array([place[0], chair.position[1], place[2]])
         inward = _rotate(-out, t.yaw)
         chair.yaw = float(np.arctan2(inward[0], inward[2]))
+        if isinstance(chair, Sighting):
+            chair.faced = True  # read from where it stands, not from which camera looked
 
 
 # --- merging across cameras ------------------------------------------------------------
@@ -417,18 +422,22 @@ def _combine(group: list[Sighting]) -> Sighting:
     best = max(group, key=lambda s: s.confidence)
     weight = np.array([s.confidence / max(s.distance, 0.2) ** 2 for s in group])
     weight /= weight.sum()
+    # The heading from the nearest camera that read it from the shape, if any did.
+    shaped = [s for s in group if s.faced]
+    heading = min(shaped or group, key=lambda s: s.distance)
     return Sighting(
         best.name,
         # Independent views agreeing makes it more certain than either alone.
         float(1 - np.prod([1 - s.confidence for s in group])),
         sum(w * s.position for w, s in zip(weight, group, strict=True)),
         sum(w * s.size for w, s in zip(weight, group, strict=True)),
-        min(group, key=lambda s: s.distance).yaw,
+        heading.yaw,
         min(s.distance for s in group),
         set().union(*(s.cameras for s in group)),
         min(group, key=lambda s: s.distance).ray,
         next((s.color for s in sorted(group, key=lambda s: s.distance) if s.color is not None), None),
         max((s.paint for s in group if s.paint is not None), key=lambda p: p.score, default=None),
+        faced=bool(shaped),
     )
 
 
@@ -464,6 +473,8 @@ class Track:
     geometric_history: int = 0  # four most recent visible rounds, bit zero is the latest
 
     surprise: float = 0.0  # running squared Mahalanobis distance of its sightings
+    turned: int = 0  # sightings in a row that put its long side clearly elsewhere
+    shaped: bool = False  # its yaw has come from its own shape (or its table), not a camera's guess
 
     @property
     def repeat_geometry(self) -> bool:
@@ -481,6 +492,37 @@ class Track:
     def established(self) -> bool:
         """Seen often enough to be believed; one-off detections flicker."""
         return self.hits >= (4 if self.confidence >= 0.4 else 10)
+
+
+TURNED = np.radians(35)  # furniture whose long side reads this far off has really been turned...
+TURNED_SIGHTINGS = 3  # ...when this many sightings in a row agree
+
+
+def _turn(t: Track, s: Sighting) -> None:
+    """Follow a sighting's heading. Furniture holds still: which camera looked
+    says nothing about which way a chair faces, and two cameras would keep
+    swinging it between them. It only turns when its own shape says so, a little
+    for small differences and all at once when it was clearly moved."""
+    if t.kind != "furniture":
+        period = np.pi if t.name in FLAT else 2 * np.pi
+        t.yaw += 0.15 * ((s.yaw - t.yaw + period / 2) % period - period / 2)
+        return
+    if not s.faced:
+        return
+    if not t.shaped:  # until now only a guess from which camera looked: take the real one
+        t.yaw, t.shaped, t.turned = s.yaw, True, 0
+        return
+    # A long side is the same either way round; a chair facing its table is not.
+    period = np.pi if t.name in ELONGATED else 2 * np.pi
+    turn = (s.yaw - t.yaw + period / 2) % period - period / 2
+    if abs(turn) < TURNED:
+        t.turned = 0
+        t.yaw += 0.05 * turn
+        return
+    t.turned += 1
+    if t.turned >= TURNED_SIGHTINGS:
+        t.yaw = s.yaw  # as read, front toward the camera: which way a quarter turn went is otherwise a toss-up
+        t.turned = 0
 
 
 def _remember_look(t: Track, s: Sighting) -> None:
@@ -533,6 +575,11 @@ class Tracker:
                     t.size[1] = max(float(top), 0.04)
             t.measured = None if t.measured is None else change.points(t.measured)
             t.velocity = change.scale * (change.rotation @ t.velocity)
+            # The front turns with the frame; furniture no longer drifts back by itself.
+            front = change.rotation @ np.array([np.sin(t.yaw), 0.0, np.cos(t.yaw)])
+            if np.hypot(front[0], front[2]) > 1e-6:
+                t.yaw = float(np.arctan2(front[0], front[2]))
+            t.turned = 0
             if t.spread is not None:
                 t.spread = change.scale**2 * change.rotation @ t.spread @ change.rotation.T
 
@@ -568,7 +615,7 @@ class Tracker:
                           set(s.cameras), now, now, measured=s.position.copy(), names={s.name: s.confidence},
                           seen_by=set(s.cameras), spread=None if s.kind == "person" else s.spread,
                           spatial_score=s.spatial_score, geometric_history=int(s.spatial_score is not None),
-                          color=s.color, paint=s.paint, paint_version=int(s.paint is not None))
+                          color=s.color, paint=s.paint, paint_version=int(s.paint is not None), shaped=s.faced)
                 )  # fmt: skip
         seen = [t for t in self.tracks if t.last_seen == now and t.kind != "person"]
         for t in seen:
@@ -602,6 +649,8 @@ class Tracker:
         looks = [t for t in (new, old) if t.paint is not None]
         paint = max((t.paint for t in looks), key=lambda p: p.score, default=None)
         version = old.paint_version + new.paint_version
+        if old.kind == "furniture" and old.shaped and not new.shaped:
+            new.yaw, new.shaped, new.turned = old.yaw, True, old.turned  # the fresh one only guessed
         old.__dict__.update(new.__dict__)
         old.id, old.first_seen, old.shown, old.rivals = keep
         old.hits, old.names, old.paint, old.paint_version = hits, names, paint, version
@@ -723,9 +772,7 @@ class Tracker:
         t.size = 0.85 * t.size + 0.15 * s.size
         # A book looks the same turned half around: which end is "front" can flip.
         _remember_look(t, s)
-        period = np.pi if t.name in FLAT else 2 * np.pi
-        turn = (s.yaw - t.yaw + period / 2) % period - period / 2
-        t.yaw += 0.15 * turn
+        _turn(t, s)
         for n in t.names:
             t.names[n] *= 0.95
         t.names[s.name] = t.names.get(s.name, 0.0) + s.confidence

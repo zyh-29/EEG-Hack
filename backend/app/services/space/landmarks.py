@@ -4,7 +4,7 @@ from itertools import combinations
 import cv2
 import numpy as np
 
-from app.services.space.calibration import moved, rotation_angle
+from app.services.space.calibration import drift, moved, rotation_angle, shifted
 from app.services.space.mapper import people_mask
 from app.services.space.multiview import features, projection, triangulate, depth_point
 
@@ -216,7 +216,7 @@ class References:
             translation_m=float(np.linalg.norm(pose[:3, 3] - prev[:3, 3])),
             rotation_deg=float(rotation_angle(prev[:3, :3].T @ pose[:3, :3])),
         )
-        if moved(prev, pose):
+        if shifted(prev, pose):  # smaller differences are noise: the calibrated pose stays
             last, n = self.moves.get(d, (pose, 0))
             n = (
                 n + 1
@@ -243,4 +243,7 @@ class References:
             else "Stable",
             **info,
         )
+        # Non-blocking: shown next to the state, the pose above stays as it was.
+        if note := drift(self.poses[d], pose):
+            self.status[d]["reason"] = note
         return self.poses[d], scale, mad, err
