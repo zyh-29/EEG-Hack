@@ -172,6 +172,35 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
     anthropic_model: str = "claude-sonnet-5-5"
 
+    # --- Bilt (hackathon track): Member MCP sign-in + Checkout -----------------
+    # Member MCP (production, the member's own Bilt login). OAuth 2.1 + PKCE,
+    # public client: no secret. The redirect must be exactly
+    # http://127.0.0.1:<bilt_callback_port>/callback, so the backend opens a tiny
+    # listener on that port while a sign-in is in progress.
+    bilt_mcp_url: str = "https://mcp.bilt.com/mcp"
+    bilt_auth_url: str = "https://www.bilt.com/realms/BILT/protocol/openid-connect/auth"
+    bilt_token_url: str = "https://www.bilt.com/realms/BILT/protocol/openid-connect/token"
+    bilt_client_id: str = "hackathon-connector"
+    bilt_scope: str = "member:account:manage"
+    bilt_callback_port: int = 45454
+    # Pin the read-only MCP tool that proves a Bilt Card (see GET /api/bilt/tools).
+    # Empty: the first read-only tool whose name mentions the card.
+    bilt_card_tool: str = ""
+    # A Bilt Card unlocks Home and Business for this many days after each successful check.
+    bilt_free_days: int = Field(default=30, ge=1, le=365)
+    # Checkout (staging, no real money). Server only: never the frontend.
+    bilt_checkout_client_id: str = ""
+    bilt_checkout_client_secret: str = ""
+    bilt_checkout_token_url: str = (
+        "https://staging.biltrewards.com/realms/enterprise-partner/protocol/openid-connect/token"
+    )
+    bilt_checkout_api_base: str = "https://staging.partnerapi.biltrewards.com"
+    bilt_checkout_page_base: str = "https://staging.biltrewards.com/checkout"
+    # Restock: add an item to the cart when this many days or fewer are left.
+    restock_lead_days: float = Field(default=2.0, ge=0, le=30)
+    # Restock: a gap this long between sightings means the pack ran out.
+    restock_gone_hours: float = Field(default=12.0, gt=0, le=24 * 14)
+
     dev_user_id: UUID = UUID("00000000-0000-4000-8000-000000000001")
     local_data_dir: Path = Field(default=Path("./data"))
     max_upload_mb: int = Field(default=10, ge=1, le=50)
@@ -226,6 +255,10 @@ class Settings(BaseSettings):
     @property
     def whop_configured(self) -> bool:
         return bool(self.whop_api_key)
+
+    @property
+    def bilt_checkout_configured(self) -> bool:
+        return bool(self.bilt_checkout_client_id.strip() and self.bilt_checkout_client_secret.strip())
 
     @property
     def string_configured(self) -> bool:

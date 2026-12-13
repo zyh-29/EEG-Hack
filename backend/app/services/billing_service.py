@@ -38,6 +38,7 @@ logger = logging.getLogger(__name__)
 
 VALID_STATUSES = {"active", "trialing"}
 DEV_PREFIX = "dev:"
+BILT_PREFIX = "bilt:"  # free with a Bilt Card (see bilt_service)
 ACCESS_CACHE_SECONDS = 5.0  # every request checks access; keep it cheap
 
 AccessState = Literal["trial", "free", "active", "locked"]
@@ -62,6 +63,11 @@ def _parse_time(value: Any) -> datetime | None:
     except ValueError:
         return None
     return d if d.tzinfo else d.replace(tzinfo=UTC)
+
+
+def _still_current(row: Row) -> bool:
+    end = _parse_time(row.get("current_period_end"))
+    return end is not None and end > datetime.now(UTC)
 
 
 def parse_membership(data: dict[str, Any]) -> dict[str, Any]:
@@ -119,6 +125,8 @@ class BillingService:
         for row in self.repos.billing.memberships_for_user(user_id):
             if row["status"] not in VALID_STATUSES or row["tier"] not in PAID_TIERS:
                 continue
+            if str(row["membership_id"]).startswith(BILT_PREFIX) and not _still_current(row):
+                continue  # a Bilt Card unlock lasts BILT_FREE_DAYS after each successful check
             if best is None or TIER_ORDER.index(row["tier"]) > TIER_ORDER.index(best["tier"]):
                 best = row
         if best is not None:

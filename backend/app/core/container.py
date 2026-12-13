@@ -15,6 +15,7 @@ from app.core.errors import ConfigurationError
 from app.repositories import Repositories, build_repositories
 from app.services.account_service import AccountService
 from app.services.billing_service import BillingService
+from app.services.bilt_service import BiltService, RestockService
 from app.services.inventory_service import InventoryService
 from app.services.llm_service import LLMService, build_llm_service
 from app.services.memory_service import MemoryService
@@ -52,6 +53,8 @@ class Container:
     billing: BillingService | None = None
     account: AccountService | None = None
     suggestions: SuggestionService | None = None
+    bilt: BiltService | None = None
+    restock: RestockService | None = None
     deleted_users: set[str] = field(default_factory=set)  # since this server started
     config_errors: list[str] = field(default_factory=list)
 
@@ -74,6 +77,16 @@ class Container:
         if self.billing is None:
             raise ConfigurationError("; ".join(self.config_errors) or "Storage is not configured.")
         return self.billing
+
+    def require_bilt(self) -> BiltService:
+        if self.bilt is None:
+            raise ConfigurationError("; ".join(self.config_errors) or "Storage is not configured.")
+        return self.bilt
+
+    def require_restock(self) -> RestockService:
+        if self.restock is None:
+            raise ConfigurationError("; ".join(self.config_errors) or "Storage is not configured.")
+        return self.restock
 
     def require_space(self) -> SpaceService:
         if self.space is None:
@@ -120,6 +133,8 @@ def build_container(settings: Settings) -> Container:
         container.billing = BillingService(
             settings, container.repos, WhopClient(settings) if settings.whop_configured else None
         )
+        container.bilt = BiltService(settings, container.repos, container.billing)
+        container.restock = RestockService(settings, container.repos, container.bilt)
         container.watch = WatchService(settings, container.memory, container.vision)
         container.suggestions = SuggestionService(
             settings, container.repos, container.memory, build_suggestion_llm(settings), build_string_client(settings)

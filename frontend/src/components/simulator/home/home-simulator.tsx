@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Pause, Play, Shuffle, X } from "lucide-react";
+import { Pause, Play, RotateCcw, ShoppingBag, Shuffle, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Segmented } from "@/components/ui/segmented";
@@ -29,6 +29,10 @@ import { FreeMoveKeys, FreeMoveOverlay } from "../shared/free-move-overlay";
 import { OptionRow, OptionsMenu, OptionSwitch } from "../shared/options-menu";
 import { useFullscreen } from "../shared/use-fullscreen";
 import { angleOptions, DEFAULT_ANGLES, FALLBACK_ANGLES } from "./angles";
+import { CONSUMABLES, Pantry, statusFor } from "./consumables";
+import { RestockCart } from "@/components/restock/restock-cart";
+import { returnMessage, useRestockReturn } from "@/components/restock/use-restock-return";
+import { api } from "@/services/api";
 
 type View = "1" | "2" | "both";
 type Mode = "3d" | "2d";
@@ -74,6 +78,34 @@ export function HomeSimulator() {
   const [result, setResult] = useState<Result | null>(null);
   const [hideChoice, setHideChoice] = useState("keys");
   const [barKey, setBarKey] = useState(0);
+  // Restock with Bilt: consumables the family uses up (levels 0-1), and the cart.
+  const pantry = useRef<Pantry | null>(null);
+  const [levels, setLevels] = useState<Record<string, number> | null>(null);
+  const [restockOpen, setRestockOpen] = useState(false);
+  const [checkoutReady, setCheckoutReady] = useState(false);
+  const getPantry = useCallback(() => (pantry.current ??= Pantry.load(sim.t)), [sim]);
+  const restockBack = useRestockReturn(
+    "simulator",
+    useCallback(
+      (ids: string[]) => {
+        getPantry().refill(ids, sim.t);
+        setRestockOpen(true);
+      },
+      [getPantry, sim],
+    ),
+  );
+  const restockNote = returnMessage(restockBack);
+
+  useEffect(() => {
+    let live = true;
+    api
+      .restock()
+      .then((r) => live && setCheckoutReady(r.checkout_configured))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
 
   const canvases = useRef(new Map<string, HTMLCanvasElement>());
   const sceneRef = useRef<HouseScene | null>(null);
@@ -128,6 +160,9 @@ export function HomeSimulator() {
       if (now - lastUi > 250) {
         lastUi = now;
         setUi(snapshot(sim));
+        const p = getPantry();
+        setLevels(p.levels(sim.t));
+        if (Math.floor(now / 5000) !== Math.floor((now - 250) / 5000)) p.save(sim.t);
       }
     };
     raf = requestAnimationFrame(frame);
@@ -140,7 +175,7 @@ export function HomeSimulator() {
       document.removeEventListener("visibilitychange", onVisible);
       mq.removeEventListener("change", resetPalette);
     };
-  }, [sim]);
+  }, [sim, getPantry]);
 
   const registerCanvas = useCallback((key: string, el: HTMLCanvasElement | null) => {
     if (el) canvases.current.set(key, el);
@@ -203,6 +238,36 @@ export function HomeSimulator() {
   const moving = !!hideState && !hideState.done;
   const ask = `Where ${/s$/.test(hideItemName) ? "are" : "is"} my ${hideItemName}?`;
 
+  const lowCount = levels ? CONSUMABLES.filter((c) => statusFor(levels[c.id]) !== "ok").length : 0;
+  const restockPanel = restockOpen && levels && (
+    <Card className="shrink-0 p-4">
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-base font-semibold text-fg">Restock with Bilt</h2>
+          <p className="text-xs text-subtle">The family uses things up as you watch (an hour of house time is a day of use). 25% or less goes in the cart.</p>
+        </div>
+        <div className="flex gap-1">
+          <Button size="sm" variant="ghost" icon={<RotateCcw className="size-3.5" />} onClick={() => getPantry().reset(sim.t)}>
+            Reset levels
+          </Button>
+          <button type="button" onClick={() => setRestockOpen(false)} aria-label="Close Restock" className="pressable flex size-9 items-center justify-center text-subtle">
+            <X className="size-4" />
+          </button>
+        </div>
+      </div>
+      <RestockCart
+        compact
+        source="simulator"
+        checkoutConfigured={checkoutReady}
+        rows={CONSUMABLES.map((c) => {
+          const level = levels[c.id];
+          const status = statusFor(level);
+          return { id: c.id, name: c.name, unit: c.unit, price_cents: c.price_cents, status, level, days_left: null, in_cart: status !== "ok" };
+        })}
+      />
+    </Card>
+  );
+
   const toolbar = (
     <Card className="flex flex-wrap items-center gap-2 p-1.5 max-md:flex-nowrap max-md:overflow-x-auto max-md:no-scrollbar [&>*]:shrink-0">
       <Button
@@ -236,6 +301,15 @@ export function HomeSimulator() {
         ]}
         className={SEG}
       />
+      <Button
+        size="sm"
+        variant={restockOpen ? "primary" : "secondary"}
+        icon={<ShoppingBag className="size-4" />}
+        onClick={() => setRestockOpen((v) => !v)}
+        aria-pressed={restockOpen}
+      >
+        Restock{lowCount > 0 ? ` (${lowCount})` : ""}
+      </Button>
       <OptionsMenu>
         <OptionRow label="Speed">
           <Segmented<Speed>
@@ -342,6 +416,18 @@ export function HomeSimulator() {
         )}
         {result && <Answer result={result} ui={ui} onClose={() => setResult(null)} />}
       </div>
+      {restockNote && (
+        <div
+          role="status"
+          className={cn(
+            "shrink-0 rounded-2xl px-4 py-2.5 text-sm",
+            restockNote.tone === "success" ? "bg-success/12 text-success" : restockNote.tone === "danger" ? "bg-danger/12 text-danger" : "bg-accent/10 text-fg",
+          )}
+        >
+          {restockNote.text}
+        </div>
+      )}
+      {restockPanel}
     </div>
   );
 

@@ -51,8 +51,9 @@ def get_vision_service(request: Request) -> VisionService:
 
 
 # Reachable after the free trial ends without a plan: picking/paying for a plan,
-# the account itself (incl. deleting it), and health checks.
-UNLOCKED_PREFIXES = ("/api/billing", "/api/account", "/api/health")
+# a Bilt Card (which can make it free), the account itself (incl. deleting it),
+# and health checks.
+UNLOCKED_PREFIXES = ("/api/billing", "/api/bilt", "/api/account", "/api/health")
 
 
 def get_user_id(request: Request, user_id: Annotated[UUID, Depends(get_current_user_id)]) -> str:

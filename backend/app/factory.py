@@ -15,6 +15,7 @@ from app.api import (
     account,
     alerts,
     billing,
+    bilt,
     camera,
     features,
     health,
@@ -114,7 +115,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     for module in (
-        health, stats, camera, watch, objects, memories, observations, search, items, alerts, space, inventory, billing, features, account, suggestions,
+        health, stats, camera, watch, objects, memories, observations, search, items, alerts, space, inventory, billing, bilt, features, account, suggestions,
     ):  # fmt: skip
         app.include_router(module.router, prefix="/api")
 

@@ -3,11 +3,13 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "next/navigation";
 import {
+  BadgeCheck,
   Bell,
   Box,
   Camera,
   Check,
   ChevronDown,
+  CreditCard,
   Download,
   ExternalLink,
   EyeOff,
@@ -25,6 +27,7 @@ import { usePlan } from "@/hooks/use-plan";
 import { cn } from "@/lib/cn";
 import { formatFull } from "@/lib/format";
 import { Button } from "@/components/ui/button";
+import { BiltPanel, useBilt } from "@/components/bilt/bilt-panel";
 import { Input } from "@/components/ui/input";
 import { ErrorState, LoadingState } from "@/components/ui/state";
 import type { BillingStatus, PaidTier, Plan } from "@/types";
@@ -135,7 +138,9 @@ function Heading({ status }: { status: BillingStatus }) {
             : `Whop membership ${membership.status}`
         : membership?.source === "dev"
           ? "switched in demo mode (no payment)"
-          : "active";
+          : membership?.source === "bilt"
+            ? `free with your Bilt Card${membership.current_period_end ? ` until ${formatFull(membership.current_period_end)}` : ""}`
+            : "active";
     detail = plan ? `You're on ${plan.name}, ${when}.` : `Your plan is ${when}.`;
   }
 
@@ -170,7 +175,20 @@ function Heading({ status }: { status: BillingStatus }) {
   );
 }
 
-function PlanCard({ plan, status, featured, highlight }: { plan: Plan; status: BillingStatus; featured: boolean; highlight: boolean }) {
+function PlanCard({
+  plan,
+  status,
+  featured,
+  highlight,
+  biltFree,
+}: {
+  plan: Plan;
+  status: BillingStatus;
+  featured: boolean;
+  highlight: boolean;
+  /** Home and Business are free right now thanks to a Bilt Card. */
+  biltFree: boolean;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const current = (status.state === "active" || status.state === "free") && status.plan?.id === plan.id;
@@ -245,6 +263,16 @@ function PlanCard({ plan, status, featured, highlight }: { plan: Plan; status: B
           </Button>
         )}
         {error && <p className="mt-2 text-xs text-danger">{error}</p>}
+        {!isFree &&
+          (biltFree ? (
+            <p className="mt-2 flex items-center justify-center gap-1.5 text-xs font-medium text-success">
+              <BadgeCheck className="size-3.5" /> Free with your Bilt Card
+            </p>
+          ) : (
+            <a href="#bilt" className="mt-2 flex min-h-9 items-center justify-center gap-1.5 text-xs font-medium text-accent">
+              <CreditCard className="size-3.5" /> Free with a Bilt Card
+            </a>
+          ))}
       </div>
 
       <div className="mt-6">
@@ -350,6 +378,8 @@ export function PlanView() {
   const [waiting, setWaiting] = useState(params.get("checkout") === "done");
   const startState = useRef<string | null>(null);
   const highlight = params.get("highlight");
+  const bilt = useBilt();
+  const biltBack = params.get("bilt");
 
   const load = useCallback(async () => {
     try {
@@ -408,12 +438,36 @@ export function PlanView() {
         </div>
       )}
 
+      {biltBack && (
+        <div
+          role="status"
+          className={cn("rounded-2xl px-4 py-3 text-center text-sm", biltBack === "connected" ? "bg-success/12 text-success" : "bg-danger/12 text-danger")}
+        >
+          {biltBack === "connected"
+            ? "Signed in with Bilt. Your card check is below."
+            : biltBack === "cancelled"
+              ? "Bilt sign-in was cancelled."
+              : "Bilt sign-in didn't finish. Try again."}
+        </div>
+      )}
+
       <Heading status={status} />
 
       <div className={cn("grid gap-4 md:gap-5", plans.length > 2 ? "md:grid-cols-3" : "md:grid-cols-2")}>
         {plans.map((p) => (
-          <PlanCard key={p.id} plan={p} status={status} featured={p.id === featuredId} highlight={highlight === p.id} />
+          <PlanCard
+            key={p.id}
+            plan={p}
+            status={status}
+            featured={p.id === featuredId}
+            highlight={highlight === p.id}
+            biltFree={!!bilt.status?.free_until}
+          />
         ))}
+      </div>
+
+      <div id="bilt" className="mx-auto max-w-2xl scroll-mt-6">
+        <BiltPanel bilt={bilt} onPlanChanged={refresh} />
       </div>
 
       {status.whop_configured && (

@@ -333,3 +333,56 @@ Checkout, webhook-driven membership sync and the lock are enforced on the
 server. See [WHOP_SETUP.md](WHOP_SETUP.md) for the plan table, what to create in
 Whop and the `.env` settings. In development the Plan page can restart or end
 the trial and switch plans without paying.
+
+## Bilt (free with a Bilt Card, and Restock with Bilt)
+
+Two things for Bilt members, built on the Bilt Member MCP and Bilt Checkout.
+
+**Free with a Bilt Card.** On Plan (or Home), *Sign in with Bilt* opens Bilt's own
+sign-in (OAuth 2.1 + PKCE). Recall then calls a read-only Bilt Card tool on the MCP.
+If it shows a card, Home and Business are free for 30 days, renewed by every
+successful check (*Check my Bilt card*). If the card can't be confirmed later, the
+30 days run out as a grace period. Members without the card pay the normal price
+through Whop and still see their points, home (lease/unit) and offers. A cardholder
+who also pays on Whop gets a link to cancel it; Recall never cancels it for them.
+*Demo: act as a Bilt Cardholder* (never in production) unlocks the same way for a
+video, next to the honest result of the real check.
+
+**Restock with Bilt** (House accounts, /restock and the house simulator's Restock
+panel). Eight fast-used household items: milk, eggs, coffee, toilet paper, paper
+towels, dish soap, trash bags and laundry detergent.
+- Cameras: a pack's lifetime is the time from when it appears until it disappears
+  (no sighting for 12 h). Recall averages lifetimes, predicts when the current pack
+  runs out, and puts it in the cart with 2 days or less left. *Running low* puts it
+  in by hand.
+- Simulator: the family uses things up as you watch (one hour of house time is a
+  day of use); 25% or less goes in the cart.
+- You confirm the cart, Recall opens a Bilt Checkout hosted session (staging, test
+  cards only) with an Idempotency-Key, and a session read confirms payment before
+  anything is marked restocked. Prices are placeholders (`app/services/restock.py`).
+
+Setup: fill the `BILT_*` lines in `backend/.env` (see `.env.example`). Tokens stay
+in `backend/data/bilt.json` (owner-only); the Checkout secret never reaches the
+frontend. Only read-only MCP tools are ever called: the account-changing ones
+(reservations, classes, freezing the card) are refused in code.
+
+### What Bilt is missing (the bonus answer)
+
+- **Member-linked checkout.** Checkout is guest-only for the hackathon, so a Restock
+  order isn't tied to the member and can't earn Bilt points. The API already has
+  `integratorCustomerId` and account linking; opening it to partners would let
+  household restocking earn points like rent does.
+- **"Earn points on this order".** Neither the MCP nor Checkout has a call to credit
+  points for a partner purchase, which is what would make Bilt the default way to
+  pay for a home's running costs.
+- **A partner card-ownership check.** Proving "this member has a Bilt Card" means
+  reading the member's card account through the MCP and interpreting free text. A
+  yes/no `is_cardholder` (with a status tier) would let partners offer card perks,
+  like a free Recall plan, without reading balances or statements.
+- **A product catalog in Checkout.** Line items are free text and our own prices;
+  a merchant catalog with real SKUs and stock would remove the product-matching step.
+- **Webhooks for hackathon partners.** Payment state is only confirmed by polling a
+  session read, because webhook endpoints are registered at onboarding.
+- **Refresh-token rotation clarity and a longer access window.** 15-minute tokens
+  and 5-day refresh mean a home device signs the member out often; a long-lived,
+  read-only scope for "card status" would fit background checks.

@@ -1,6 +1,9 @@
 import type {
   AlertFeed,
   BillingStatus,
+  BiltStatus,
+  RestockOrder,
+  RestockState,
   CameraList,
   CaptureInput,
   CaptureMetadata,
@@ -263,6 +266,35 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ tier }),
     }),
+  // Bilt: free with a Bilt Card (Member MCP) and Restock with Bilt Checkout
+  biltStatus: () => request<BiltStatus>("/api/bilt/status"),
+  /** Bilt sign-in page to open; Bilt sends the browser back to /plan?bilt=connected. */
+  biltConnect: () => request<{ url: string }>("/api/bilt/connect", { method: "POST" }),
+  biltCheckCard: () => request<BiltStatus>("/api/bilt/check-card", { method: "POST" }),
+  biltRefreshMember: () => request<BiltStatus>("/api/bilt/member", { method: "POST" }),
+  biltDisconnect: () => request<BiltStatus>("/api/bilt/disconnect", { method: "POST" }),
+  /** Not in production: act as a Bilt Cardholder (demo). */
+  biltDemoCardholder: (on: boolean) =>
+    request<BiltStatus>("/api/bilt/demo-cardholder", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ on }),
+    }),
+  restock: () => request<RestockState>("/api/restock"),
+  setRunningLow: (item: string, low: boolean) =>
+    request<{ items: RestockState["items"] }>("/api/restock/running-low", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ item, low }),
+    }),
+  restockCheckout: (items: { id: string; quantity: number }[], source: "camera" | "simulator") =>
+    request<RestockOrder>("/api/restock/checkout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items, source }),
+    }),
+  restockOrders: () => request<RestockOrder[]>("/api/restock/orders"),
+  restockOrder: (sessionId: string) => request<RestockOrder>(`/api/restock/orders/${encodeURIComponent(sessionId)}`),
   room3d: () => request<PlaceholderFeature>("/api/features/room-3d"),
   theftCheck: () => request<PlaceholderFeature>("/api/features/theft-check"),
   guideMe: () => request<PlaceholderFeature>("/api/features/guide-me"),

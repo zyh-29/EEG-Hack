@@ -43,7 +43,7 @@ class PlanOut(BaseModel):
 
 class MembershipOut(BaseModel):
     id: str
-    source: Literal["whop", "dev"]
+    source: Literal["whop", "dev", "bilt"]
     status: str
     current_period_end: datetime | None = None
     cancel_at_period_end: bool = False
@@ -93,7 +93,11 @@ def _status(billing, user_id: str) -> BillingStatus:
         membership=(
             MembershipOut(
                 id=m["membership_id"],
-                source="dev" if m["membership_id"].startswith("dev:") else "whop",
+                source=(
+                    "dev" if m["membership_id"].startswith("dev:")
+                    else "bilt" if m["membership_id"].startswith("bilt:")
+                    else "whop"
+                ),
                 status=m["status"],
                 current_period_end=m.get("current_period_end"),
                 cancel_at_period_end=bool(m.get("cancel_at_period_end")),

@@ -360,7 +360,7 @@ export interface BillingStatus {
   trial_ends_at: string;
   membership: {
     id: string;
-    source: "whop" | "dev";
+    source: "whop" | "dev" | "bilt";
     status: string;
     current_period_end: string | null;
     cancel_at_period_end: boolean;
@@ -741,4 +741,70 @@ export interface SuggestionProfile {
   llm: string;
   string_configured: boolean;
   max_browsers: number;
+}
+
+// --- Bilt: free with a Bilt Card, Restock with Bilt Checkout ------------------
+
+export interface BiltMemberPart {
+  tool: string;
+  text?: string;
+  error?: string;
+}
+
+export interface BiltStatus {
+  connected: boolean;
+  connected_at: string | null;
+  card: {
+    /** true = a Bilt Card was found; false = checked, none; null = not checked or Bilt couldn't say. */
+    has_card: boolean | null;
+    checked_at: string | null;
+    tool: string | null;
+    evidence: string | null;
+    /** The demo switch "act as a Bilt Cardholder" is on. */
+    demo: boolean;
+  };
+  /** Home and Business are free until then (each successful card check adds free_days). */
+  free_until: string | null;
+  free_source: "bilt_card" | "bilt_demo" | null;
+  free_days: number;
+  whop_active: boolean;
+  whop_manage_url: string | null;
+  member: { fetched_at: number; points?: BiltMemberPart; home?: BiltMemberPart; offers?: BiltMemberPart } | null;
+  checkout_configured: boolean;
+  demo_allowed: boolean;
+}
+
+export type RestockStatus = "ok" | "low" | "out" | "unknown";
+
+export interface RestockItem {
+  id: string;
+  name: string;
+  unit: string;
+  /** Placeholder prices for now. */
+  price_cents: number;
+  status: RestockStatus;
+  days_left: number | null;
+  lifetime_days: number;
+  packs_used: number;
+  running_low: boolean;
+  in_cart: boolean;
+}
+
+export interface RestockState {
+  items: RestockItem[];
+  lead_days: number;
+  checkout_configured: boolean;
+  prices_are_placeholders: boolean;
+}
+
+export interface RestockOrder {
+  session_id: string;
+  order_id: string;
+  status: string;
+  source: "camera" | "simulator";
+  total_cents: number;
+  created_at: string;
+  items: { id: string; name: string; quantity: number }[];
+  /** Bilt's checkout page (launch code in the fragment); null on a replay whose launch was used. */
+  url?: string | null;
 }

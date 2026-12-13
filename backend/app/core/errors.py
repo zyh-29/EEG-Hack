@@ -83,3 +83,17 @@ class PlanRequiredError(RecallError):
 
     status_code = 402
     code = "plan_required"
+
+
+class BiltError(RecallError):
+    """Bilt (Member MCP or Checkout) refused or failed a request."""
+
+    status_code = 502
+    code = "bilt_error"
+
+
+class BiltNotConnectedError(RecallError):
+    """The user hasn't signed in with Bilt, or the sign-in has expired."""
+
+    status_code = 409
+    code = "bilt_not_connected"

@@ -15,6 +15,8 @@ import { MemoryCard } from "@/components/memory/memory-card";
 import { MemoryDetail } from "@/components/memory/memory-detail";
 import { RecentObjects } from "@/components/dashboard/recent-objects";
 import { useAppMode } from "@/hooks/use-app-mode";
+import { usePlan } from "@/hooks/use-plan";
+import { BiltPanel, useBilt } from "@/components/bilt/bilt-panel";
 import type { CameraInfo, Frame, RecallObject, Shelf } from "@/types";
 
 interface HomeData {
@@ -83,6 +85,8 @@ export default function HomePage() {
 
       {error && <ErrorState message={error} onRetry={load} className="mt-6" />}
       {data && <Status cameras={data.cameras} shelves={business ? data.shelves : []} />}
+
+      <BiltSection home={mode === "home"} />
 
       <section className="mt-10">
         <SectionTitle
@@ -181,5 +185,26 @@ function Status({ cameras, shelves }: { cameras: CameraInfo[]; shelves: Shelf[] 
         </Link>
       )}
     </div>
+  );
+}
+
+/** Points, home and offers from Bilt, the card check, and (House) the way to Restock. */
+function BiltSection({ home }: { home: boolean }) {
+  const bilt = useBilt();
+  const { refresh } = usePlan();
+  return (
+    <section className="mt-10">
+      <SectionTitle
+        title="Bilt"
+        action={
+          home && (
+            <Link href="/restock" className="-my-2.5 py-2.5 text-sm text-accent">
+              Restock with Bilt
+            </Link>
+          )
+        }
+      />
+      <BiltPanel bilt={bilt} onPlanChanged={refresh} />
+    </section>
   );
 }

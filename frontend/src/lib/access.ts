@@ -7,6 +7,7 @@ import type { AppMode } from "./profile";
  */
 const PAGES: { path: string; title: string; mode: AppMode }[] = [
   { path: "/items", title: "My items", mode: "home" },
+  { path: "/restock", title: "Restock", mode: "home" },
   { path: "/simulator/home", title: "The house simulator", mode: "home" },
   { path: "/inventory", title: "Inventory", mode: "business" },
   { path: "/theft", title: "Theft check", mode: "business" },
