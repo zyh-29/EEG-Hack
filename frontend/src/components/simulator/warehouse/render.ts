@@ -2,7 +2,7 @@
  * Draws the warehouse top-down on a 2D canvas. Reads the sim, never changes it.
  */
 
-import { bayLetter, DOCKS, FLOOR_H, FLOOR_W, rackLabel, YARD_H, ZONES, type Camera } from "./catalog";
+import { bayLetter, DOCKS, FLOOR_H, FLOOR_W, FURNITURE, rackLabel, YARD_H, ZONES, type Camera } from "./catalog";
 import { rackRect, seenByCamera, stockStatus, type Pt, type SimState } from "./sim";
 import { darkQuery } from "@/lib/theme";
 
@@ -130,6 +130,16 @@ export function drawScene(ctx: CanvasRenderingContext2D, s: SimState, view: View
     ctx.textBaseline = "top";
     const label = z.label.toUpperCase();
     if (ctx.measureText(label).width < z.w * k - 8) ctx.fillText(label, X(z.x) + 4, X(z.y) + 3);
+  }
+
+  // Pack tables, conveyors, chargers and pallets: what people walk around
+  ctx.fillStyle = pal.fill;
+  ctx.strokeStyle = pal.borderStrong;
+  ctx.lineWidth = 1;
+  for (const f of FURNITURE) {
+    roundRect(ctx, X(f.x), X(f.y), f.w * k, f.h * k, k * 0.1);
+    ctx.fill();
+    ctx.stroke();
   }
 
   // Walls, with gaps for the dock doors (receiving on top, shipping at the bottom)

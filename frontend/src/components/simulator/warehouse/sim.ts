@@ -10,6 +10,7 @@
 import {
   BAY_W,
   DOCKS,
+  FURNITURE,
   FLOOR_H,
   FLOOR_W,
   CHARGERS,
@@ -57,8 +58,10 @@ export interface Bay {
 }
 
 export interface Geometry {
-  /** 1 where a rack stands. */
+  /** 1 where a rack stands: blocks the view and the way. */
   blocked: Uint8Array;
+  /** 1 where nobody can walk: racks, and low things like pack tables that cameras see over. */
+  solid: Uint8Array;
   bays: Bay[];
   /** bin id -> index into bays */
   bayOfBin: Map<string, number>;
@@ -163,6 +166,10 @@ export function buildGeometry(layout: Layout): Geometry {
       if (c.x >= 0 && c.y >= 0 && c.x < FLOOR_W && c.y < FLOOR_H) blocked[c.y * FLOOR_W + c.x] = 1;
     }
   }
+  const solid = blocked.slice();
+  for (const f of FURNITURE) {
+    for (let y = Math.floor(f.y); y < f.y + f.h; y++) for (let x = Math.floor(f.x); x < f.x + f.w; x++) solid[y * FLOOR_W + x] = 1;
+  }
   const bays: Bay[] = [];
   const bayOfBin = new Map<string, number>();
   const binIds: string[] = [];
@@ -177,7 +184,7 @@ export function buildGeometry(layout: Layout): Geometry {
         r.dir === "h"
           ? [{ x: x + 1, y: y - 1 }, { x: x + 1, y: y + 1 }, { x, y: y - 1 }, { x, y: y + 1 }]
           : [{ x: x - 1, y: y + 1 }, { x: x + 1, y: y + 1 }, { x: x - 1, y }, { x: x + 1, y }];
-      const access = candidates.find((c) => !isBlocked(blocked, c.x, c.y)) ?? null;
+      const access = candidates.find((c) => !isBlocked(solid, c.x, c.y)) ?? null;
       const cx = x + w / 2;
       const cy = y + h / 2;
       let face: Pt = { x: cx, y: cy };
@@ -207,6 +214,7 @@ export function buildGeometry(layout: Layout): Geometry {
   for (const c of layout.cameras) cones.set(c.id, conePolygon(blocked, c));
   return {
     blocked,
+    solid,
     bays,
     bayOfBin,
     binIds,
@@ -231,7 +239,7 @@ function lineWalkable(blocked: Uint8Array, a: Pt, b: Pt): boolean {
   for (let i = 1; i < steps; i++) {
     const x = a.x + (dx * i) / steps;
     const y = a.y + (dy * i) / steps;
-    // Keep a little clearance from racks.
+    // Keep a little clearance from racks and tables.
     for (const [ox, oy] of [[0.3, 0.3], [-0.3, 0.3], [0.3, -0.3], [-0.3, -0.3]]) {
       if (isBlocked(blocked, Math.floor(x + ox), Math.floor(y + oy))) return false;
     }
@@ -246,13 +254,13 @@ export function findPath(geo: Geometry, from: Pt, to: Pt, avoid?: Uint8Array): P
   const cache = avoid ? new Map<string, Pt[] | null>() : geo.pathCache;
   const cached = cache.get(key);
   if (cached !== undefined) return cached;
-  if (isBlocked(geo.blocked, from.x, from.y) || isBlocked(geo.blocked, to.x, to.y)) {
+  if (isBlocked(geo.solid, from.x, from.y) || isBlocked(geo.solid, to.x, to.y)) {
     cache.set(key, null);
     return null;
   }
-  let blocked = geo.blocked;
+  let blocked = geo.solid;
   if (avoid) {
-    blocked = geo.blocked.map((v, i) => v | avoid[i]);
+    blocked = geo.solid.map((v, i) => v | avoid[i]);
     blocked[from.y * FLOOR_W + from.x] = 0;
     blocked[to.y * FLOOR_W + to.x] = 0;
   }
@@ -552,11 +560,11 @@ function assignBins(s: SimState) {
 function nearestFree(geo: Geometry, x: number, y: number): Pt {
   const cx = Math.floor(x);
   const cy = Math.floor(y);
-  if (!isBlocked(geo.blocked, cx, cy)) return { x, y };
+  if (!isBlocked(geo.solid, cx, cy)) return { x, y };
   for (let r = 1; r < 40; r++) {
     for (let dy = -r; dy <= r; dy++) {
       for (let dx = -r; dx <= r; dx++) {
-        if (!isBlocked(geo.blocked, cx + dx, cy + dy)) return { x: cx + dx + 0.5, y: cy + dy + 0.5 };
+        if (!isBlocked(geo.solid, cx + dx, cy + dy)) return { x: cx + dx + 0.5, y: cy + dy + 0.5 };
       }
     }
   }
@@ -810,7 +818,11 @@ function target(s: SimState, a: Agent): Pt | null {
   if (!t) return null;
   const atDock = (a.phase === "toSource") === (t.kind === "putaway");
   if (!atDock) return binAccess(s, t.sku);
-  return t.kind === "pick" ? packAccess(DOCKS[t.dock]) : dockAccess(DOCKS[t.dock]);
+  if (t.kind === "putaway") return dockAccess(DOCKS[t.dock]);
+  const pack = packAccess(DOCKS[t.dock]);
+  // Forks reach 2 m ahead: a forklift stops further back, short of the table.
+  const back = { x: pack.x, y: pack.y - 2 };
+  return a.kind === "forklift" && !isBlocked(s.geo.solid, back.x, back.y) ? back : pack;
 }
 
 /** Room each one takes on the floor: a forklift with its forks is about 2 m long. */
@@ -877,9 +889,10 @@ function plan(s: SimState, a: Agent, everyone: boolean): Pt[] | null {
   const from = { x: Math.floor(a.x), y: Math.floor(a.y) };
   const path = findPath(s.geo, from, goal, crowded(s, a, everyone)) ?? findPath(s.geo, from, goal);
   if (!path) return null;
-  const out = path.slice(); // a cached route is shared; don't edit it
-  out[0] = { x: a.x, y: a.y };
-  return out;
+  const here = { x: a.x, y: a.y };
+  // The route starts at the middle of this cell. Go straight to its next point
+  // unless that would cut a corner of a rack or table.
+  return path.length > 1 && lineWalkable(s.geo.solid, here, path[1]) ? [here, ...path.slice(1)] : [here, ...path];
 }
 
 /** Walk along the path; returns true on arrival. */
@@ -896,10 +909,10 @@ function moveAlong(s: SimState, a: Agent, h: number): boolean | null {
     if (Math.floor(a.waited) !== Math.floor(a.waited + h)) {
       const around = plan(s, a, true);
       if (around) {
-        const held = a.path;
+        const held = { path: a.path, pathI: a.pathI };
         a.path = around;
         a.pathI = 1;
-        if (inTheWay(s, a)) a.path = held;
+        if (inTheWay(s, a)) Object.assign(a, held); // and where they were on it, or they'd cut back through things
         else blocked = null;
       }
     }
