@@ -130,3 +130,27 @@ def test_a_chairs_seat_is_not_a_table_but_a_desk_stays_one():
     chairs = [track(1, "chair", "furniture", [0, 0, 0], [0.52, 0.92, 0.54]), track(2, "chair", "furniture", [1.7, 0, 0.5], [0.52, 0.92, 0.54])]
     out, tables = arrange(chairs, Layout(heading=0.0, slabs=[seat, desk]))
     assert len(out) == 2 and [s.height for s in tables] == [0.75]
+
+
+def test_fixed_cameras_keep_as_many_chairs_as_they_see_at_once():
+    """The fixed rig watches the room continuously: a chair found again two metres
+    off after drift is the same chair, and its old copy goes."""
+    size, t = (0.52, 0.92, 0.54), Tracker(fixed=True)
+    pair = [seen("chair", [0, 0.46, 0], size=size), seen("chair", [1.0, 0.46, 0], size=size)]
+    now = feed(t, [pair for _ in range(8)])
+    assert len(shown(t, "chair")) == 2
+    # Drift: the same two chairs turn up 2.5 m along, the old copies aren't seen again.
+    moved = [seen("chair", [2.5, 0.46, 0], size=size), seen("chair", [3.5, 0.46, 0], size=size)]
+    now = feed(t, [moved for _ in range(8)], now)
+    chairs = shown(t, "chair")
+    assert len(chairs) == 2 and all(c.position[0] > 2 for c in chairs)
+    # Never more than were seen at once; ones in view now always stay.
+    feed(t, [[*moved, seen("chair", [6.0, 0.46, 0], size=size)] for _ in range(1)], now)
+    assert len(shown(t, "chair")) <= 3
+
+
+def test_handheld_still_keeps_chairs_seen_one_at_a_time():
+    size, t = (0.52, 0.92, 0.54), Tracker()
+    now = feed(t, [[seen("chair", [0, 0.46, 0], size=size)] for _ in range(6)])
+    feed(t, [[seen("chair", [2.5, 0.46, 0], size=size)] for _ in range(6)], now)
+    assert len(shown(t, "chair")) == 2
