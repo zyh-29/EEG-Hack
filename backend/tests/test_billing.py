@@ -94,7 +94,7 @@ def test_two_monthly_plans(env) -> None:
     plans = client.get("/api/billing/plans").json()
     assert [p["id"] for p in plans] == ["home", "pro"]
     home, pro = plans
-    assert home["price_monthly"] == "$9.99" and pro["price_monthly"] == "$199.99"
+    assert home["price_monthly"] == "$9.99" and pro["price_monthly"] == "$49.99"
     assert home["purchasable"] and pro["purchasable"]
     assert "theft_check" not in home["features"] and "guide_me" not in home["features"]
     assert {"theft_check", "guide_me", "room_3d", "my_items"} <= set(pro["features"])

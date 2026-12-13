@@ -131,7 +131,7 @@ class Settings(BaseSettings):
     trial_days: float = Field(default=3, ge=0)
     # Display prices only; Whop charges whatever the plan is set to.
     tier_home_price_monthly: str = "$9.99"
-    tier_pro_price_monthly: str = "$199.99"
+    tier_pro_price_monthly: str = "$49.99"
 
     # --- Whop (payments + memberships) ----------------------------------------
     # Company API key from whop.com/dashboard/developer (server only, never the frontend).

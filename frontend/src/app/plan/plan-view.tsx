@@ -64,7 +64,7 @@ function iconFor(text: string): ReactNode {
   return <Check className={cls} />;
 }
 
-/** "$199.99" -> small "$", then "199.99". */
+/** "$49.99" -> small "$", then "49.99". */
 function Price({ value }: { value: string | null }) {
   const m = value?.match(/^(\D*)(.+)$/);
   return (

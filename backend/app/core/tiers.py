@@ -5,7 +5,7 @@ default, no card). After that the app is locked until the user buys one of
 two monthly plans on Whop:
 
   Home      $9.99/mo    unlimited, every feature except theft detection and guide-me
-  Business  $199.99/mo  everything in Home, plus theft detection, guide-me and suggestions (shops)
+  Business  $49.99/mo   everything in Home, plus theft detection, guide-me and suggestions (shops)
 """
 
 from __future__ import annotations

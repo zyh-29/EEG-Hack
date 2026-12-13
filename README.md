@@ -328,7 +328,7 @@ Backend tests use a scripted fake detector, so they run in under a second withou
 Every new account gets 3 days of full Business access with no card. After that the
 app locks until the user picks a plan on Whop (the card is entered at Whop
 checkout): Home $9.99/mo (everything except theft detection and guide-me, no
-limits) or Business $199.99/mo (adds theft detection and guide-me, for shops).
+limits) or Business $49.99/mo (adds theft detection and guide-me, for shops).
 Checkout, webhook-driven membership sync and the lock are enforced on the
 server. See [WHOP_SETUP.md](WHOP_SETUP.md) for the plan table, what to create in
 Whop and the `.env` settings. In development the Plan page can restart or end
