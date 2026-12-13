@@ -12,7 +12,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/state";
 import { formatRelative } from "@/lib/format";
 import { simulatorShelves } from "@/lib/simulator-shelves";
-import { RestockList, TrendingList } from "./results";
+import { RestockList, storeName, TrendingList } from "./results";
 import { RunProgress } from "./run-progress";
 import { ShopCard } from "./shop-card";
 import type { SuggestionMode, SuggestionProfile, SuggestionRun, SuggestionShelfSource, SuggestionWindow } from "@/types";
@@ -182,7 +182,7 @@ export function SuggestionsView() {
       {shown === "restock" ? (
         <Panel
           title="Running low"
-          description={profile.source === "cameras" ? "Shelves your cameras see as low or empty." : "Products with at least half of their shelf sold."}
+          description={profile.source === "cameras" ? "Low or empty on camera" : "Half sold or more"}
           updated={found.restock?.finished_at}
           action={
             <Button
@@ -198,7 +198,7 @@ export function SuggestionsView() {
       ) : (
         <Panel
           title="Worth stocking next"
-          description={`Products climbing store bestseller lists that fit a ${profile.store_type}.`}
+          description="Bestsellers that fit your shop"
           updated={found.trending?.finished_at}
           action={
             <>
@@ -254,7 +254,7 @@ export function SuggestionsView() {
           <Empty icon={<TrendingUp />} title="See what's trending" description="Recall reads store bestseller lists and picks what fits your shop." />
         ))}
       {shown === "trending" && !running && unread.length > 0 && (
-        <p className="px-1 text-xs text-subtle">Couldn&apos;t read every list from {unread.join(", ")} last time.</p>
+        <p className="px-1 text-xs text-subtle">Some lists couldn&apos;t be read: {unread.map(storeName).join(", ")}.</p>
       )}
     </div>
   );
@@ -277,7 +277,7 @@ function Panel({
         <h2 className="text-[1.25rem] leading-tight font-semibold tracking-tight text-fg">{title}</h2>
         <p className="mt-1 text-xs text-subtle">
           {description}
-          {updated && ` Last checked ${formatRelative(updated)}.`}
+          {updated && ` · checked ${formatRelative(updated)}`}
         </p>
       </div>
       <div className="flex items-center gap-2">{action}</div>
