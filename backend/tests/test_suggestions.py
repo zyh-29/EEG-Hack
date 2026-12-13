@@ -790,3 +790,10 @@ def test_live_browsers_show_while_pages_are_read(tmp_path: Path) -> None:
         run = run_to_end(client)
         assert run["status"] == "done", run
         assert all(s["watch_url"] for s in run["sources"])
+
+
+def test_category_comes_from_the_name_not_the_marketing_tail() -> None:
+    sweatshirt = "Carhartt Men's Paxton Logo Graphic Sweatshirt 107831 | Limited Edition Logo, Durable Water Repellent"
+    assert category_of(sweatshirt) == "clothing"
+    assert category_of("Vertuo Variety Pack | Mixed Roast Coffee Capsules") == "grocery"  # only the tail says
+    assert category_of("coffee mug") == "kitchen"

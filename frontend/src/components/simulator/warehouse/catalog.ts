@@ -178,6 +178,24 @@ export const PACK_Y = 25;
 /** x of each forklift charger, along the back of the charging area; the forklift parks just north of it. */
 export const CHARGERS = [2.5, 5.5, 8.5];
 
+/** Things standing on the floor besides racks, as building3d.ts draws them (metres).
+ * Nobody walks or drives through them; they are too low to block a camera's view. */
+export const FURNITURE: { kind: "conveyor" | "table" | "pallet" | "charger" | "jack"; x: number; y: number; w: number; h: number }[] = [
+  ...DOCKS.filter((d) => d.kind === "out").flatMap((d) => {
+    const cx = d.x + d.width / 2;
+    const cy = PACK_Y + 1.8;
+    return [
+      { kind: "conveyor" as const, x: cx - 3.4, y: cy - 0.35, w: 2.4, h: 0.7 },
+      // The table with the paper roll at its end
+      { kind: "table" as const, x: cx - 1, y: cy - 0.44, w: 2.97, h: 0.88 },
+      // Outbound pallet at the staging line
+      { kind: "pallet" as const, x: d.x + 0.1, y: 28.9, w: 1.2, h: 1 },
+    ];
+  }),
+  ...CHARGERS.map((x) => ({ kind: "charger" as const, x: x - 0.28, y: 29.45, w: 0.56, h: 0.3 })),
+  { kind: "jack", x: 8.4, y: 29.33, w: 1.68, h: 0.54 },
+];
+
 /** Areas painted on the floor; decoration only. "label" zones are just a caption. */
 export const ZONES: { label: string; x: number; y: number; w: number; h: number; kind: "in" | "out" | "work" | "label" }[] = [
   { label: "Receiving & staging", x: 2, y: 1, w: 25, h: 4, kind: "in" },
