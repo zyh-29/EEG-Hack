@@ -344,6 +344,9 @@ ITEM_REACH = 0.5  # m: ...and an item, whose place is less certain
 SEAT = 0.85  # m: a "tabletop" smaller than this where a chair stands is its seat
 EDGE_REACH = 0.35  # m: a cabinet this much taller than a tabletop belongs to it; something this far beside a tabletop, at its height, is on it
 SEAT_GAP = 0.22  # m from a table edge to where a seated person's middle is
+BODY = 0.22  # m from a standing person's middle to anything they walk past
+SITTING = 1.35  # m: someone shorter than this as seen is sitting down
+SEATS = {"chair", "couch", "bed"}  # someone sitting may be right on these
 STUB_GAP = 0.3  # m
 SUPPORTS = {"table", "cabinet", "bookshelf"}
 GHOST_REACH = 0.4  # m
@@ -409,7 +412,7 @@ def arrange(tracks: list[Track], layout: Layout) -> tuple[list[Track], list[Slab
     tops = [(t.position, t.size, t.yaw) for t in [*out, *plain] if t.name in SUPPORTS]
     for t in out:
         if t.kind == "person":
-            step_out_of_tables(t, [x for x in [*out, *plain] if x.name == "table"])
+            walk_around(t, [*out, *plain])
     for t in out:
         if t.kind != "person" and t.name not in SUPPORTS and t.name not in STANDS_ON_FLOOR:
             if layout.fixed:
@@ -422,6 +425,9 @@ def arrange(tracks: list[Track], layout: Layout) -> tuple[list[Track], list[Slab
                     t.position[1] = resting_height(t, tops, [x for x in out if x.name in SHELVES])
     if not layout.fixed:
         out = keep_apart(out, [x for x in [*out, *plain] if x.name == "table"], tops, layout.nudges, FLOOR_KINDS)
+        for t in out:  # keeping people apart may have pushed one into something
+            if t.kind == "person":
+                walk_around(t, [*out, *plain])
     boards = [(t.name, t.position, t.size, t.yaw) for t in [*out, *plain] if t.name in SUPPORTS]
     return out, loose + ground(out, boards, [t for t in out if t.name in SHELVES], layout, _over)
 
@@ -590,18 +596,30 @@ def inside_walls(t: Track, layout: Layout) -> None:
     t.position[[0, 2]] = layout.to_space(xz)
 
 
-def step_out_of_tables(person: Track, tables: list) -> None:
-    """Nobody stands inside a table: someone seen there sits at its nearest edge."""
-    for table in tables:
-        if not _over(person.position, table.position, table.size, table.yaw, 0.0):
-            continue
-        local = _rotate(person.position - table.position, -table.yaw)
-        half = table.size[[0, 2]] / 2
-        gap = half - np.abs(local[[0, 2]])
-        axis = 2 * int(np.argmin(gap))
-        local[axis] = (np.sign(local[axis]) or 1.0) * (half[axis // 2] + SEAT_GAP)
-        place = table.position + _rotate(local, table.yaw)
-        person.position[[0, 2]] = place[[0, 2]]
+def walk_around(person: Track, things: list) -> None:
+    """Nobody walks through furniture. Someone measured inside a piece is put just
+    outside its nearest side: at a table's edge, where they would sit, or beside a
+    cabinet, bed or chair. Someone sitting may be on a chair, couch or bed."""
+    sitting = person.size[1] < SITTING
+    blocks = [
+        t for t in things
+        if t is not person and t.kind == "furniture" and t.name not in DESK_THINGS and not (sitting and t.name in SEATS)
+    ]  # fmt: skip
+    for _ in range(4):  # a way out of one piece can lead into the next
+        inside = False
+        for t in blocks:
+            room = SEAT_GAP if t.name == "table" else BODY
+            local = _rotate(person.position - t.position, -t.yaw)
+            half = t.size[[0, 2]] / 2 + room
+            gap = half - np.abs(local[[0, 2]])
+            if np.any(gap <= 1e-6):
+                continue
+            inside = True
+            axis = 2 * int(np.argmin(gap))
+            local[axis] = (np.sign(local[axis]) or 1.0) * half[axis // 2]
+            person.position[[0, 2]] = (t.position + _rotate(local, t.yaw))[[0, 2]]
+        if not inside:
+            return
 
 
 def separate_tables(tracks: list[Track]) -> list[Track]:

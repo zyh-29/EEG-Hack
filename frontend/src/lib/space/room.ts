@@ -56,6 +56,11 @@ export class Room {
     this.group.add(this.floor, this.grid, this.solid);
   }
 
+  /** Tabletops from the scan that no detected table accounts for (and stands under items). */
+  get tables(): SpaceLayout["tables"] {
+    return this.layout?.tables ?? [];
+  }
+
   /** Center and half diagonal of the floor. */
   get extent(): { center: THREE.Vector3; radius: number } | null {
     if (!this.layout) return null;
