@@ -25,6 +25,7 @@ import {
   type Rack,
   type Sku,
 } from "./catalog";
+import { between, fit, longestWait, parked, PLAN_DT, poseAt, SHAPES, touching, tripEnd, type Pose, type Trip } from "./traffic";
 
 export interface Pt {
   x: number;
@@ -406,12 +407,23 @@ export interface Agent {
   speed: number;
   task: Task | null;
   phase: Phase;
-  timer: number;
-  path: Pt[];
-  pathI: number;
   carrying: number;
-  /** Seconds spent waiting for someone in the way. */
-  waited: number;
+  /** Where it is at every moment from here to its parking spot. */
+  trip: Trip;
+  /** What happens along the trip, by pose index; `next` is the first still to come. */
+  stops: Stop[];
+  next: number;
+  /** Plan step to look for a way again, after finding none. */
+  retryAt: number;
+  /** Plan step since when there has been work but no clear way to it; null if there is. */
+  heldSince: number | null;
+  /** Has a task but no way to go on with it yet (the floor plan changed). */
+  stuck: boolean;
+}
+
+interface Stop {
+  at: number;
+  kind: "load" | "loaded" | "unload" | "done";
 }
 
 export interface TruckLine {
@@ -452,6 +464,8 @@ export interface LogEntry {
 export interface SimState {
   /** Seconds since midnight of day 1. */
   t: number;
+  /** Simulated steps so far. */
+  steps: number;
   rng: number;
   layout: Layout;
   geo: Geometry;
@@ -472,6 +486,9 @@ export interface SimState {
 }
 
 const STEP = 0.1;
+/** Steps per plan step of a trip. */
+const PLAN_EVERY = Math.round(PLAN_DT / STEP);
+const planStep = (s: SimState) => Math.ceil(s.steps / PLAN_EVERY);
 const START_T = 8 * 3600;
 /** Sim seconds between outbound orders, on average. */
 const ORDER_EVERY = 20;
@@ -557,14 +574,15 @@ function assignBins(s: SimState) {
   }
 }
 
-function nearestFree(geo: Geometry, x: number, y: number): Pt {
+function nearestFree(geo: Geometry, x: number, y: number, ok: (p: Pt) => boolean = () => true): Pt {
   const cx = Math.floor(x);
   const cy = Math.floor(y);
-  if (!isBlocked(geo.solid, cx, cy)) return { x, y };
+  if (!isBlocked(geo.solid, cx, cy) && ok({ x, y })) return { x, y };
   for (let r = 1; r < 40; r++) {
     for (let dy = -r; dy <= r; dy++) {
       for (let dx = -r; dx <= r; dx++) {
-        if (!isBlocked(geo.solid, cx + dx, cy + dy)) return { x: cx + dx + 0.5, y: cy + dy + 0.5 };
+        const p = { x: cx + dx + 0.5, y: cy + dy + 0.5 };
+        if (!isBlocked(geo.solid, cx + dx, cy + dy) && ok(p)) return p;
       }
     }
   }
@@ -576,20 +594,54 @@ export function applyLayout(s: SimState, layout: Layout) {
   s.layout = layout;
   s.geo = buildGeometry(layout);
   assignBins(s);
-  for (const a of s.agents) {
+  const now = planStep(s);
+  const homes = findHomes(s.geo);
+  for (const [i, a] of s.agents.entries()) {
     const p = nearestFree(s.geo, a.x, a.y);
     a.x = p.x;
     a.y = p.y;
-    const h = nearestFree(s.geo, a.home.x, a.home.y);
-    a.home = { x: h.x, y: h.y };
-    a.path = [];
-    a.pathI = 0;
+    a.home = homes[i];
+    a.trip = parked({ x: a.x, y: a.y, heading: a.heading }, SHAPES[a.kind], now);
+    a.stops = [];
+    a.next = 0;
   }
+  // New trips one by one. Until someone has theirs, both where they are and their
+  // parking spot are kept free, so whoever finds no way can start over from there.
+  const waiting = new Set(s.agents);
+  for (const a of s.agents) {
+    waiting.delete(a);
+    const spots = [...waiting].map((b) => parked({ ...b.home, heading: NORTH }, SHAPES[b.kind], now));
+    if (resume(s, a, spots)) continue;
+    const home = { ...a.home, heading: NORTH };
+    Object.assign(a, home);
+    a.trip = parked(home, SHAPES[a.kind], now);
+    if (a.task) a.stuck = true;
+    else a.phase = "idle";
+  }
+}
+
+const NORTH = -Math.PI / 2;
+
+/** Parking spots. Pickers wait beside pack and ship; forklifts park at their
+ * chargers, far enough apart to drive in and out without touching. */
+function findHomes(geo: Geometry): Pt[] {
+  const wanted: [Agent["kind"], Pt][] = [
+    ...[10.5, 11.5, 12.5, 13.5].map((x): [Agent["kind"], Pt] => ["person", { x, y: 30.5 }]),
+    ...CHARGERS.map((x): [Agent["kind"], Pt] => ["forklift", { x, y: 27.5 }]),
+  ];
+  const out: Pt[] = [];
+  for (const [kind, p] of wanted) {
+    const apart = (q: Pt) =>
+      out.every((o, i) => !touching({ ...q, heading: NORTH }, SHAPES[kind], { ...o, heading: NORTH }, SHAPES[wanted[i][0]], 0.2));
+    out.push(nearestFree(geo, p.x, p.y, apart));
+  }
+  return out;
 }
 
 export function createSim(layout: Layout, seed = 20261212): SimState {
   const s: SimState = {
     t: START_T,
+    steps: 0,
     rng: seed | 0,
     layout,
     geo: buildGeometry(layout),
@@ -619,32 +671,27 @@ export function createSim(layout: Layout, seed = 20261212): SimState {
     s.stock[i].qty = k < 2 ? 0 : Math.max(1, Math.round(sku.reorder * (0.3 + rand(s) * 0.6)));
   });
 
-  // Pickers wait beside pack and ship; forklifts park at their chargers, far enough
-  // apart to drive in and out without touching.
-  const homes: Pt[] = [
-    ...[10.5, 11.5, 12.5, 13.5].map((x) => ({ x, y: 30.5 })),
-    ...CHARGERS.map((x) => ({ x, y: 27.5 })),
-  ];
-  for (let k = 0; k < 7; k++) {
-    const forklift = k >= 4;
-    const h = nearestFree(s.geo, homes[k].x, homes[k].y);
+  findHomes(s.geo).forEach((h, k) => {
+    const kind = k >= 4 ? "forklift" : "person";
     s.agents.push({
       id: k + 1,
-      kind: forklift ? "forklift" : "person",
+      kind,
       x: h.x,
       y: h.y,
-      heading: -Math.PI / 2,
+      heading: NORTH,
       home: h,
-      speed: forklift ? 2.4 : 1.4,
+      speed: kind === "forklift" ? 2.4 : 1.4,
       task: null,
       phase: "idle",
-      timer: 0,
-      path: [],
-      pathI: 0,
       carrying: 0,
-      waited: 0,
+      trip: parked({ ...h, heading: NORTH }, SHAPES[kind], 0),
+      stops: [],
+      next: 0,
+      retryAt: 0,
+      heldSince: null,
+      stuck: false,
     });
-  }
+  });
   // The regular supplier truck is already on its way.
   const regular = shuffled(s, s.stock.map((_, i) => i)).slice(0, 3);
   scheduleTruck(
@@ -699,10 +746,14 @@ export function tick(s: SimState, dt: number) {
 
 function step(s: SimState, h: number) {
   s.t += h;
+  s.steps++;
   generateOrders(s);
   updateTrucks(s);
-  assignTasks(s);
-  for (const a of s.agents) updateAgent(s, a, h);
+  // Trips start on whole plan steps.
+  if (s.steps % PLAN_EVERY === 0) {
+    for (const a of s.agents) updateAgent(s, a);
+    assignTasks(s);
+  } else for (const a of s.agents) updateAgent(s, a);
   s.seenClock += h;
   if (s.seenClock >= 1) {
     s.seenClock = 0;
@@ -785,25 +836,53 @@ function updateTrucks(s: SimState) {
 }
 
 function assignTasks(s: SimState) {
-  if (!s.tasks.length) return;
+  const now = planStep(s);
   for (const a of s.agents) {
-    if (a.task || (a.phase !== "idle" && a.phase !== "home")) continue;
-    let k = -1;
-    if (a.kind === "forklift") {
-      k = s.tasks.findIndex((t) => t.heavy);
-      if (k < 0) k = s.tasks.findIndex((t) => t.kind === "putaway");
-      if (k < 0) k = s.tasks.findIndex(Boolean);
-    } else {
-      k = s.tasks.findIndex((t) => !t.heavy);
+    if (now < a.retryAt) continue;
+    if (a.stuck) {
+      if (!resume(s, a)) a.retryAt = now + RETRY;
+      continue;
     }
-    if (k < 0) continue;
-    a.task = s.tasks.splice(k, 1)[0];
-    a.phase = "toSource";
-    a.path = [];
-    a.pathI = 0;
-    if (!s.tasks.length) return;
+    if (a.task || (a.phase !== "idle" && a.phase !== "home")) continue;
+    const rank = (t: Task) => (a.kind === "person" ? (t.heavy ? -1 : 0) : t.heavy ? 0 : t.kind === "putaway" ? 1 : 2);
+    const open = s.tasks.filter((t) => rank(t) >= 0).sort((x, y) => rank(x) - rank(y));
+    if (!open.length) {
+      a.heldSince = null;
+      continue;
+    }
+    // Rather than set off and stand waiting in an aisle, take another job or stay
+    // parked until the way is clearer. Not forever, though.
+    a.heldSince ??= now;
+    const patience = now - a.heldSince > HOLD ? Infinity : LONG_WAIT;
+    const was = a.phase;
+    let taken = false;
+    for (const task of open.slice(0, CHOICES)) {
+      a.task = task;
+      a.phase = "toSource";
+      // On its way, or given up on for good
+      taken = resume(s, a, [], patience) || !a.task;
+      if (taken) {
+        s.tasks.splice(s.tasks.indexOf(task), 1);
+        a.heldSince = null;
+        break;
+      }
+    }
+    if (taken) continue;
+    // Too busy out there: carry on home and ask again in a moment.
+    a.task = null;
+    a.phase = was;
+    a.retryAt = now + RETRY;
   }
 }
+
+/** Plan steps between tries when there was no way through. */
+const RETRY = Math.round(2 / PLAN_DT);
+/** Longest wait on the way someone sets off into, in plan steps. */
+const LONG_WAIT = Math.round(5 / PLAN_DT);
+/** Plan steps after which they go anyway. */
+const HOLD = Math.round(40 / PLAN_DT);
+/** Waiting jobs to look at each time. */
+const CHOICES = 3;
 
 function binAccess(s: SimState, sku: number): Pt | null {
   const bin = s.stock[sku].bin;
@@ -812,12 +891,9 @@ function binAccess(s: SimState, sku: number): Pt | null {
   return bay?.access ?? null;
 }
 
-function target(s: SimState, a: Agent): Pt | null {
-  if (a.phase === "home") return { x: Math.floor(a.home.x), y: Math.floor(a.home.y) };
-  const t = a.task;
-  if (!t) return null;
-  const atDock = (a.phase === "toSource") === (t.kind === "putaway");
-  if (!atDock) return binAccess(s, t.sku);
+/** Where a task takes someone: to the goods, or where they go. */
+function taskStop(s: SimState, a: Agent, t: Task, source: boolean): Pt | null {
+  if (source !== (t.kind === "putaway")) return binAccess(s, t.sku);
   if (t.kind === "putaway") return dockAccess(DOCKS[t.dock]);
   const pack = packAccess(DOCKS[t.dock]);
   // Forks reach 2 m ahead: a forklift stops further back, short of the table.
@@ -825,232 +901,239 @@ function target(s: SimState, a: Agent): Pt | null {
   return a.kind === "forklift" && !isBlocked(s.geo.solid, back.x, back.y) ? back : pack;
 }
 
-/** Room each one takes on the floor: a forklift with its forks is about 2 m long. */
-const RADIUS = { person: 0.35, forklift: 1.0 } as const;
-const GAP = 0.15; // m kept between two of them
-/** Seconds stuck behind someone else on the move before squeezing past (two meeting in a narrow aisle). */
-const GIVE_UP = 4;
-/** Seconds before walking past someone standing idle (they'd step aside). */
-const STEP_ASIDE = 1.5;
-
-/** People step aside for forklifts; otherwise the one who started first goes first. */
-function outranks(b: Agent, a: Agent): boolean {
-  if (b.kind !== a.kind) return b.kind === "forklift";
-  return b.id < a.id;
+/** Seconds a stop takes. */
+function handling(a: Agent, t: Task): number {
+  return a.kind === "forklift" ? 6 : t.kind === "pick" ? 4 + Math.min(6, t.qty * 0.3) : 4;
 }
 
-/** Who is in the way of `a`'s next step, if anyone. Nobody drives into anyone:
- * they queue behind someone working, follow someone going the same way, and give
- * way when they meet. */
-function inTheWay(s: SimState, a: Agent): { who: Agent; moving: boolean } | null {
-  const p = a.path[a.pathI];
-  if (!p) return null;
-  const len = Math.hypot(p.x - a.x, p.y - a.y);
-  if (len < 1e-6) return null;
-  const dx = (p.x - a.x) / len;
-  const dy = (p.y - a.y) / len;
-  for (const b of s.agents) {
-    if (b === a) continue;
-    const ox = b.x - a.x;
-    const oy = b.y - a.y;
-    const d = Math.hypot(ox, oy);
-    if (d >= RADIUS[a.kind] + RADIUS[b.kind] + GAP) continue;
-    if (ox * dx + oy * dy <= 0.1 * d) continue; // behind or beside: moving away from it
-    const moving = b.path.length > 0 && (b.phase === "toSource" || b.phase === "toDest" || b.phase === "home");
-    if (!moving) {
-      if (b.phase === "idle" && a.waited > STEP_ASIDE) continue;
-      return { who: b, moving: false }; // working there: wait in line
+/** Radians a forklift turns in one plan step. People turn as they walk. */
+const TURN = (120 * Math.PI) / 180 * PLAN_DT;
+
+/** Adds the poses that turn, then go straight to (x, y); `reverse` backs up instead. */
+function drive(a: Agent, poses: Pose[], x: number, y: number, reverse = false) {
+  const from = poses[poses.length - 1];
+  const d = Math.hypot(x - from.x, y - from.y);
+  if (d < 1e-6) return;
+  if (!reverse) turnTo(a, poses, Math.atan2(y - from.y, x - from.x));
+  const heading = poses[poses.length - 1].heading;
+  const n = Math.max(1, Math.ceil(d / (a.speed * PLAN_DT) - 1e-6));
+  for (let i = 1; i <= n; i++) poses.push({ x: from.x + ((x - from.x) * i) / n, y: from.y + ((y - from.y) * i) / n, heading });
+}
+
+function turnTo(a: Agent, poses: Pose[], heading: number) {
+  const from = poses[poses.length - 1];
+  const to = { x: from.x, y: from.y, heading };
+  const turn = Math.abs(Math.atan2(Math.sin(heading - from.heading), Math.cos(heading - from.heading)));
+  const n = a.kind === "forklift" ? Math.ceil(turn / TURN - 1e-6) : turn > 1e-6 ? 1 : 0;
+  for (let i = 1; i < n; i++) poses.push(between(from, to, i / n));
+  if (n) poses.push(to);
+}
+
+/** Everything left of what `a` is doing, from where it is to its parking spot;
+ * null if there is no way there at all. */
+function layOut(s: SimState, a: Agent, avoid: Uint8Array): { poses: Pose[]; stops: Stop[] } | null {
+  const poses: Pose[] = [{ x: a.x, y: a.y, heading: a.heading }];
+  const stops: Stop[] = [];
+  const go = (to: Pt): boolean => {
+    const here = poses[poses.length - 1];
+    const from = { x: Math.floor(here.x), y: Math.floor(here.y) };
+    const path = findPath(s.geo, from, to, avoid) ?? findPath(s.geo, from, to);
+    if (!path) return false;
+    // The route starts at the middle of this cell. Go straight to its next point
+    // unless that would cut a corner of a rack or table.
+    const direct = path.length > 1 && lineWalkable(s.geo.solid, here, path[1]);
+    for (const p of direct ? path.slice(1) : path) drive(a, poses, p.x, p.y);
+    return true;
+  };
+  const t = a.task;
+  if (t) {
+    const work = (source: boolean, arrived: Stop["kind"], done: Stop["kind"]) => {
+      stops.push({ at: poses.length - 1, kind: arrived });
+      const bin = s.stock[t.sku].bin;
+      if (source === (t.kind === "pick") && bin) {
+        // Face the shelf
+        const bay = s.geo.bays[s.geo.bayOfBin.get(bin)!];
+        const here = poses[poses.length - 1];
+        turnTo(a, poses, Math.atan2(bay.y + bay.h / 2 - here.y, bay.x + bay.w / 2 - here.x));
+      }
+      const here = poses[poses.length - 1];
+      for (let i = Math.ceil(handling(a, t) / PLAN_DT); i > 0; i--) poses.push(here);
+      stops.push({ at: poses.length - 1, kind: done });
+    };
+    if (a.phase === "toSource" || a.phase === "load") {
+      const p = taskStop(s, a, t, true);
+      if (!p || !go(p)) return null;
+      work(true, "load", "loaded");
     }
-    const sameWay = Math.cos(b.heading - Math.atan2(dy, dx)) > 0.3;
-    if (sameWay || outranks(b, a)) return { who: b, moving: true };
+    const p = taskStop(s, a, t, false);
+    if (!p || !go(p)) return null;
+    work(false, "unload", "done");
   }
-  return null;
+  // Home, facing into the building. Forklifts back into their spot.
+  const home = { x: Math.floor(a.home.x), y: Math.floor(a.home.y) };
+  const ahead = { x: home.x, y: home.y - 2 };
+  const at = poses[poses.length - 1];
+  const there = Math.hypot(at.x - a.home.x, at.y - a.home.y) < 1e-6;
+  if (a.kind === "forklift" && !there && [0, 1, 2].every((d) => !isBlocked(s.geo.solid, home.x, home.y - d))) {
+    if (!go(ahead)) return null;
+    turnTo(a, poses, NORTH);
+    drive(a, poses, a.home.x, a.home.y, true);
+  } else {
+    if (!there && !go(home)) return null;
+    drive(a, poses, a.home.x, a.home.y);
+    turnTo(a, poses, NORTH);
+  }
+  return { poses, stops };
 }
 
-/** Floor cells too close to others for `a` to pass: everyone standing still, or everyone. */
-function crowded(s: SimState, a: Agent, everyone: boolean): Uint8Array {
+/** Floor cells too close to where others park, or (`busy`) where they will stand working. */
+function crowded(s: SimState, a: Agent, busy: boolean): Uint8Array {
   const out = new Uint8Array(FLOOR_W * FLOOR_H);
-  for (const b of s.agents) {
-    if (b === a || (!everyone && b.path.length > 0 && b.waited === 0)) continue;
-    const r = RADIUS[a.kind] + RADIUS[b.kind];
-    for (let y = Math.floor(b.y - r); y <= b.y + r; y++) {
-      for (let x = Math.floor(b.x - r); x <= b.x + r; x++) {
-        if (x >= 0 && y >= 0 && x < FLOOR_W && y < FLOOR_H && Math.hypot(x + 0.5 - b.x, y + 0.5 - b.y) < r) out[y * FLOOR_W + x] = 1;
+  const mark = (p: Pose, kind: Agent["kind"]) => {
+    for (let y = Math.floor(p.y) - 3; y <= p.y + 3; y++) {
+      for (let x = Math.floor(p.x) - 3; x <= p.x + 3; x++) {
+        if (x < 0 || y < 0 || x >= FLOOR_W || y >= FLOOR_H) continue;
+        // Either way past: along it or across it
+        const me = (heading: number) => ({ x: x + 0.5, y: y + 0.5, heading });
+        if (touching(me(0), SHAPES.person, p, SHAPES[kind], 0.2) || (a.kind === "forklift" && Math.hypot(x + 0.5 - p.x, y + 0.5 - p.y) < 1.3)) out[y * FLOOR_W + x] = 1;
       }
     }
+  };
+  if (a.kind === "forklift") {
+    // The forks swing out ahead: keep a lane away from the pack tables.
+    for (const f of FURNITURE) {
+      if (f.kind !== "table" && f.kind !== "conveyor") continue;
+      for (let y = Math.floor(f.y) - 1; y <= f.y + f.h + 1; y++) for (let x = Math.floor(f.x) - 1; x <= f.x + f.w + 1; x++) out[y * FLOOR_W + x] = 1;
+    }
+  }
+  for (const b of s.agents) {
+    if (b === a) continue;
+    mark({ ...b.home, heading: NORTH }, b.kind);
+    if (!busy) continue;
+    for (const stop of b.stops.slice(b.next)) if (stop.kind === "load" || stop.kind === "unload") mark(b.trip.poses[stop.at + 1], b.kind);
   }
   return out;
 }
 
-/** A route to where `a` is going, around whoever is in the way (null: none). */
-function plan(s: SimState, a: Agent, everyone: boolean): Pt[] | null {
-  const goal = target(s, a);
-  if (!goal) return null;
-  const from = { x: Math.floor(a.x), y: Math.floor(a.y) };
-  const path = findPath(s.geo, from, goal, crowded(s, a, everyone)) ?? findPath(s.geo, from, goal);
-  if (!path) return null;
-  const here = { x: a.x, y: a.y };
-  // The route starts at the middle of this cell. Go straight to its next point
-  // unless that would cut a corner of a rack or table.
-  return path.length > 1 && lineWalkable(s.geo.solid, here, path[1]) ? [here, ...path.slice(1)] : [here, ...path];
-}
-
-/** Walk along the path; returns true on arrival. */
-function moveAlong(s: SimState, a: Agent, h: number): boolean | null {
-  if (!a.path.length) {
-    const path = plan(s, a, false);
-    if (!path) return null;
-    a.path = path;
-    a.pathI = 1;
-  }
-  let blocked = inTheWay(s, a);
-  if (blocked) {
-    // Held up: once a second, look for a way round.
-    if (Math.floor(a.waited) !== Math.floor(a.waited + h)) {
-      const around = plan(s, a, true);
-      if (around) {
-        const held = { path: a.path, pathI: a.pathI };
-        a.path = around;
-        a.pathI = 1;
-        if (inTheWay(s, a)) Object.assign(a, held); // and where they were on it, or they'd cut back through things
-        else blocked = null;
-      }
+/** Book a trip for the rest of what `a` is doing, around everyone else's (and
+ * `keep`, more spots to leave free). False: no way right now without standing
+ * still longer than `patience` plan steps on the way. */
+function resume(s: SimState, a: Agent, keep: Trip[] = [], patience = Infinity): boolean {
+  const now = planStep(s);
+  const others = s.agents.filter((b) => b !== a);
+  const booked = [...others.map((b) => b.trip), ...keep];
+  let best: { trip: Trip; stops: Stop[] } | null = null;
+  let waits = Infinity;
+  for (const busy of [false, true]) {
+    const way = layOut(s, a, crowded(s, a, busy));
+    if (!way) {
+      giveUp(s, a); // no way at all: bin boxed in by racks, or the product has no bin
+      return resume(s, a, keep);
     }
+    const trip = fit(way.poses, SHAPES[a.kind], now, booked);
+    if (trip && longestWait(trip) <= patience && (!best || trip.at.length < best.trip.at.length)) best = { trip, stops: way.stops };
+    waits = trip ? trip.at.length - trip.poses.length : Infinity;
+    if (waits < 10) break; // hardly any waiting: no need to look for another way round
   }
-  if (blocked && !(blocked.moving && a.waited > GIVE_UP)) {
-    a.waited += h;
+  if (!best) {
+    // Everyone else is parked, so it isn't going to get any better.
+    if (!keep.length && patience === Infinity && a.task && others.every((b) => b.phase === "idle" && tripEnd(b.trip) <= now)) {
+      giveUp(s, a);
+      return resume(s, a);
+    }
     return false;
   }
-  a.waited = 0;
-  let budget = a.speed * h;
-  while (budget > 0 && a.pathI < a.path.length) {
-    const p = a.path[a.pathI];
-    const dx = p.x - a.x;
-    const dy = p.y - a.y;
-    const d = Math.hypot(dx, dy);
-    if (d > 1e-6) a.heading = Math.atan2(dy, dx);
-    if (d <= budget) {
-      a.x = p.x;
-      a.y = p.y;
-      budget -= d;
-      a.pathI++;
-    } else {
-      a.x += (dx / d) * budget;
-      a.y += (dy / d) * budget;
-      budget = 0;
-    }
-  }
-  if (a.pathI >= a.path.length) {
-    a.path = [];
-    a.pathI = 0;
-    return true;
-  }
-  return false;
+  a.trip = best.trip;
+  a.stops = best.stops;
+  a.next = 0;
+  a.stuck = false;
+  return true;
 }
 
-function finishTask(s: SimState, a: Agent) {
+function finishTask(a: Agent) {
   a.task = null;
   a.carrying = 0;
-  a.phase = "idle";
-  a.path = [];
+  a.phase = "home";
+}
+
+/** The task can't be done: put the goods in staging, or skip the order line. */
+function giveUp(s: SimState, a: Agent) {
+  const t = a.task;
+  if (!t) {
+    // Not even a way home: this is home now.
+    a.home = { x: a.x, y: a.y };
+    return;
+  }
+  const who = `${a.kind} #${a.id}`;
+  const name = SKUS[t.sku].name;
+  if (t.kind === "putaway") {
+    // The goods stay in staging but still count as received.
+    receive(s, t);
+    log(s, `${who} can't reach the bin for ${name}; left it in staging.`, "warning");
+  } else {
+    log(s, `${who} can't reach the bin for ${name}; order #${t.orderId} line skipped.`, "warning");
+    completeLine(s, t, true);
+  }
+  finishTask(a);
+}
+
+/** Delivered goods are in stock. */
+function receive(s: SimState, t: Task) {
+  s.stock[t.sku].qty += t.qty;
+  const tr = truckOf(s, t.truckId);
+  if (!tr) return;
+  tr.tripsLeft--;
+  const line = tr.lines.find((l) => l.sku === t.sku);
+  if (line) line.remaining = Math.max(0, line.remaining - t.qty);
 }
 
 function truckOf(s: SimState, id?: string) {
   return s.trucks.find((t) => t.id === id);
 }
 
-function updateAgent(s: SimState, a: Agent, h: number) {
+/** Move along the trip, doing what there is to do on the way. */
+function updateAgent(s: SimState, a: Agent) {
+  const step = s.steps / PLAN_EVERY;
+  const p = poseAt(a.trip, step);
+  a.x = p.x;
+  a.y = p.y;
+  a.heading = p.heading;
+  const k = a.trip.at[Math.max(0, Math.min(a.trip.at.length - 1, Math.floor(step - a.trip.start)))];
+  while (a.next < a.stops.length && a.stops[a.next].at <= k) reached(s, a, a.stops[a.next++].kind);
+  if (a.phase === "home" && step >= tripEnd(a.trip)) a.phase = "idle";
+}
+
+function reached(s: SimState, a: Agent, stop: Stop["kind"]) {
   const t = a.task;
-  const who = `${a.kind} #${a.id}`;
-  switch (a.phase) {
-    case "idle":
-      if (Math.hypot(a.x - a.home.x, a.y - a.home.y) > 1.2) {
-        a.phase = "home";
-        a.path = [];
-      }
-      return;
-    case "home": {
-      const r = moveAlong(s, a, h);
-      if (r !== false) a.phase = "idle";
-      if (r === null) {
-        a.home = { x: a.x, y: a.y };
-      }
-      return;
-    }
-    case "toSource":
-    case "toDest": {
-      if (!t) {
-        finishTask(s, a);
-        return;
-      }
-      const r = moveAlong(s, a, h);
-      if (r === null) {
-        // Nowhere to go: bin boxed in by racks, or the product has no bin.
-        const name = SKUS[t.sku].name;
-        if (t.kind === "putaway") {
-          // The goods stay in staging but still count as received.
-          s.stock[t.sku].qty += t.qty;
-          const tr = truckOf(s, t.truckId);
-          if (tr) {
-            tr.tripsLeft--;
-            const line = tr.lines.find((l) => l.sku === t.sku);
-            if (line) line.remaining = Math.max(0, line.remaining - t.qty);
-          }
-          log(s, `${who} can't reach the bin for ${name}; left it in staging.`, "warning");
-        } else {
-          log(s, `${who} can't reach the bin for ${name}; order #${t.orderId} line skipped.`, "warning");
-          completeLine(s, t, true);
-        }
-        finishTask(s, a);
-        return;
-      }
-      if (r) {
-        a.phase = a.phase === "toSource" ? "load" : "unload";
-        a.timer = a.kind === "forklift" ? 6 : t.kind === "pick" ? 4 + Math.min(6, t.qty * 0.3) : 4;
-      }
-      return;
-    }
-    case "load":
-      a.timer -= h;
-      if (a.timer > 0 || !t) return;
-      if (t.kind === "pick") {
-        const st = s.stock[t.sku];
-        const got = Math.min(t.qty, st.qty);
-        st.qty -= got;
-        a.carrying = got;
-        const sku = SKUS[t.sku];
-        if (got < t.qty) {
-          log(s, `Short pick: ${sku.name} at ${st.bin} had ${got} of ${t.qty} ${sku.unit} (order #${t.orderId}).`, "danger");
-          const o = s.orders.get(t.orderId ?? -1);
-          if (o) o.short = true;
-        }
-        if (st.qty === 0) log(s, `${sku.name} is now out of stock (${st.bin}).`, "danger");
-        else if (st.qty <= sku.reorder && st.qty + got > sku.reorder)
-          log(s, `${sku.name} fell below its reorder point (${st.qty} ${sku.unit} left).`, "warning");
-      } else {
-        a.carrying = t.qty;
-      }
-      a.phase = "toDest";
-      a.path = [];
-      return;
-    case "unload":
-      a.timer -= h;
-      if (a.timer > 0 || !t) return;
-      if (t.kind === "pick") {
-        completeLine(s, t, false);
-      } else {
-        const st = s.stock[t.sku];
-        st.qty += t.qty;
-        const tr = truckOf(s, t.truckId);
-        if (tr) {
-          tr.tripsLeft--;
-          const line = tr.lines.find((l) => l.sku === t.sku);
-          if (line) line.remaining = Math.max(0, line.remaining - t.qty);
-        }
-      }
-      finishTask(s, a);
-      return;
+  if (!t) return;
+  if (stop === "load" || stop === "unload") {
+    a.phase = stop;
+    return;
   }
+  if (stop === "loaded") {
+    a.phase = "toDest";
+    if (t.kind === "putaway") {
+      a.carrying = t.qty;
+      return;
+    }
+    const st = s.stock[t.sku];
+    const got = Math.min(t.qty, st.qty);
+    st.qty -= got;
+    a.carrying = got;
+    const sku = SKUS[t.sku];
+    if (got < t.qty) {
+      log(s, `Short pick: ${sku.name} at ${st.bin} had ${got} of ${t.qty} ${sku.unit} (order #${t.orderId}).`, "danger");
+      const o = s.orders.get(t.orderId ?? -1);
+      if (o) o.short = true;
+    }
+    if (st.qty === 0) log(s, `${sku.name} is now out of stock (${st.bin}).`, "danger");
+    else if (st.qty <= sku.reorder && st.qty + got > sku.reorder)
+      log(s, `${sku.name} fell below its reorder point (${st.qty} ${sku.unit} left).`, "warning");
+    return;
+  }
+  if (t.kind === "pick") completeLine(s, t, false);
+  else receive(s, t);
+  finishTask(a);
 }
 
 function completeLine(s: SimState, t: Task, skipped: boolean) {
