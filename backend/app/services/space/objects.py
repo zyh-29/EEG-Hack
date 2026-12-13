@@ -558,7 +558,10 @@ def apart(a: Track, b: Track) -> float:
 
 
 class Tracker:
-    def __init__(self) -> None:
+    def __init__(self, fixed: bool = False) -> None:
+        # Fixed cameras watch the whole room at once, so how many of a thing they
+        # see together is how many there are. A handheld phone sees one at a time.
+        self.fixed = fixed
         self.tracks: list[Track] = []
         self._ids = count(1)
         self._at_once: dict[str, dict[int, int]] = {}  # name -> how many seen together -> how often
@@ -675,9 +678,9 @@ class Tracker:
             if len(group) < 2:
                 continue
             reach = SEVERAL.get(name, SAME_FURNITURE if group[0].kind == "furniture" else None)
+            often = self._at_once.get(name, {})
+            real = max((n for n in often if sum(c for m, c in often.items() if m >= n) >= 2), default=1)
             if reach is None:
-                often = self._at_once.get(name, {})
-                real = max((n for n in often if sum(c for m, c in often.items() if m >= n) >= 2), default=1)
                 group.sort(key=lambda t: (-t.last_seen, -t.hits))
                 # A single camera that sees both distinct keypoint-confirmed
                 # tracks provides a lower bound even in the first established round.
@@ -701,6 +704,23 @@ class Tracker:
                     ]  # fmt: skip
                     if twins:
                         self._settle_copy(old, twins)
+                if group[0].kind == "furniture" and self.fixed:
+                    self._fewer_copies(name, real, seen)
+
+    def _fewer_copies(self, name: str, real: int, seen: list[Track]) -> None:
+        """A room has as many chairs (tables, ...) as the cameras have seen at once.
+        When the map drifts, the same chair turns up a metre or two off and the
+        old copy stays where no camera looks. Beyond that count, the copies seen
+        longest ago go; nothing in view now is touched."""
+        group = [t for t in self.tracks if t.name == name and t.kind == "furniture" and t.established]
+        if len(group) <= real:
+            return
+        in_view = {id(t) for t in seen}
+        for old in sorted((t for t in group if id(t) not in in_view), key=lambda t: (t.last_seen, t.hits)):
+            if len(group) <= real:
+                break
+            group.remove(old)
+            self._settle_copy(old, group)
 
     def _settle_copy(self, old: Track, newer: list[Track]) -> None:
         """`old` is one of the `newer` ones, left at its former place."""

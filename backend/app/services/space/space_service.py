@@ -331,7 +331,7 @@ class SpaceService:
         else:
             mapping = SpaceMap(self.model)
         self._sessions[user_id] = Session(
-            mapping, environment=environment, sync_mode=sync_mode or self.settings.rig_sync, layout=Layout(fixed=bool(environment)),
+            mapping, environment=environment, sync_mode=sync_mode or self.settings.rig_sync, layout=Layout(fixed=bool(environment)), tracker=Tracker(fixed=bool(environment)),
             calibration_lock=old.calibration_lock, map_version=old.map_version+1, recorder=old.recorder,
         )
 
