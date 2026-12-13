@@ -100,6 +100,22 @@ async def calibration(command: RigCommand, user_id: UserId, space: Space, contai
             revision += 1
 
         try:
+            if action == "single":
+                from app.services.space.single import reconstruct
+
+                camera = next((c for c in live if c.device_id == command.device_id), None)
+                if camera is None:
+                    raise ValueError("Waiting for a fresh fixed Station frame.")
+                profile = draft.profiles.get(camera.device_id)
+                if not profile or not profile.get("lens"):
+                    raise ValueError("Calibrate this lens before reconstructing.")
+                if not space.enabled:
+                    raise HTTPException(503, "Enable SPACE_3D and VISION_MODE=yolo_world.")
+                data = await reconstruct(space, camera, profile)
+                return Response(data, media_type="application/octet-stream", headers={
+                    "Cache-Control": "private, no-store",
+                    "X-Frame-Received": camera.source.received_at.isoformat(),
+                })
             if action == "start":
                 if not space.enabled:
                     raise ValueError("Enable SPACE_3D and VISION_MODE=yolo_world to start reconstruction.")

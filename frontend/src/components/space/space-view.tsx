@@ -176,6 +176,9 @@ export function SpaceView() {
             value={mode}
             onChange={(m) => m !== mode && setAsking(m)}
           />
+          <Link href="/space/single" className="shrink-0 rounded-full bg-bar px-4 py-2 text-xs font-medium text-accent ring-1 ring-border">
+            Single fixed
+          </Link>
           {hasModel && (
             <>
               <Segmented className="shrink-0 bg-bar! ring-1 ring-border backdrop-blur-xl" label="Show" options={STYLES} value={style} onChange={setStyle} />

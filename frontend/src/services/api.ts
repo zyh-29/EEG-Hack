@@ -329,6 +329,14 @@ export const api = {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({action, ...args}),
   }),
   spaceState: () => request<SpaceState>("/api/space"),
+  singleSurface: async (environment_id: string, device_id: string, revision: number, signal: AbortSignal) => {
+    const res = await authFetch("/api/space/rig", {
+      method: "POST", headers: { "Content-Type": "application/json" }, signal,
+      body: JSON.stringify({ action: "single", environment_id, device_id, revision }),
+    });
+    if (!res.ok) throw new ApiError(messageFrom(await res.json().catch(() => null), res.status), res.status);
+    return { data: await res.arrayBuffer(), received: res.headers.get("X-Frame-Received") };
+  },
   spaceSurface: async (): Promise<{ version: number; data: ArrayBuffer }> => {
     const res = await authFetch("/api/space/surface");
     if (!res.ok) throw new ApiError(UNREACHABLE, res.status);

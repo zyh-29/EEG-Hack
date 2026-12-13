@@ -92,3 +92,27 @@ These are targets. Software tests do not satisfy them.
 - [ ] Compare each measured camera vector and pairwise distance with the reported vectors and distances. Require ≤0.10 m error. Compare fitted tabletop top and independently measured height within 0.05 m. Check the base Y of the supported item against the physical support within 0.05 m.
 - [ ] Observe at least 60 s and log every 5 s, including scale, residual, item ID and position. Require stable placement, no duplicate item, walls or tables in both views and no forced grounding of elevated or held items. Test several distances away from the board.
 - [ ] Cover the board, move one mount and rotate one phone in separate trials. Confirm updates pause and recover only with compatible valid observations. Recalibrate before continuing. Return to handheld and check Watch, live preview, search and ordinary capture.
+
+## Single fixed camera with a screen
+
+Start Recall as above with the local 3D model and detector enabled. Use the same
+server and user on both devices. On the phone open `/station`, set Advanced →
+Environment ID to `solo`, role to `camera_a`, enable **Part of a fixed rig** and
+start watching in landscape. Keep this tab visible. Reserve `solo` for one phone.
+On a computer open **3D space → Single fixed** (`/space/single`).
+
+1. Display the ChArUco image on a flat screen, optionally fullscreen. Avoid glare.
+   Hold each pose still until a fresh frame arrives and press **Capture**. Change
+   distance and tilt, covering all four corners. At least 12 distinct captures
+   must pass the same lens checks as the multi-camera workflow. Numerical drafts
+   expire after seven days without an update. Keep the same browser, role, lens,
+   orientation, resolution and zoom. Recalibrate if any optical settings change.
+2. Once RMS appears, mount the phone facing the scene. The screen can be removed.
+   Wait for a new frame, then use **Build 3D**. Drag to orbit and pinch or scroll
+   to zoom. **Live updates** requests a new surface after each completed render.
+   Pause to inspect. If Station goes offline, a displayed mesh is a past snapshot.
+3. The screen supplies relative checker geometry for lens calibration only. DA3
+   infers depth per frame. Visible surfaces are in camera coordinates with median
+   depth normalized to one. No metric scale, world pose, hidden surfaces or
+   multi-view fusion are inferred. Each refresh replaces the previous surface.
+   This does not promote a three-camera profile or switch the shared mapping mode.
