@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from app.services.space.apart import LEG_INSET, TOUCH, corners, overlap
-from app.services.space.layout import Layout, Slab, arrange
+from app.services.space.layout import Layout, Slab, Wall, arrange
 from tests.test_space_layout import track
 
 CHAIR = [0.52, 0.92, 0.54]
@@ -122,3 +122,16 @@ def test_what_stands_on_a_table_moved_aside_goes_with_it():
         assert not np.allclose(moved.position, [1.0, 0, 0.3]), "b had to move"
         assert np.allclose(cup.position[[0, 2]] - [1.35, 0.4], (moved.position - [1.0, 0, 0.3])[[0, 2]], atol=0.03), fixed
         assert cup.position[1] == 0.75, fixed
+
+
+def test_a_table_moved_aside_stays_inside_the_walls():
+    """Making room for a table near a wall pushes it along the room, not through the wall."""
+    for fixed in (False, True):
+        a = track(1, "table", "furniture", [1.4, 0, 0], TABLE, hits=30)
+        b = track(2, "table", "furniture", [2.4, 0, 0.3], TABLE, hits=10)  # flush with the wall at x = 3
+        room = Layout(heading=0.0, fixed=fixed, floor=(np.array([-1.0, -2.0]), np.array([3.0, 2.0])), walls=[Wall(0, 3.0, -2.0, 2.0)])
+        out, slabs = arrange([a, b], room)
+        assert sorted(t.id for t in out) == [1, 2], fixed
+        assert tables_overlap(out, slabs) <= TOUCH, fixed
+        for t in out:
+            assert corners(t)[:, 0].max() <= 3.0 + 1e-6, (fixed, t.id, corners(t)[:, 0].max())
