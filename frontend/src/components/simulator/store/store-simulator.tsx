@@ -25,7 +25,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/cn";
-import { buildGrid, clockLabel, productIndex, StoreSim, type ConcealmentEvent } from "./engine";
+import { buildGrid, clockLabel, productIndex, StoreSim, type AlertLevel, type AlertUpdate, type ConcealmentEvent } from "./engine";
 import {
   aisleCode,
   aisleName,
@@ -45,6 +45,7 @@ import {
   type StoreLayout,
 } from "./layout";
 import {
+  ALERT_COLOR,
   alertSnapshot,
   drawAlertMarker,
   drawFloor,
@@ -53,11 +54,13 @@ import {
   paintHeat,
   readTheme,
   sectionRect,
+  type Flagged,
   type Theme,
 } from "./render";
 import {
   AislesCard,
   AlarmBanner,
+  topAlert,
   AlertLog,
   CameraEditor,
   KioskCard,
@@ -113,7 +116,7 @@ interface View {
   detections: boolean;
   cones: boolean;
   selected: string | null;
-  flagged: Set<number>;
+  flagged: Flagged;
   focus: ConcealmentEvent | null;
   flaggedInPane: boolean;
   found: { shelfId: string; section: number; route: { x: number; y: number }[] | null } | null;
@@ -210,7 +213,9 @@ export function StoreSimulator() {
   const [replayable, setReplayable] = useState<number[]>([]);
   /** Seconds into the replay playing now, and its length. */
   const [replayClock, setReplayClock] = useState<{ at: number; of: number } | null>(null);
-  const alarmOpen = alerts.some((a) => a.status === "active");
+  /** The most serious open alert, or null. */
+  const alarm = topAlert(alerts)?.level ?? null;
+  const alarmOpen = alarm !== null;
   const where = flaggedAisle ? ` · ${flaggedAisle}` : "";
   const angleOptions = useMemo<AngleOption[]>(
     () => [
@@ -248,14 +253,14 @@ export function StoreSimulator() {
   const dragRef = useRef<Drag | null>(null);
   const cellRef = useRef(20);
   const onAlertRef = useRef<(e: ConcealmentEvent, snap: HTMLCanvasElement | null) => void>(() => undefined);
+  const onUpdateRef = useRef<(e: AlertUpdate) => void>(() => undefined);
 
   const flagged = useMemo(
-    () => new Set(alerts.filter((a) => a.status === "active").map((a) => a.ev.shopperId)),
+    () => new Map(alerts.filter((a) => a.status === "active").map((a) => [a.ev.shopperId, a.level])),
     [alerts],
   );
   const focus = useMemo(() => {
-    const active = alerts.filter((a) => a.status === "active");
-    return (alerts.find((a) => a.ev.id === focusId) ?? active[active.length - 1])?.ev ?? null;
+    return (alerts.find((a) => a.ev.id === focusId) ?? topAlert(alerts))?.ev ?? null;
   }, [alerts, focusId]);
 
   const index = useMemo(() => {
@@ -377,13 +382,27 @@ export function StoreSimulator() {
       } catch {
         url = undefined;
       }
-      setAlerts((list) => [...list, { ev, aisleCode: aisleCode(layout, ev.aisle), place: aislePlace(layout, ev.aisle), status: "active", snapshot: url, trail: [...ev.trail] }]);
+      setAlerts((list) => [...list, { ev, aisleCode: aisleCode(layout, ev.aisle), place: aislePlace(layout, ev.aisle), level: ev.level, status: "active", snapshot: url, trail: [...ev.trail] }]);
       // Replay it on screen, and follow the person live beside it.
       playReplay(ev, true);
       setNotice(null);
       setFocusId(null);
+      if (!muted) sirenRef.current?.chime();
     };
-  }, [layout, playReplay]);
+    onUpdateRef.current = ({ type, alert: ev }) => {
+      const was = alerts.find((a) => a.ev === ev)?.status;
+      if (was === "dismissed") {
+        // Staff already said it was nothing: the cameras stay at their posts.
+        const sim = simRef.current;
+        if (sim?.trackedId === ev.shopperId) sim.track(null);
+        return;
+      }
+      setAlerts((list) => list.map((a) => (a.ev === ev ? { ...a, level: ev.level, status: type === "paid" ? "paid" : "active", trail: [...ev.trail] } : a)));
+      setFocusId(null);
+      // The warning was put away: bring the views back to this person.
+      if (type === "severe" && !multiRef.current.incident) playReplay(ev, true);
+    };
+  }, [layout, playReplay, alerts, muted]);
 
   // Sound: browsers need a tap or key press first.
   useEffect(() => {
@@ -410,9 +429,9 @@ export function StoreSimulator() {
   useEffect(() => {
     const siren = sirenRef.current;
     if (!siren) return;
-    if (alarmOpen && !muted && soundReady) siren.start();
+    if (alarm === "severe" && !muted && soundReady) siren.start();
     else siren.stop();
-  }, [alarmOpen, muted, soundReady]);
+  }, [alarm, muted, soundReady]);
 
   // Numbers for the side panel, a few times a second; stock for the kiosk every couple of seconds.
   useEffect(() => {
@@ -516,6 +535,7 @@ export function StoreSimulator() {
 
       // Alert snapshots: a close-up of the plan at that moment, whichever view is on.
       for (const e of events) {
+        if (e.type === "severe" || e.type === "paid") onUpdateRef.current(e);
         if (e.type !== "concealment") continue;
         const snap = alertSnapshot(L, sim ? sim.shoppers : [], theme, { x: e.x, y: e.y, cameraName: e.cameraName, label: clockLabel(e.time) }, v.flagged);
         onAlertRef.current(e, snap);
@@ -567,6 +587,7 @@ export function StoreSimulator() {
         highlight: v.found ? { shelfId: v.found.shelfId, section: v.found.section } : null,
         cameras: running ? sim.liveCameras : undefined,
         tracking: running ? new Set(sim.trackingCameras()) : undefined,
+        trackingColor: ALERT_COLOR[sim?.trackedLevel ?? "severe"],
       });
 
       if (running && v.heat) {
@@ -600,7 +621,7 @@ export function StoreSimulator() {
       // The open (or chosen) alert: a pulsing marker and the snapshot inset.
       const f = v.focus;
       if (f && v.mode === "run") {
-        drawAlertMarker(ctx, f.x, f.y, cell, theme, now / 1000);
+        drawAlertMarker(ctx, f.x, f.y, cell, ALERT_COLOR[f.level], now / 1000);
       }
     };
 
@@ -811,12 +832,13 @@ export function StoreSimulator() {
 
   /* ---------------- Actions ---------------- */
 
-  const stage = () => {
+  /** Someone puts an item in their bag; `pays` decides whether it was nothing after all. */
+  const stage = (pays: boolean) => {
     void sirenRef.current?.unlock().then((ok) => ok && setSoundReady(true));
     const sim = simRef.current;
     if (mode !== "run" || !sim) return;
     if (paused) setPaused(false);
-    const id = sim.spawnConcealer(true);
+    const id = sim.spawnConcealer(true, pays);
     const s = sim.shoppers.find((x) => x.id === id);
     const t = s?.plan[0];
     const info = t && t.kind === "conceal" ? sim.products.get(t.productId) : null;
@@ -824,7 +846,7 @@ export function StoreSimulator() {
     setNotice(info ? null : "No camera covers a stocked shelf.");
   };
   const setStatus = (id: number, status: Alert["status"]) => {
-    // A false alarm: the cameras go back to their posts. Acknowledged, they keep following.
+    // A false alarm: the cameras go back to their posts. Otherwise they keep following.
     const shopper = alerts.find((a) => a.ev.id === id)?.ev.shopperId;
     const sim = simRef.current;
     if (status === "dismissed" && sim && sim.trackedId === shopper) sim.track(null);
@@ -840,7 +862,6 @@ export function StoreSimulator() {
   const hoverCamera = hover?.cameraId ? layout.cameras.find((c) => c.id === hover.cameraId) : null;
 
 
-  /** The alert log has the whole account; the banner only says where. */
   /** Watch an alert's replay again; while its alarm is open, following goes on after. */
   const rewatch = (ev: ConcealmentEvent) => playReplay(ev, alerts.some((a) => a.ev.id === ev.id && a.status === "active"));
   const lastReplay = [...alerts].reverse().find((a) => replayable.includes(a.ev.id));
@@ -931,6 +952,7 @@ export function StoreSimulator() {
             alerts={alerts}
             muted={muted}
             onAck={(id) => setStatus(id, "acknowledged")}
+            onConfirm={(id) => setStatus(id, "confirmed")}
             onDismiss={(id) => setStatus(id, "dismissed")}
             onToggleMute={() => setMuted((m) => !m)}
             onDetails={showLog}
@@ -999,7 +1021,10 @@ export function StoreSimulator() {
                     ]}
                   />
                 </OptionsMenu>
-                <Button size="sm" variant="danger" icon={<ShieldAlert className="size-3.5" />} onClick={stage} className="max-md:-order-2 md:ml-auto">
+                <Button size="sm" onClick={() => stage(true)} title="Someone bags an item, then pays for it" className="max-md:-order-2 md:ml-auto">
+                  Stage false alarm
+                </Button>
+                <Button size="sm" variant="danger" icon={<ShieldAlert className="size-3.5" />} onClick={() => stage(false)} title="Someone bags an item and leaves" className="max-md:-order-3">
                   Stage incident
                 </Button>
               </div>
@@ -1065,7 +1090,7 @@ export function StoreSimulator() {
               views={() => sceneRef.current?.extra ?? null}
             >
             <div ref={host3dRef} className="absolute inset-0" role="img" aria-label="3D view of the simulated store with shoppers and camera views" />
-            {alarmOpen && mode === "run" && <AlertFrame cameras={tracking} />}
+            {alarm && mode === "run" && <AlertFrame cameras={tracking} level={alarm} />}
             <div className="absolute top-2 left-2 z-10 flex flex-wrap gap-1.5">
               {(
                 [
@@ -1082,13 +1107,13 @@ export function StoreSimulator() {
                   className="pressable inline-flex min-h-9 items-center gap-1.5 rounded-full bg-elevated/90 px-3 text-xs font-medium text-fg shadow-sm ring-1 ring-border backdrop-blur"
                 >
                   {b.icon}
-                  <span className={cn(b.p === "follow" && "max-sm:hidden", angleCount !== "1" && "max-lg:hidden")}>{b.label}</span>
+                  <span className={cn(b.p === "follow" && "max-sm:hidden", angleCount !== "1" && "max-2xl:hidden")}>{b.label}</span>
                 </button>
               ))}
             </div>
             {rewatchButton}
             {incident && angleCount === "2" && flaggedId !== null && (
-              <p className="pointer-events-none absolute bottom-12 left-2 z-30 rounded-full bg-danger px-3 py-1.5 text-xs font-semibold text-white shadow">
+              <p className={cn("pointer-events-none absolute bottom-12 left-2 z-30 rounded-full px-3 py-1.5 text-xs font-semibold shadow", alarm === "warning" ? "bg-[#ffb340] text-black" : "bg-danger text-white")}>
                 Following #{flaggedId}
                 {where}
               </p>
@@ -1109,7 +1134,7 @@ export function StoreSimulator() {
               role="img"
               aria-label="Floor plan of the simulated store with shoppers and camera views"
             />
-            {alarmOpen && mode === "run" && <AlertFrame cameras={tracking} />}
+            {alarm && mode === "run" && <AlertFrame cameras={tracking} level={alarm} />}
             {rewatchButton}
             {hover && mode === "run" && (hoverShelf || hoverCamera || hoverKiosk) && (
               <div
@@ -1244,6 +1269,7 @@ export function StoreSimulator() {
                 <AlertLog
                   alerts={alerts}
                   onAck={(id) => setStatus(id, "acknowledged")}
+                  onConfirm={(id) => setStatus(id, "confirmed")}
                   onDismiss={(id) => setStatus(id, "dismissed")}
                   onFocus={(a) => setFocusId(a.ev.id)}
                   replayable={replayable}
@@ -1303,8 +1329,20 @@ export function StoreSimulator() {
   );
 }
 
-/** Over the store view during an open alert: a flashing red frame and what the cameras are doing. */
-function AlertFrame({ cameras }: { cameras: number }) {
+/** Over the store view during an open alert: an amber frame for a warning, a flashing red one when it is severe. */
+function AlertFrame({ cameras, level }: { cameras: number; level: AlertLevel }) {
+  if (level === "warning")
+    return (
+      <div className="pointer-events-none absolute inset-0 z-20" aria-hidden>
+        <div className="absolute inset-0 rounded-2xl shadow-[inset_0_0_0_3px_#ffb340]" />
+        <div className="absolute inset-x-0 bottom-3 flex justify-center px-3">
+          <p className="rounded-full bg-[#ffb340] px-4 py-1.5 text-center text-xs font-semibold text-black shadow-lg sm:text-sm">
+            Item put in a bag
+            {cameras > 0 && <span className="font-normal max-sm:hidden"> · {cameras} cameras following</span>}
+          </p>
+        </div>
+      </div>
+    );
   return (
     <div className="pointer-events-none absolute inset-0 z-20" aria-hidden>
       <style>{`
@@ -1315,8 +1353,8 @@ function AlertFrame({ cameras }: { cameras: number }) {
       <div className="alert-frame absolute inset-0 rounded-2xl" />
       <div className="absolute inset-x-0 bottom-3 flex justify-center px-3">
         <p className="rounded-full bg-[#d70015] px-4 py-1.5 text-center text-xs font-bold tracking-wide text-white shadow-lg sm:text-sm">
-          POSSIBLE CONCEALMENT
-          {cameras > 0 && <span className="font-medium text-white/85"> · {cameras} cameras following</span>}
+          LEAVING WITHOUT PAYING
+          {cameras > 0 && <span className="font-medium text-white/85 max-sm:hidden"> · {cameras} cameras following</span>}
         </p>
       </div>
     </div>

@@ -31,6 +31,26 @@ export class Siren {
     }
   }
 
+  /** Two short notes for a warning: worth a look, not an alarm. */
+  chime(): void {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== "running" || this.nodes) return;
+    [660, 880].forEach((hz, i) => {
+      const at = ctx.currentTime + i * 0.18;
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.frequency.value = hz;
+      g.gain.setValueAtTime(0, at);
+      g.gain.linearRampToValueAtTime(0.25, at + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, at + 0.35);
+      o.connect(g);
+      g.connect(ctx.destination);
+      o.start(at);
+      o.stop(at + 0.4);
+      o.onended = () => g.disconnect();
+    });
+  }
+
   start(): boolean {
     const ctx = this.ctx;
     if (!ctx || ctx.state !== "running" || this.nodes) return this.nodes !== null;

@@ -20,15 +20,15 @@ export interface PersonIn {
   items: number;
   /** Where to look while standing (a shelf, a counter); null to keep the heading. */
   look: { x: number; z: number } | null;
-  /** An open concealment alert: drawn in bright red. */
-  flagged?: boolean;
+  /** An open alert about them: drawn in bright amber, or red when severe. */
+  flagged?: "warning" | "severe";
   /** Staff: fixed heading and uniform colour. */
   yaw?: number;
   uniform?: string;
 }
 
 const UNITS = 2;
-const ALERT_RED = new THREE.Color(0xff1a1a);
+const ALERT_TINT = { warning: new THREE.Color(0xff9f0a), severe: new THREE.Color(0xff1a1a) };
 const SKIN = [0xf3d2b3, 0xe8b894, 0xd29e76, 0xb07a52, 0x8a5a3c, 0x5e3b26, 0xf6dcc6];
 const HAIR = [0x1c1612, 0x2e1f16, 0x4a3020, 0x6b4a2c, 0xa77d4c, 0xd7b47a, 0x8f8f8f, 0x6d2c1a];
 const TOPS = [
@@ -408,9 +408,9 @@ export class Crowd {
     }
   }
 
-  /** A flagged person's colours, pushed toward a pulsing bright red. */
+  /** A flagged person's colours, pushed toward a pulsing bright amber or red. */
   private tint(c: THREE.Color, p: PersonIn): THREE.Color {
-    return p.flagged ? this.tinted.copy(c).lerp(ALERT_RED, this.redness) : c;
+    return p.flagged ? this.tinted.copy(c).lerp(ALERT_TINT[p.flagged], this.redness) : c;
   }
 
   private pose(i: number, p: PersonIn, L: Look, an: Anim, dt: number, now: number) {

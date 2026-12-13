@@ -3,7 +3,7 @@
  * Everything is drawn in CSS pixels; `cell` is the size of one grid cell.
  */
 import type { Camera, Kiosk, Shelf, StoreLayout } from "./layout";
-import type { Shopper, StoreSim } from "./engine";
+import type { AlertLevel, Shopper, StoreSim } from "./engine";
 import { darkQuery } from "@/lib/theme";
 
 export interface Theme {
@@ -61,8 +61,9 @@ export interface FloorOptions {
   dimOthers?: boolean;
   /** The cameras as they point now (they turn during an alert); the layout's by default. */
   cameras?: Camera[];
-  /** Cameras following a flagged person: drawn in red. */
+  /** Cameras following a flagged person, and the colour to draw them in. */
   tracking?: Set<string>;
+  trackingColor?: string;
 }
 
 function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
@@ -399,8 +400,8 @@ export function drawFloor(ctx: CanvasRenderingContext2D, layout: StoreLayout, o:
   for (const k of layout.kiosks) drawKiosk(ctx, k, cell, theme, o.selected === k.id);
   const cams = o.cameras ?? layout.cameras;
   if (o.showCones) for (const c of cams) {
-    const red = !!o.tracking?.has(c.id);
-    drawCone(ctx, c, cell, theme, red || o.selected === c.id, red ? theme.danger : theme.accent);
+    const on = !!o.tracking?.has(c.id);
+    drawCone(ctx, c, cell, theme, on || o.selected === c.id, on ? (o.trackingColor ?? theme.danger) : theme.accent);
   }
   if (o.showCameras !== false) for (const c of cams) drawCameraIcon(ctx, c, cell, theme, o.selected === c.id);
 }
@@ -443,12 +444,17 @@ export function paintHeat(target: HTMLCanvasElement, sim: StoreSim) {
   ctx.putImageData(img, 0, 0);
 }
 
+/** Shoppers with an open alert, and how serious it is. */
+export type Flagged = ReadonlyMap<number, AlertLevel>;
+
+/** Amber for a warning, red when someone is about to leave without paying. */
+export const ALERT_COLOR: Record<AlertLevel, string> = { warning: "#ff9f0a", severe: "#ff1a1a" };
+
 export interface ShopperDrawOptions {
   cell: number;
   theme: Theme;
   detections: boolean;
-  /** Shoppers with an open concealment alert. */
-  flagged: Set<number>;
+  flagged: Flagged;
   time: number;
 }
 
@@ -458,12 +464,13 @@ export function drawShoppers(ctx: CanvasRenderingContext2D, shoppers: Shopper[],
   for (const s of shoppers) {
     const x = (s.x + s.ox) * cell;
     const y = (s.y + s.oy) * cell;
-    if (o.flagged.has(s.id)) {
-      // A bright red halo that pulses, so the person stands out at any zoom.
+    const level = o.flagged.get(s.id);
+    if (level) {
+      // A bright halo that pulses, so the person stands out at any zoom.
       const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 160);
       ctx.beginPath();
       ctx.arc(x, y, r * (2.6 + pulse), 0, Math.PI * 2);
-      ctx.fillStyle = withAlpha("#ff1a1a", 0.22 + 0.18 * pulse);
+      ctx.fillStyle = withAlpha(ALERT_COLOR[level], 0.22 + 0.18 * pulse);
       ctx.fill();
     }
     if (s.backpack) {
@@ -473,7 +480,7 @@ export function drawShoppers(ctx: CanvasRenderingContext2D, shoppers: Shopper[],
     }
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fillStyle = o.flagged.has(s.id) ? "#ff1a1a" : `hsl(${s.hue} ${theme.dark ? "45% 62%" : "45% 48%"})`;
+    ctx.fillStyle = level ? ALERT_COLOR[level] : `hsl(${s.hue} ${theme.dark ? "45% 62%" : "45% 48%"})`;
     ctx.fill();
     ctx.strokeStyle = theme.dark ? "rgba(0,0,0,0.6)" : "rgba(255,255,255,0.9)";
     ctx.lineWidth = 1.5;
@@ -492,12 +499,12 @@ export function drawShoppers(ctx: CanvasRenderingContext2D, shoppers: Shopper[],
   ctx.textBaseline = "bottom";
   ctx.textAlign = "left";
   for (const s of shoppers) {
-    const flagged = o.flagged.has(s.id);
+    const flagged = o.flagged.get(s.id);
     if (!s.seenBy && !flagged) continue;
     const x = (s.x + s.ox) * cell;
     const y = (s.y + s.oy) * cell;
     const half = r * 1.75;
-    const color = flagged ? theme.danger : theme.success;
+    const color = flagged ? (flagged === "severe" ? theme.danger : ALERT_COLOR.warning) : theme.success;
     ctx.strokeStyle = color;
     ctx.lineWidth = flagged ? 2 : 1.25;
     ctx.strokeRect(x - half, y - half, half * 2, half * 2.1);
@@ -506,22 +513,22 @@ export function drawShoppers(ctx: CanvasRenderingContext2D, shoppers: Shopper[],
     const tw = ctx.measureText(label).width + 6;
     ctx.fillStyle = color;
     ctx.fillRect(x - half, y - half - font - 3, tw, font + 3);
-    ctx.fillStyle = "#fff";
+    ctx.fillStyle = flagged === "severe" ? "#fff" : "#000";
     ctx.fillText(label, x - half + 3, y - half - 1);
   }
 }
 
 /** Pulsing marker where an alert happened. */
-export function drawAlertMarker(ctx: CanvasRenderingContext2D, x: number, y: number, cell: number, theme: Theme, t: number) {
+export function drawAlertMarker(ctx: CanvasRenderingContext2D, x: number, y: number, cell: number, color: string, t: number) {
   const pulse = (t * 1.5) % 1;
   ctx.beginPath();
   ctx.arc(x * cell, y * cell, cell * (0.8 + pulse * 1.8), 0, Math.PI * 2);
-  ctx.strokeStyle = withAlpha(theme.danger, 1 - pulse);
+  ctx.strokeStyle = withAlpha(color, 1 - pulse);
   ctx.lineWidth = 3;
   ctx.stroke();
   ctx.beginPath();
   ctx.arc(x * cell, y * cell, cell * 0.9, 0, Math.PI * 2);
-  ctx.strokeStyle = theme.danger;
+  ctx.strokeStyle = color;
   ctx.lineWidth = 2;
   ctx.stroke();
 }
@@ -574,7 +581,7 @@ export function alertSnapshot(
   shoppers: Shopper[],
   theme: Theme,
   e: { x: number; y: number; cameraName: string; label: string },
-  flagged: Set<number>,
+  flagged: Flagged,
 ): HTMLCanvasElement | null {
   try {
     const snap = document.createElement("canvas");
@@ -592,7 +599,7 @@ export function alertSnapshot(
     ctx.restore();
     const px = e.x * cell - ox;
     const py = e.y * cell - oy;
-    ctx.strokeStyle = "#ff3b30";
+    ctx.strokeStyle = ALERT_COLOR.warning;
     ctx.lineWidth = 3;
     ctx.strokeRect(px - 22, py - 24, 44, 50);
     ctx.fillStyle = "rgba(0,0,0,0.65)";
