@@ -55,7 +55,7 @@ from app.services.space.geometry import (
 from app.services.space.geometry_model import GeometryModel, View
 from app.services.space.handheld_frame import TYPICAL_CAMERA_HEIGHT, SteadyUp, better, scale_from_height, steady_scale
 from app.services.space.look import FRONT_PAINTED, TOP_PAINTED, encode, hex_color, main_color, paint_front, paint_top, surface_color
-from app.services.space.layout import Layout, Slab, arrange
+from app.services.space.layout import GUESSED_TABLE_HEIGHTS, TABLE_HEIGHTS, Layout, Slab, arrange
 from app.services.space.mapper import CameraImage, SpaceMap, Surface
 from app.services.space.objects import (
     FURNITURE,
@@ -750,7 +750,9 @@ class SpaceService:
         s.table_tops.clear()
         s.map_dirty = True
         s.last_map_at = 0.0
-        s.tracker.tracks.clear()  # heights were judged against the wrong floor
+        # Keep what was found: the rebuild this forces moves every track with the
+        # frame (Tracker.transform), which also stands tables and chairs back on the
+        # real floor. Clearing them made everything vanish for a few seconds.
 
     def _rebuild(self, s: Session, space_map: SpaceMap, tracker: Tracker, layout: Layout) -> None:
         """Re-derive the space frame from the whole map, then redraw the surfaces.
@@ -820,7 +822,9 @@ class SpaceService:
         median over the cameras that can tell, so one wrong reading can't skew it.
         `floor_seen`: only trust a clear, level floor surface (for a guess)."""
         if s.above_floor:  # the lowest surface is a table, not the floor
-            return None
+            if not floor_seen:
+                return None  # a tape measure counts from the real floor; don't mix in a guess
+            heights = {d: h - s.above_floor for d, h in heights.items()}  # a guess stays a guess, from the table
         upright = provisional * unit
         level = floor_height(upright, triangles)
         if level is None:
@@ -859,6 +863,8 @@ class SpaceService:
 
     def _publish_surface(self, s, space_map, placed, poses, tracker, layout):
         s.triangles = getattr(space_map, "triangles_by_device", {}).copy()
+        if not s.environment:
+            layout.table_heights = GUESSED_TABLE_HEIGHTS.get(s.scale_kind or "assumed", TABLE_HEIGHTS)
         layout.update(placed, tracker.tracks)
         cameras = np.array([s.frame.points(p[:3, 3]) for p in poses])
         s.coverage = _coverage_out(coverage.measure(placed, cameras, layout))

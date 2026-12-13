@@ -200,3 +200,62 @@ def test_forgetting_heights_one_by_one_or_all():
     assert s.camera_heights == {"b": 1.0}
     service.set_camera_height("u", None, None)
     assert s.camera_heights == {} and s.scale_kind != "measured"
+
+
+# --- floor corrections keep what was found; tables are looked for a little wider ----
+def track(name, position, size, kind="item"):
+    from app.services.space.objects import Track
+
+    return Track(0, name, kind, np.array(position, float), np.array(size, float), 0.0, .9, {"cam-a"}, 0.0, 0.0)
+
+
+def test_finding_the_real_floor_keeps_the_objects_and_moves_them():
+    from app.services.space.space_service import TABLE_HEIGHT
+
+    space_map = Rig({"cam-a": camera(height=1.3)})
+    service, s = fresh(space_map)
+    rebuild(service, s, space_map)
+    # Cameras that see only a desk took its top for the floor: the "table" is flat on
+    # the ground and a mug sits on the ground.
+    table = track("table", [0, 0, 0], [1.2, .02, .6], "furniture")
+    mug = track("cup", [.1, .02, 0], [.08, .1, .08])
+    s.tracker.tracks = [table, mug]
+    from app.services.space.objects import Sighting
+
+    flat = Sighting("table", .9, np.zeros(3), np.array([1.2, .02, .6]), 0.0, 2.0, {"cam-a"})
+    for _ in range(3):
+        service._check_floor(s, [[flat]])
+    assert s.above_floor == TABLE_HEIGHT
+    assert s.tracker.tracks == [table, mug]  # not cleared
+    rebuild(service, s, space_map)
+    # (The test room's lowest surface really is its floor, so the guessed scale moves
+    # a little too; what matters is where things stand relative to each other.)
+    assert table.position[1] == 0.0 and table.size[1] > .6  # the desk stands on the real floor
+    assert mug.position[1] == pytest.approx(table.size[1], abs=.05)  # and the mug is on the desk
+
+
+def level_patch(y, size=(1.0, .6), step=.05):
+    xs, zs = np.meshgrid(np.arange(0, size[0], step), np.arange(0, size[1], step))
+    xz = np.c_[xs.ravel(), zs.ravel()]
+    return xz, np.full(len(xz), y), np.full(len(xz), step * step)
+
+
+def test_a_guessed_size_looks_for_tables_a_little_wider():
+    from app.services.space.layout import GUESSED_TABLE_HEIGHTS, TABLE_HEIGHTS, find_slabs
+
+    xz, y, areas = level_patch(1.12)  # a 0.95 m counter, with the size guessed 18% too big
+    assert find_slabs(xz, y, areas) == []
+    assert find_slabs(xz, y, areas, heights=GUESSED_TABLE_HEIGHTS["assumed"])
+    assert GUESSED_TABLE_HEIGHTS["objects"][0] > GUESSED_TABLE_HEIGHTS["assumed"][0] >= .4 > TABLE_HEIGHTS[0] - .15
+
+
+def test_the_table_window_follows_where_the_size_comes_from():
+    from app.services.space.layout import GUESSED_TABLE_HEIGHTS, TABLE_HEIGHTS
+
+    space_map = Rig({"cam-a": camera(height=1.3)})
+    service, s = fresh(space_map)
+    rebuild(service, s, space_map)
+    assert s.layout.table_heights == GUESSED_TABLE_HEIGHTS["assumed"]
+    service.set_camera_height("u", "cam-a", 1.3)
+    rebuild(service, s, space_map)
+    assert s.scale_kind == "measured" and s.layout.table_heights == TABLE_HEIGHTS
