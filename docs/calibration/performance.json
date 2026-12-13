@@ -1,0 +1,456 @@
+{
+  "schema": "recall.phase3.performance/1",
+  "baseline": {
+    "schema": "recall.stress/1",
+    "fixture": "synthetic 1920x1080 JPEG, analytic plane, no detections",
+    "sha": "45180f04b544ff299047649ff71d65fe23e8a403",
+    "reused": 0,
+    "started": "2026-12-12T23:39:35.009268+00:00",
+    "seconds": 20.001434749996406,
+    "period_s": 1.0,
+    "optimized": false,
+    "groups": 20,
+    "verified": 18,
+    "cpu_pct": 36.16173584748114,
+    "gpu_pct": null,
+    "high_water_mib": [
+      113.640625,
+      335.53125
+    ],
+    "peak_buffer_bytes": 390197,
+    "dropped": 4,
+    "input_bytes": 3166450,
+    "network_bytes": null,
+    "object_drift_m": null,
+    "outage_ticks": 2,
+    "recovered": true,
+    "errors": [],
+    "history_s_peak_mib_buffer_valid": [
+      [
+        0.54,
+        221.56,
+        0,
+        1
+      ],
+      [
+        9.47,
+        276.8,
+        0,
+        8
+      ],
+      [
+        19.41,
+        335.53,
+        0,
+        18
+      ]
+    ],
+    "median_ms": 386.4280835041427,
+    "p95_ms": 489.9795125045784,
+    "max_plane_error_m": 2.510542471401145e-05
+  },
+  "optimized": {
+    "schema": "recall.stress/1",
+    "fixture": "synthetic 1920x1080 JPEG, analytic plane, no detections",
+    "sha": "45180f04b544ff299047649ff71d65fe23e8a403",
+    "reused": 14,
+    "started": "2026-12-12T23:39:56.137138+00:00",
+    "seconds": 20.001763457999914,
+    "period_s": 1.0,
+    "optimized": true,
+    "groups": 20,
+    "verified": 4,
+    "cpu_pct": 9.419009498617418,
+    "gpu_pct": null,
+    "high_water_mib": [
+      113.421875,
+      234.265625
+    ],
+    "peak_buffer_bytes": 390197,
+    "dropped": 4,
+    "input_bytes": 3166450,
+    "network_bytes": null,
+    "object_drift_m": null,
+    "outage_ticks": 2,
+    "recovered": true,
+    "errors": [],
+    "history_s_peak_mib_buffer_valid": [
+      [
+        0.47,
+        231.95,
+        0,
+        1
+      ],
+      [
+        9.01,
+        234.27,
+        0,
+        2
+      ],
+      [
+        19.03,
+        234.27,
+        0,
+        4
+      ]
+    ],
+    "median_ms": 2.1141040015209,
+    "p95_ms": 472.5350652002817,
+    "max_plane_error_m": 2.510542471401145e-05
+  },
+  "endurance": {
+    "schema": "recall.stress/1",
+    "fixture": "synthetic 1920x1080 JPEG, analytic plane, no detections",
+    "started": "2026-12-12T22:56:25.000918+00:00",
+    "seconds": 1801.3022469159987,
+    "period_s": 3.0,
+    "optimized": false,
+    "groups": 527,
+    "verified": 524,
+    "cpu_pct": 15.223726860358942,
+    "gpu_pct": null,
+    "high_water_mib": [
+      111.984375,
+      396.734375
+    ],
+    "peak_buffer_bytes": 268636,
+    "dropped": 7,
+    "input_bytes": 85964113,
+    "network_bytes": null,
+    "object_drift_m": null,
+    "outage_ticks": 2,
+    "recovered": true,
+    "errors": [
+      [
+        495,
+        "Waiting for fresh frames from camera_a, camera_b, camera_c"
+      ]
+    ],
+    "history_s_peak_mib_buffer_valid": [
+      [
+        0.93,
+        225.97,
+        0,
+        1
+      ],
+      [
+        27.4,
+        243.67,
+        0,
+        8
+      ],
+      [
+        57.51,
+        243.67,
+        0,
+        18
+      ],
+      [
+        87.54,
+        243.67,
+        0,
+        28
+      ],
+      [
+        117.5,
+        281.05,
+        0,
+        38
+      ],
+      [
+        147.51,
+        396.73,
+        0,
+        48
+      ],
+      [
+        177.54,
+        396.73,
+        0,
+        58
+      ],
+      [
+        207.46,
+        396.73,
+        0,
+        68
+      ],
+      [
+        238.05,
+        396.73,
+        0,
+        78
+      ],
+      [
+        267.58,
+        396.73,
+        0,
+        88
+      ],
+      [
+        297.6,
+        396.73,
+        0,
+        98
+      ],
+      [
+        327.6,
+        396.73,
+        0,
+        108
+      ],
+      [
+        357.54,
+        396.73,
+        0,
+        118
+      ],
+      [
+        387.7,
+        396.73,
+        0,
+        128
+      ],
+      [
+        417.68,
+        396.73,
+        0,
+        138
+      ],
+      [
+        447.59,
+        396.73,
+        0,
+        148
+      ],
+      [
+        477.62,
+        396.73,
+        0,
+        158
+      ],
+      [
+        507.62,
+        396.73,
+        0,
+        168
+      ],
+      [
+        537.72,
+        396.73,
+        0,
+        178
+      ],
+      [
+        567.65,
+        396.73,
+        0,
+        188
+      ],
+      [
+        597.73,
+        396.73,
+        0,
+        198
+      ],
+      [
+        627.74,
+        396.73,
+        0,
+        208
+      ],
+      [
+        657.86,
+        396.73,
+        0,
+        218
+      ],
+      [
+        687.78,
+        396.73,
+        0,
+        228
+      ],
+      [
+        718.28,
+        396.73,
+        0,
+        238
+      ],
+      [
+        747.81,
+        396.73,
+        0,
+        248
+      ],
+      [
+        777.77,
+        396.73,
+        0,
+        258
+      ],
+      [
+        807.83,
+        396.73,
+        0,
+        268
+      ],
+      [
+        837.82,
+        396.73,
+        0,
+        278
+      ],
+      [
+        867.86,
+        396.73,
+        0,
+        288
+      ],
+      [
+        897.87,
+        396.73,
+        0,
+        298
+      ],
+      [
+        927.88,
+        396.73,
+        0,
+        308
+      ],
+      [
+        957.86,
+        396.73,
+        0,
+        318
+      ],
+      [
+        988.68,
+        396.73,
+        0,
+        328
+      ],
+      [
+        1018.86,
+        396.73,
+        0,
+        338
+      ],
+      [
+        1048.8,
+        396.73,
+        0,
+        348
+      ],
+      [
+        1078.88,
+        396.73,
+        0,
+        358
+      ],
+      [
+        1108.81,
+        396.73,
+        0,
+        368
+      ],
+      [
+        1138.82,
+        396.73,
+        0,
+        378
+      ],
+      [
+        1168.88,
+        396.73,
+        0,
+        388
+      ],
+      [
+        1198.93,
+        396.73,
+        0,
+        398
+      ],
+      [
+        1229.01,
+        396.73,
+        0,
+        408
+      ],
+      [
+        1258.96,
+        396.73,
+        0,
+        418
+      ],
+      [
+        1288.9,
+        396.73,
+        0,
+        428
+      ],
+      [
+        1319.02,
+        396.73,
+        0,
+        438
+      ],
+      [
+        1350.42,
+        396.73,
+        0,
+        448
+      ],
+      [
+        1501.08,
+        396.73,
+        0,
+        458
+      ],
+      [
+        1544.92,
+        396.73,
+        0,
+        468
+      ],
+      [
+        1585.6,
+        396.73,
+        0,
+        478
+      ],
+      [
+        1621.61,
+        396.73,
+        0,
+        488
+      ],
+      [
+        1689.86,
+        396.73,
+        0,
+        497
+      ],
+      [
+        1730.48,
+        396.73,
+        0,
+        507
+      ],
+      [
+        1770.9,
+        396.73,
+        0,
+        517
+      ]
+    ],
+    "median_ms": 468.04741700179875,
+    "p95_ms": 4678.207156150526,
+    "max_plane_error_m": 2.510542471401145e-05,
+    "sha_at_export": "45180f04b544ff299047649ff71d65fe23e8a403",
+    "sha": "3f07a3284e6c17b4ab7eddc570eb5b97f22c2603",
+    "provenance": "Process started with this revision plus the uncommitted original stress harness. That harness read git HEAD at export. Both revisions are retained here. Concurrent development and builds affected latency."
+  }
+}

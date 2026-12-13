@@ -163,7 +163,7 @@ class ItemRecognizer:
             logger.exception("Item recognition failed; keeping detector labels")
             return detections
         renamed = {
-            id(d): d.model_copy(update={"name": m.name, "confidence": max(d.confidence, round(m.score, 3))})
+            id(d): d.model_copy(update={"name": m.name, "identity_score": float(m.score), "confidence": max(d.confidence, round(m.score, 3))})
             for d, m in zip(targets, matches, strict=True)
             if m is not None
         }

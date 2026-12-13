@@ -80,6 +80,17 @@ class Settings(BaseSettings):
     # Live 3D model of the surroundings (Space page). Loads its models on first
     # use and runs only while the page is open.
     space_3d: bool = True
+    rig_reuse: bool = False
+    rig_verify_s: float = Field(default=4., ge=.5, le=10.)
+    rig_marker_free: bool = False
+    rig_multiview: bool = False
+    rig_capacity: int = Field(default=5, ge=1, le=12)
+    rig_buffer_mb: int = Field(default=48, ge=1, le=256)
+    rig_max_age_ms: int = Field(default=2500, ge=100, le=5000)
+    rig_sync: Literal["best", "synchronized", "strict"] = "best"
+    rig_excellent_ms: int = Field(default=50, gt=0)
+    rig_good_ms: int = Field(default=100, gt=0)
+    rig_degraded_ms: int = Field(default=200, gt=0)
     space_outlines: bool = True  # exact outlines: true sizes, angles and colors (39 MB model, ~0.1 s a picture)
     space_record_mode: Literal["handheld", "fixed"] = "handheld"
     space_record_rounds: int = Field(default=0, ge=0, le=60)
