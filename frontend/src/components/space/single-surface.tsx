@@ -24,7 +24,8 @@ function geometry(data: ArrayBuffer) {
 
 export function SingleSurface({ data }: { data: ArrayBuffer }) {
   const host = useRef<HTMLDivElement>(null);
-  const scene = useRef<{ update: (buffer: ArrayBuffer) => void; reset: () => void } | null>(null);
+  const scene = useRef<{ update: (buffer: ArrayBuffer) => void; reset: (side?: boolean) => void; toggle: (points: boolean) => void } | null>(null);
+  const [cloud, setCloud] = useState(false);
   const [failure, setFailure] = useState(false);
   useEffect(() => {
     const el = host.current!;
@@ -44,20 +45,23 @@ export function SingleSurface({ data }: { data: ArrayBuffer }) {
     const surface = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({
       vertexColors: true, side: THREE.DoubleSide,
     }));
-    world.add(surface);
+    const points = new THREE.Points(new THREE.BufferGeometry(),
+      new THREE.PointsMaterial({ vertexColors: true, size: 2, sizeAttenuation: false }));
+    points.visible = false;
+    world.add(surface, points);
     const draw = () => renderer.render(world, eye);
-    const reset = () => {
-      const bounds = surface.geometry.boundingSphere;
-      if (!bounds) return;
-      const distance = bounds.radius * 2.5 / Math.min(eye.aspect, 1);
-      controls.target.copy(bounds.center);
-      eye.position.copy(bounds.center).add(new THREE.Vector3(0, 0, Math.max(0.1, distance)));
+    const reset = (side = false) => {
+      // Median scene depth is normalized to one. Keep the original viewpoint
+      // stable across frames, even if far-away background points change.
+      controls.target.set(0, 0, -1);
+      eye.position.set(side ? 0.5 : 0, side ? 0.12 : 0, side ? 0.15 : 0);
       controls.update();
       draw();
     };
     const resize = () => {
       const w = el.clientWidth || 1, h = el.clientHeight || 1;
       eye.aspect = w / h;
+      eye.fov = Math.max(56, 2 * Math.atan(0.93 / eye.aspect) * 180 / Math.PI);
       eye.updateProjectionMatrix();
       renderer.setSize(w, h);
       draw();
@@ -66,17 +70,27 @@ export function SingleSurface({ data }: { data: ArrayBuffer }) {
     observer.observe(el);
     controls.addEventListener("change", draw);
     resize();
-    scene.current = { reset, update: buffer => {
+    scene.current = { reset, toggle: showPoints => {
+      points.visible = showPoints;
+      surface.visible = !showPoints;
+      draw();
+    }, update: buffer => {
       const initial = !surface.geometry.boundingSphere;
       const next = geometry(buffer);
       surface.geometry.dispose();
       surface.geometry = next;
+      points.geometry.dispose();
+      points.geometry = new THREE.BufferGeometry();
+      points.geometry.setAttribute("position", next.getAttribute("position"));
+      points.geometry.setAttribute("color", next.getAttribute("color"));
       if (initial) reset();
       else draw();
     }};
     return () => {
       observer.disconnect();
       controls.dispose();
+      points.geometry.dispose();
+      points.material.dispose();
       surface.material.dispose();
       surface.geometry.dispose();
       renderer.dispose();
@@ -91,6 +105,13 @@ export function SingleSurface({ data }: { data: ArrayBuffer }) {
   return <div className="relative">
     <div ref={host} className="h-[58dvh] min-h-64 overflow-hidden rounded-2xl" />
     {failure && <p role="alert">Unable to draw the surface. Check WebGL and reload.</p>}
-    <Button className="absolute right-3 top-3 bg-bar!" size="sm" onClick={() => scene.current?.reset()}>Reset view</Button>
+    <div className="absolute right-3 top-3 flex gap-1 rounded-2xl bg-bar p-1">
+      <Button size="sm" onClick={() => {
+        scene.current?.toggle(!cloud);
+        setCloud(!cloud);
+      }}>{cloud ? "Mesh" : "Point cloud"}</Button>
+      <Button size="sm" onClick={() => scene.current?.reset(true)}>Side view</Button>
+      <Button size="sm" onClick={() => scene.current?.reset()}>Reset view</Button>
+    </div>
   </div>;
 }

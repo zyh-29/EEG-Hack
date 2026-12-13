@@ -47,12 +47,14 @@ def signature(xyz, uv, size):
     return cv2.perspectiveTransform(quad[None], h)[0] / size
 
 
-def fit_lens(samples, size):
+def fit_lens(samples, size, *, preview=False):
     if len(samples) < MIN_VIEWS:
         raise ValueError("Collect 12 distinct ChArUco views.")
     obj, pixels = zip(*samples)
     extent = np.ptp(np.concatenate(pixels), axis=0) / size
-    if min(extent) < .65:
+    # A single-view preview can tolerate less edge coverage. Never publish
+    # this fit to a rig. All pose, uncertainty and residual checks still apply.
+    if min(extent) < (.50 if preview else .65):
         raise ValueError("Cover more of the image, including the edges.")
     rms, k, dist, rotations, translations, std, _, errors = cv2.calibrateCameraExtended(
         list(obj), list(pixels), tuple(size), None, None, flags=cv2.CALIB_FIX_K3)

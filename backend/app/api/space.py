@@ -101,20 +101,30 @@ async def calibration(command: RigCommand, user_id: UserId, space: Space, contai
 
         try:
             if action == "single":
+                from app.services.space.calibration import fit_lens
                 from app.services.space.single import reconstruct
 
                 camera = next((c for c in live if c.device_id == command.device_id), None)
                 if camera is None:
                     raise ValueError("Waiting for a fresh fixed Station frame.")
                 profile = draft.profiles.get(camera.device_id)
-                if not profile or not profile.get("lens"):
-                    raise ValueError("Calibrate this lens before reconstructing.")
+                preview = not (profile and profile.get("lens"))
+                if preview:
+                    samples = draft.samples.get(camera.device_id)
+                    if not command.allow_preview or not samples:
+                        raise ValueError("Calibrate this lens before reconstructing.")
+                    cfg, views, _ = samples
+                    # Request-local only. Do not alter draft.profiles or validated rigs.
+                    lens = await asyncio.to_thread(fit_lens, views, cfg["size"], preview=True)
+                    profile = dict(config=cfg, lens=lens)
                 if not space.enabled:
                     raise HTTPException(503, "Enable SPACE_3D and VISION_MODE=yolo_world.")
                 data = await reconstruct(space, camera, profile)
                 return Response(data, media_type="application/octet-stream", headers={
                     "Cache-Control": "private, no-store",
                     "X-Frame-Received": camera.source.received_at.isoformat(),
+                    "X-Lens-Mode": "preview" if preview else "calibrated",
+                    "X-Lens-RMS": str(profile["lens"]["rms_px"]),
                 })
             if action == "start":
                 if not space.enabled:

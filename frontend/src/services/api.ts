@@ -329,13 +329,16 @@ export const api = {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({action, ...args}),
   }),
   spaceState: () => request<SpaceState>("/api/space"),
-  singleSurface: async (environment_id: string, device_id: string, revision: number, signal: AbortSignal) => {
+  singleSurface: async (environment_id: string, device_id: string, revision: number, signal: AbortSignal, allow_preview = false) => {
     const res = await authFetch("/api/space/rig", {
       method: "POST", headers: { "Content-Type": "application/json" }, signal,
-      body: JSON.stringify({ action: "single", environment_id, device_id, revision }),
+      body: JSON.stringify({ action: "single", environment_id, device_id, revision, allow_preview }),
     });
     if (!res.ok) throw new ApiError(messageFrom(await res.json().catch(() => null), res.status), res.status);
-    return { data: await res.arrayBuffer(), received: res.headers.get("X-Frame-Received") };
+    return {
+      data: await res.arrayBuffer(), received: res.headers.get("X-Frame-Received"),
+      preview: res.headers.get("X-Lens-Mode") !== "calibrated", rms: res.headers.get("X-Lens-RMS"),
+    };
   },
   spaceSurface: async (): Promise<{ version: number; data: ArrayBuffer }> => {
     const res = await authFetch("/api/space/surface");

@@ -172,6 +172,7 @@ class ExperimentCommand(BaseModel):
 
 
 class RigCommand(BaseModel):
+    allow_preview: bool = False
     sync_mode: Literal["best", "synchronized", "strict"] | None = None
     revision: int | None = Field(default=None, ge=0)
     action: Literal["resume", "save", "discard", "restart", "status", "lens", "reset_lens", "single", "pose", "start", "handheld"]

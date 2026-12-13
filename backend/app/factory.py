@@ -94,7 +94,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["*"],
-        expose_headers=["X-Map-Version"],
+        expose_headers=["X-Map-Version", "X-Lens-Mode", "X-Lens-RMS", "X-Frame-Received"],
     )
 
     @app.exception_handler(RecallError)

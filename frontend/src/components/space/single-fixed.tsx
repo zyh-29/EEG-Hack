@@ -7,7 +7,7 @@ import { Maximize, ScanLine } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useRig } from "@/hooks/use-rig";
 import { LENS_VIEWS, roleLabel } from "@/lib/space/rig";
-import { api } from "@/services/api";
+import { api, ApiError } from "@/services/api";
 import { SingleSurface } from "./single-surface";
 
 const ENV = "solo";
@@ -25,15 +25,19 @@ export function SingleFixed() {
   const device = camera?.device;
   const revision = status?.revision;
   const lens = camera?.lens;
-  const ready = !!lens && !camera?.mismatch;
+  const count = camera?.samples ?? 0;
+  const preview = !lens && count >= LENS_VIEWS;
+  const ready = (!!lens || preview) && !camera?.mismatch && !status?.draft_error;
+  const [calibrating, setCalibrating] = useState(false);
+  const showBoard = !lens && (!ready || calibrating);
   const board = useRef<HTMLDivElement>(null);
-  const [surface, setSurface] = useState<{ data: ArrayBuffer; received: string | null }>();
+  const [surface, setSurface] = useState<Awaited<ReturnType<typeof api.singleSurface>>>();
   const [problem, setProblem] = useState("");
   const [live, setLive] = useState(false);
   const [loading, setLoading] = useState(false);
   const [shot, setShot] = useState(0);
   const [source, setSource] = useState<string>();
-  const active = !!device && device === source && ready;
+  const active = !!device && device === source && ready && !showBoard;
 
   useEffect(() => {
     if (!shot || !device || !active || revision == null) return;
@@ -47,21 +51,26 @@ export function SingleFixed() {
       }
       setLoading(true);
       try {
-        const next = await api.singleSurface(ENV, id, rev, ctrl.signal);
+        const next = await api.singleSurface(ENV, id, rev, ctrl.signal, preview);
         if (ctrl.signal.aborted) return;
         setSurface(next);
         setProblem("");
         if (live) timer = setTimeout(() => void build(id, rev), 2500);
         else setShot(0);
       } catch (e) {
-        if (!ctrl.signal.aborted) setProblem(e instanceof Error ? e.message : "Reconstruction failed.");
+        if (ctrl.signal.aborted) return;
+        setProblem(e instanceof Error ? e.message : "Reconstruction failed.");
+        const transient = !(e instanceof ApiError) || !e.status || e.status >= 500 ||
+          e.status === 409 || e.message.includes("fresh fixed Station");
+        if (live && transient) timer = setTimeout(() => void build(id, rev), 4000);
+        else { setLive(false); setShot(0); }
       } finally {
         if (!ctrl.signal.aborted) setLoading(false);
       }
     }
     void build(device, revision);
     return () => { clearTimeout(timer); ctrl.abort(); };
-  }, [device, active, revision, shot, live]);
+  }, [device, active, revision, shot, live, preview]);
 
   function start(continuous: boolean) {
     setProblem("");
@@ -76,11 +85,11 @@ export function SingleFixed() {
     setLoading(false);
   }
   async function capture() {
-    if (!device || busy || ready || camera?.mismatch) return;
+    if (!device || busy || lens || camera?.mismatch) return;
     const next = await run("lens", { device });
-    if (next?.cameras.some(c => c.lens) && document.fullscreenElement) await document.exitFullscreen();
+    if (next?.cameras.some(c => c.lens)) setCalibrating(false);
+    if (count + 1 >= LENS_VIEWS && document.fullscreenElement) await document.exitFullscreen();
   }
-  const count = camera?.samples ?? 0;
   const connection = !status ? "Checking Station…" : status.cameras.length > 1
     ? "Use only one Station in solo." : !camera ? "Waiting for a fresh frame from solo…"
     : roleLabel(camera.role) + " · " + camera.size.join(" × ");
@@ -96,7 +105,30 @@ export function SingleFixed() {
       Set Environment ID to <b className="text-fg">solo</b>, choose camera_a, check Part of a fixed rig and start watching.
       Stay in landscape. Keep the entire board in focus and hold still for two seconds before each capture.
     </p>}
-    {!ready && (!surface || !!camera) && !status?.draft_error && <div ref={board} className="flex flex-col items-center gap-2 rounded-2xl bg-white p-4 text-black fullscreen:justify-center fullscreen:rounded-none">
+    {ready && !showBoard && <section className="space-y-3 rounded-2xl bg-fill p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-1">
+          <p className="font-medium">{lens ? `Lens calibrated · ${lens.rms_px.toFixed(2)} px RMS`
+            : `Preview only · ${count} captures · Lens not validated`}</p>
+          <p className="text-sm text-muted">Fix your phone in place and point it at the scene.
+            {preview && " Edges may be distorted."}</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {live ? <Button onClick={pause}>Pause updates</Button> : <>
+            <Button disabled={busy} loading={loading && active} variant="primary" onClick={() => start(false)}>
+              {surface ? "Refresh 3D" : "Build 3D"}</Button>
+            <Button disabled={busy || (loading && active)} onClick={() => start(true)}>Live updates</Button>
+          </>}
+        </div>
+      </div>
+      {preview && <Button size="sm" disabled={live || (loading && active)} onClick={() => {
+        pause(); setCalibrating(true); setProblem("");
+      }}>Continue calibration</Button>}
+      <p role="status" className="text-sm text-muted">{loading && active ? "Building 3D…" :
+        live && active ? "Live · Updating while this tab is visible" : live ? "Waiting for the original camera…" : ""}</p>
+    </section>}
+    {ready && showBoard && <Button onClick={() => setCalibrating(false)}>Back to 3D preview</Button>}
+    {showBoard && (!surface || !!camera) && !status?.draft_error && <div ref={board} className="flex flex-col items-center gap-2 rounded-2xl bg-white p-4 text-black fullscreen:justify-center fullscreen:rounded-none">
       <div className="flex w-full flex-wrap items-center justify-center gap-3 text-sm">
         <b>{count} / {LENS_VIEWS}</b>
         <span>{camera ? poses[count] ?? "Vary the tilt and distance" : connection}</span>
@@ -114,31 +146,21 @@ export function SingleFixed() {
     {status?.draft_error && <div role="alert">{status.draft_error}
       <Button onClick={() => { if (confirm("Discard the expired solo draft?")) void run("discard"); }}>Discard expired draft</Button>
     </div>}
-    {ready && <div className="space-y-3 rounded-2xl bg-fill p-4">
-      <p className="text-sm font-medium">Lens calibrated · {lens.rms_px.toFixed(2)} px RMS</p>
-      <p className="text-sm">Mount your phone facing the scene. Keep it still. The screen board is no longer needed.</p>
-      <div className="flex flex-wrap gap-2">
-        {live ? <Button onClick={pause}>Pause updates</Button> : <>
-          <Button loading={loading && active} variant="primary" onClick={() => start(false)}>
-            {surface ? "Refresh 3D" : "Build 3D"}</Button>
-          <Button disabled={loading && active} onClick={() => start(true)}>Live updates</Button>
-        </>}
-      </div>
-    </div>}
     {surface && !active && <p className="text-warning">Updates paused. Showing the last surface from the previous camera frame.</p>}
-    {!ready && live && <Button onClick={pause}>Stop waiting for Station</Button>}
+    {!active && live && <Button onClick={pause}>Stop waiting for Station</Button>}
+    {preview && !showBoard && error && !surface && <p className="text-sm text-muted">Calibration · {error}</p>}
     {problem && <p role="alert" className="text-danger">{problem} {surface && "Showing the last successful view."}
       {live && <Button onClick={() => setShot(s => s + 1)}>Retry</Button>}</p>}
-    {surface && <>
+    {surface && !calibrating && <>
       <SingleSurface data={surface.data} />
-      <p className="text-sm text-muted">Last frame {surface.received && new Date(surface.received).toLocaleTimeString()} · Drag to orbit · Scroll or pinch to zoom</p>
+      <p className="text-sm text-muted">{surface.preview ? "Preview" : "Calibrated"} {surface.rms && `· ${Number(surface.rms).toFixed(3)} px RMS`} · Last frame {surface.received && new Date(surface.received).toLocaleTimeString()} · Drag to orbit · Scroll or pinch to zoom</p>
     </>}
     <p className="text-sm text-muted">Estimated depth in camera coordinates. Only visible surfaces are reconstructed.
       Each update replaces the previous mesh. No metric measurements or hidden sides.</p>
-    {device && (count > 0 || camera?.mismatch) && <Button variant="ghost" size="sm" disabled={busy || loading || live}
+    {device && (count > 0 || camera?.mismatch) && <Button variant="ghost" size="sm" disabled={busy || (loading && active) || live}
       onClick={() => {
         if (!confirm("Reset this phone’s solo lens and its captures?")) return;
-        pause(); setSurface(undefined); setProblem(""); void run("reset_lens", { device });
+        pause(); setCalibrating(false); setSurface(undefined); setProblem(""); void run("reset_lens", { device });
       }}>Recalibrate this lens</Button>}
   </div>;
 }
