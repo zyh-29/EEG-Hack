@@ -348,21 +348,43 @@ KNOWN_SIZES = {
 BOX_SLACK = 1.07
 
 
+LABEL_WEIGHT_CAP = 8  # sightings: one object always in view can't outvote the rest
+LABEL_OUTLIER = 0.4  # a kind whose size disagrees with the others by more is left out
+
+
 def scale_from_sizes(measured: list[tuple[str, float, float]]) -> tuple[float | None, int]:
     """(name, measured longest side in map units, confidence) -> meters per unit.
 
-    Weighted median of every object's vote, so one wrong label can't decide it
-    when there are several. Returns (scale or None, number of votes)."""
-    votes = [
-        (KNOWN_SIZES[name] * BOX_SLACK / size, conf)
-        for name, size, conf in measured
-        if name in KNOWN_SIZES and size > 1e-6
-    ]
-    if not votes:
+    Each kind of object first gives its own median, so a laptop that stays in
+    view all session counts as one witness, not hundreds. Kinds are then
+    weighted by how sure and how often they were seen (capped), a kind that
+    disagrees with the rest by more than 40% is left out (a 17-inch laptop, a
+    mislabelled box), and the weighted median of the others decides.
+    Returns (scale or None, number of sightings of known objects)."""
+    by_name: dict[str, list[tuple[float, float]]] = {}
+    for name, size, conf in measured:
+        if name in KNOWN_SIZES and size > 1e-6:
+            by_name.setdefault(name, []).append((KNOWN_SIZES[name] * BOX_SLACK / size, conf))
+    if not by_name:
         return None, 0
-    votes.sort()
-    weights = np.cumsum([c for _, c in votes])
-    return float(votes[int(np.searchsorted(weights, weights[-1] / 2))][0]), len(votes)
+    kinds = []
+    for votes in by_name.values():
+        values = np.array([v for v, _ in votes])
+        weight = min(len(votes), LABEL_WEIGHT_CAP) * float(np.mean([c for _, c in votes]))
+        kinds.append((float(np.median(values)), weight, len(votes)))
+
+    def weighted_median(items):
+        items = sorted(items)
+        weights = np.cumsum([w for _, w, _ in items])
+        return items[int(np.searchsorted(weights, weights[-1] / 2))][0]
+
+    middle = weighted_median(kinds)
+    if len(kinds) >= 3:
+        agreeing = [k for k in kinds if abs(k[0] / middle - 1) <= LABEL_OUTLIER]
+        if len(agreeing) >= 2:
+            kinds = agreeing
+            middle = weighted_median(kinds)
+    return float(middle), sum(len(v) for v in by_name.values())
 
 
 # --- floor ----------------------------------------------------------------------------

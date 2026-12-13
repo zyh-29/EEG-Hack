@@ -53,10 +53,14 @@ from app.services.space.geometry import (
     upright_rotation,
 )
 from app.services.space.geometry_model import GeometryModel, View
-from app.services.space.handheld_frame import TYPICAL_CAMERA_HEIGHT, SteadyUp, better, scale_from_height, steady_scale
+from app.services.space.handheld_frame import (
+    TYPICAL_CAMERA_HEIGHT, SteadyUp, better, scale_from_height, steady_scale, unplaced_hint,
+)
 from app.services.space.look import FRONT_PAINTED, TOP_PAINTED, encode, hex_color, main_color, paint_front, paint_top, surface_color
-from app.services.space.layout import GUESSED_TABLE_HEIGHTS, TABLE_HEIGHTS, Layout, Slab, arrange
-from app.services.space.mapper import CameraImage, SpaceMap, Surface
+from app.services.space.layout import (
+    GUESSED_TABLE_HEIGHTS, GUESSED_WALL_TOPS, MIN_WALL_TOP, TABLE_HEIGHTS, Layout, Slab, arrange,
+)
+from app.services.space.mapper import MAX_ALIGN_ERROR, CameraImage, SpaceMap, Surface
 from app.services.space.objects import (
     FURNITURE,
     Sighting,
@@ -702,6 +706,9 @@ class SpaceService:
             camera.alignment_error = space_map.alignment.get(camera.device_id)
             camera.tracking = any(t.visible and camera.device_id in t.cameras for t in tracker.tracks)
             camera.triangles = s.triangles.get(camera.device_id, 0)
+            if not s.environment and not camera.placed:
+                image = next(c.image for c in live if c.device_id == camera.device_id)
+                camera.hint = unplaced_hint(image, camera.alignment_error, MAX_ALIGN_ERROR, len(live) - 1)
         if detected is not None:
             found = {c.device_id: x for c, x in zip(seen_live, detected[1], strict=True)}
             self._record_round(s, live, [found.get(c.device_id, []) for c in live], cameras, result.placed, tracks)
@@ -865,6 +872,7 @@ class SpaceService:
         s.triangles = getattr(space_map, "triangles_by_device", {}).copy()
         if not s.environment:
             layout.table_heights = GUESSED_TABLE_HEIGHTS.get(s.scale_kind or "assumed", TABLE_HEIGHTS)
+            layout.wall_top = GUESSED_WALL_TOPS.get(s.scale_kind or "assumed", MIN_WALL_TOP)
         layout.update(placed, tracker.tracks)
         cameras = np.array([s.frame.points(p[:3, 3]) for p in poses])
         s.coverage = _coverage_out(coverage.measure(placed, cameras, layout))

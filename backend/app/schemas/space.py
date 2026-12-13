@@ -46,6 +46,7 @@ class SpaceCamera(BaseModel):
     pose_error_px: float | None = None
     triangles: int = 0
     tracking: bool = False
+    hint: str | None = Field(default=None, description="Automatic mode: why it isn't placed, and what to do")
 
 
 class SpaceObject(BaseModel):

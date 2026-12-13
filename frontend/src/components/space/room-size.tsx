@@ -4,6 +4,7 @@ import { useState } from "react";
 import { api } from "@/services/api";
 import { cameraName } from "@/lib/place";
 import { Button } from "@/components/ui/button";
+import { rememberHeight } from "@/hooks/use-camera-heights";
 import type { SpaceCamera, SpaceState } from "@/types";
 
 /** Automatic mode, in Advanced: give the room its true size from how high the
@@ -22,6 +23,7 @@ export function RoomSize({ state }: { state: SpaceState }) {
     setError("");
     try {
       await api.setCameraHeight(deviceId, value);
+      rememberHeight(deviceId, value); // the backend forgets them when it restarts
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not save the height");
     } finally {
@@ -40,7 +42,8 @@ export function RoomSize({ state }: { state: SpaceState }) {
               ? `Estimated from ${state.scale_references} sightings of things with a known size.`
               : "A guess: each phone is taken to be about 1.3 m above the floor."}{" "}
           Each phone below shows the height the model gives it now. If one looks wrong, enter its real height (floor to
-          lens, a tape or a good estimate). Phones with a height should stay put and see some of the floor.
+          lens, a tape or a good estimate). Phones with a height should stay put and see some of the floor. This browser
+          remembers the heights and sends them again after a restart.
         </p>
         {measured.size > 0 && state.scale_source !== "measured" && (
           <p className="text-warning">Waiting for a phone with a height to be placed with the floor in view.</p>

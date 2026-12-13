@@ -33,6 +33,8 @@ MERGE_WALLS = 0.55  # parallel surfaces closer than this are one wall seen twice
 MIN_WALL_LENGTH = 1.4
 MIN_WALL_AREA = 0.6
 MIN_WALL_TOP = 1.45  # lower things are furniture
+# Automatic mode with an estimated size: a real wall can read a little short.
+GUESSED_WALL_TOPS = {"objects": 1.3, "assumed": 1.2}
 MAX_GAP = 1.0  # a hole in a wall this wide is an unseen part, not a door
 CORNER_REACH = 0.9  # walls that nearly meet are joined
 TABLE_HEIGHTS = (0.5, 1.05)
@@ -81,6 +83,7 @@ class Layout:
     floor: tuple[np.ndarray, np.ndarray] | None = None  # lo, hi (room axes)
     fixed: bool = False
     table_heights: tuple[float, float] = TABLE_HEIGHTS  # where tabletops are looked for (m)
+    wall_top: float = MIN_WALL_TOP  # a wall reaches at least this high (m)
     nudges: dict[int, np.ndarray] = field(default_factory=dict)  # track id -> move that made room for it
     patches: np.ndarray = field(default_factory=lambda: np.empty((0, 3)))  # middles of all level surface, seen from any camera
     patch_areas: np.ndarray = field(default_factory=lambda: np.empty(0))
@@ -120,7 +123,7 @@ class Layout:
             self.heading = 0.0
         xz = self.to_room(centers[:, [0, 2]])
         n = self.to_room(normals[:, [0, 2]])
-        walls = join_corners(find_walls(xz[upright], centers[upright, 1], n[upright], areas[upright]))
+        walls = join_corners(find_walls(xz[upright], centers[upright, 1], n[upright], areas[upright], self.wall_top))
         self.walls = self._carry(self.walls, walls, same_wall, ease_wall)
         level = np.abs(normals[:, 1]) > LEVEL
         big = level & (areas > 1e-6)
@@ -182,7 +185,7 @@ def room_heading(normals: np.ndarray, areas: np.ndarray) -> float | None:
     return float(peak + np.average(off[near], weights=areas[near]))
 
 
-def find_walls(xz: np.ndarray, y: np.ndarray, n: np.ndarray, areas: np.ndarray) -> list[Wall]:
+def find_walls(xz: np.ndarray, y: np.ndarray, n: np.ndarray, areas: np.ndarray, min_top: float = MIN_WALL_TOP) -> list[Wall]:
     out: list[Wall] = []
     for axis in (0, 1):
         facing = np.abs(n[:, axis]) > ALIGNED
@@ -204,7 +207,7 @@ def find_walls(xz: np.ndarray, y: np.ndarray, n: np.ndarray, areas: np.ndarray) 
                 if hi_ - lo_ < MIN_WALL_LENGTH or area < MIN_WALL_AREA:
                     continue
                 bottom, top = np.percentile(h[part], [5, 95])
-                if top < MIN_WALL_TOP or top - bottom < 0.5:
+                if top < min_top or top - bottom < 0.5:
                     continue
                 out.append(Wall(axis, offset, lo_, hi_, area))
             at, along, h, a = at[~mine], along[~mine], h[~mine], a[~mine]

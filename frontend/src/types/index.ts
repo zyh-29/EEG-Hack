@@ -402,6 +402,8 @@ export interface SpaceCamera {
   pose_error_px?: number | null;
   triangles?: number;
   tracking?: boolean;
+  /** Automatic mode: why it isn't placed, and what to do about it. */
+  hint?: string | null;
   device_id: string;
   name: string | null;
   location_name: string | null;
