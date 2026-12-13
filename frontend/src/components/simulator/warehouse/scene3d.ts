@@ -31,6 +31,7 @@ import {
   type TruckModel,
 } from "./models3d";
 import { fitNear } from "../depth";
+import { FreeMove } from "../shared/free-move";
 import { Kit } from "./kit3d";
 import { binSlot, buildRacks, P_HEIGHT, R_HEIGHT, rackBox, wx, wz, type RackScene, type Slot } from "./racks3d";
 import { readPalette, type Palette } from "./render";
@@ -205,6 +206,7 @@ export class Warehouse3D {
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(FOV, 1, NEAR, FAR);
   private controls: OrbitControls;
+  readonly free: FreeMove;
   private labelHost: HTMLDivElement;
   private labels: Labels;
   private observer: ResizeObserver;
@@ -300,6 +302,14 @@ export class Warehouse3D {
     this.controls.screenSpacePanning = false;
     this.controls.addEventListener("start", this.onStart);
     this.preset("iso", true);
+    this.free = new FreeMove(this.camera, this.controls, {
+      speed: 6,
+      center: () => new THREE.Vector3(0, 2, 0),
+      radius: () => Math.hypot(FLOOR_W, FLOOR_H) / 2,
+      floor: 0.6,
+      onTake: this.onStart,
+      onOff: () => this.preset("iso"),
+    });
     this.views = new ExtraViews(this.renderer, this.scene, {
       fov: FOV,
       near: NEAR,
@@ -343,6 +353,7 @@ export class Warehouse3D {
     this.renderer.domElement.removeEventListener("pointerdown", this.onDown);
     this.renderer.domElement.removeEventListener("pointerup", this.onUp);
     this.controls.removeEventListener("start", this.onStart);
+    this.free.dispose();
     this.controls.dispose();
     this.labels.clear();
     disposeTree(this.scene);
@@ -531,12 +542,16 @@ export class Warehouse3D {
       this.controls.target.lerp(this.flight.target, k);
       if (this.camera.position.distanceTo(this.flight.pos) < 0.05 && this.controls.target.distanceTo(this.flight.target) < 0.05) this.flight = null;
     }
-    const t = this.controls.target;
-    t.x = THREE.MathUtils.clamp(t.x, -FLOOR_W / 2 - 4, FLOOR_W / 2 + 4);
-    t.z = THREE.MathUtils.clamp(t.z, -FLOOR_H / 2 - 8, FLOOR_H / 2 + 8);
-    t.y = THREE.MathUtils.clamp(t.y, 0, 6);
+    if (!this.free.active) {
+      const t = this.controls.target;
+      t.x = THREE.MathUtils.clamp(t.x, -FLOOR_W / 2 - 4, FLOOR_W / 2 + 4);
+      t.z = THREE.MathUtils.clamp(t.z, -FLOOR_H / 2 - 8, FLOOR_H / 2 + 8);
+      t.y = THREE.MathUtils.clamp(t.y, 0, 6);
+    }
+    this.free.update();
     this.controls.update();
-    fitNear(this.camera, this.controls.target, 0.3);
+    this.free.limit();
+    fitNear(this.camera, this.free.depthTarget(), 0.3);
   }
 
   private placeLabels(s: SimState) {

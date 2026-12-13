@@ -70,6 +70,7 @@ import {
 } from "./panels";
 import { AngleCountPicker, AngleGrid, type AngleCount, type AngleOption } from "../shared/angles";
 import { FitBox, FullscreenButton, SimFrame } from "../shared/sim-frame";
+import { FreeMoveKeys, FreeMoveOverlay } from "../shared/free-move-overlay";
 import { ColourKey, OptionRow, OptionsMenu, OptionSwitch } from "../shared/options-menu";
 import { useFullscreen } from "../shared/use-fullscreen";
 import { StoreScene3D, type Preset } from "./render3d";
@@ -133,6 +134,21 @@ function normRect(d: { x0: number; y0: number; x1: number; y1: number }) {
   return { x, y, w: Math.abs(d.x1 - d.x0) + 1, h: Math.abs(d.y1 - d.y0) + 1 };
 }
 
+/** The aisle someone is in, or the nearest one when they're out in the open. */
+function whereIs(layout: StoreLayout, p: { x: number; y: number; aisle: number }): string | null {
+  if (p.aisle >= 0) return `Aisle ${aisleCode(layout, p.aisle)}`;
+  let best: number | null = null;
+  let bd = Infinity;
+  for (const sh of layout.shelves) {
+    const d = Math.hypot(Math.max(sh.x - p.x, 0, p.x - sh.x - sh.w), Math.max(sh.y - p.y, 0, p.y - sh.y - sh.h));
+    if (d < bd) {
+      bd = d;
+      best = sh.aisle;
+    }
+  }
+  return best === null ? null : `near Aisle ${aisleCode(layout, best)}`;
+}
+
 export function StoreSimulator() {
   use(browser("The store layout is saved in this browser."));
 
@@ -145,6 +161,7 @@ export function StoreSimulator() {
   const [target, setTarget] = useState(14);
   const [heat, setHeat] = useState(false);
   const [detections, setDetections] = useState(true);
+  const [free, setFree] = useState(false);
   const [cones, setCones] = useState(true);
   const [incidents, setIncidents] = useState(true);
   const [muted, setMuted] = useState(false);
@@ -166,13 +183,34 @@ export function StoreSimulator() {
 
   const { full, enter, exit } = useFullscreen();
   const [angleCount, setAngleCount] = useState<AngleCount>("1");
-  const [angles, setAngles] = useState<string[]>(["flagged", "cam:c3", "iso"]);
+  // Other angles on the store; nobody is followed until a camera flags them.
+  const [angles, setAngles] = useState<string[]>(["iso", "cam:c3", "front"]);
   /** Flagged shopper still in the store, or null. Only a camera detection flags anyone. */
   const [flaggedId, setFlaggedId] = useState<number | null>(null);
+  /** Where the flagged shopper is now, e.g. "Aisle B1". */
+  const [flaggedAisle, setFlaggedAisle] = useState<string | null>(null);
+  /**
+   * An alert took the extra views over: a quick replay of what happened next to a
+   * live follow, then more follow angles. The views go back when the alert closes.
+   */
+  const [incident, setIncident] = useState<{ phase: "replay" | "follow"; place: string; camera: string; saved: string[] } | null>(null);
   const alarmOpen = alerts.some((a) => a.status === "active");
+  const where = flaggedAisle ? ` · ${flaggedAisle}` : "";
   const angleOptions = useMemo<AngleOption[]>(
     () => [
-      { value: "flagged", label: flaggedId !== null ? `Flagged shopper #${flaggedId}` : alarmOpen ? "Flagged shopper gone · following another" : "No one flagged · following a shopper" },
+      { value: "flagged", label: flaggedId !== null ? `Following #${flaggedId}${where}` : alarmOpen ? "Flagged shopper left · overview" : "No one flagged · overview" },
+      ...(flaggedId !== null
+        ? [
+            { value: "flagged:side", label: `Following #${flaggedId} · side${where}` },
+            { value: "flagged:front", label: `Following #${flaggedId} · ahead${where}` },
+          ]
+        : []),
+      ...(incident?.phase === "replay"
+        ? [
+            { value: "replay:cam", label: `Replay · ${incident.place} · ${incident.camera} camera` },
+            { value: "replay:near", label: `Replay up close · ${incident.place}` },
+          ]
+        : []),
       { value: "overview", label: "Overview" },
       { value: "iso", label: "Isometric" },
       { value: "back", label: "From the back" },
@@ -180,7 +218,7 @@ export function StoreSimulator() {
       { value: "follow", label: "Follow a shopper" },
       ...layout.cameras.map((c) => ({ value: `cam:${c.id}`, label: `${c.name} camera`, group: "Cameras" })),
     ],
-    [layout.cameras, flaggedId, alarmOpen],
+    [layout.cameras, flaggedId, alarmOpen, where, incident],
   );
   // A camera that was deleted can't be looked through any more.
   const shownAngles = angles.map((a) => (angleOptions.some((o) => o.value === a) ? a : layout.cameras[0] ? `cam:${layout.cameras[0].id}` : "overview"));
@@ -225,7 +263,11 @@ export function StoreSimulator() {
   );
 
   const show3d = viewKind === "3d" && mode === "run" && !no3d;
-  const flaggedInPane = shownAngles.slice(0, Number(angleCount) - 1).includes("flagged");
+  const flaggedInPane = shownAngles.slice(0, Number(angleCount) - 1).some((a) => a.startsWith("flagged"));
+  const multiRef = useRef({ count: angleCount, show3d: false, angles, incident, alarmOpen });
+  useEffect(() => {
+    multiRef.current = { count: angleCount, show3d, angles, incident, alarmOpen };
+  });
   const viewRef = useRef<View>({
     layout,
     mode,
@@ -289,6 +331,15 @@ export function StoreSimulator() {
         url = undefined;
       }
       setAlerts((list) => [...list, { ev, aisleCode: aisleCode(layout, ev.aisle), place: aislePlace(layout, ev.aisle), status: "active", snapshot: url, trail: [...ev.trail] }]);
+      // Several views: replay it on some, follow the person on another.
+      const m = multiRef.current;
+      if (m.show3d && m.count !== "1" && sceneRef.current) {
+        sceneRef.current.startReplay(ev);
+        const saved = m.incident?.saved ?? m.angles;
+        setIncident({ phase: "replay", place: `Aisle ${aisleCode(layout, ev.aisle)}`, camera: ev.cameraName, saved });
+        // Two views: the main one follows (it flies to the person by itself), the other replays.
+        setAngles(m.count === "2" ? ["replay:cam", ...saved.slice(1)] : ["flagged", "replay:cam", "replay:near"]);
+      }
       setNotice(null);
       setFocusId(null);
     };
@@ -332,7 +383,22 @@ export function StoreSimulator() {
       // The sim adds to an event's trail while the person is in the store.
       setAlerts((list) => (list.some((a) => a.trail.length !== a.ev.trail.length) ? list.map((a) => (a.trail.length !== a.ev.trail.length ? { ...a, trail: [...a.ev.trail] } : a)) : list));
       const stock = sim.stockRecord();
-      setFlaggedId(sceneRef.current?.flaggedId ?? null);
+      const fid = sceneRef.current?.flaggedId ?? null;
+      setFlaggedId(fid);
+      const fs = fid !== null ? sim.shoppers.find((x) => x.id === fid) : undefined;
+      setFlaggedAisle(fs ? whereIs(sim.layout, fs) : null);
+      const m = multiRef.current;
+      if (m.incident && !m.alarmOpen) {
+        // Acknowledged or dismissed: the views go back to how they were.
+        sceneRef.current?.stopReplay();
+        setIncident(null);
+        setAngles(m.incident.saved);
+      } else if (m.incident?.phase === "replay" && (sceneRef.current?.replayProgress ?? 1) >= 1) {
+        // Replay over: follow from other sides instead.
+        sceneRef.current?.stopReplay();
+        setIncident({ ...m.incident, phase: "follow" });
+        setAngles(m.count === "2" ? ["flagged:side", ...m.incident.saved.slice(1)] : ["flagged", "flagged:side", "flagged:front"]);
+      }
       setTracking(sim.trackingCameras().length);
       setStats({
         time: sim.time,
@@ -838,6 +904,8 @@ export function StoreSimulator() {
                     />
                     <span className="w-5 text-right text-subtle tabular-nums">{target}</span>
                   </OptionRow>
+                  {show3d && <OptionSwitch label="Free move" on={free} onChange={setFree} />}
+                  {show3d && free && <FreeMoveKeys />}
                   <OptionSwitch label="Heatmap" on={heat} onChange={setHeat} />
                   <OptionSwitch label="Detections" on={detections} onChange={setDetections} />
                   <OptionSwitch label="Camera views" on={cones} onChange={setCones} />
@@ -908,7 +976,12 @@ export function StoreSimulator() {
               count={angleCount}
               options={angleOptions}
               angles={shownAngles}
-              onAngle={(i, v) => setAngles(shownAngles.map((a, n) => (n === i ? v : a)))}
+              onAngle={(i, v) => {
+                // Picked by hand: the views are the viewer's again.
+                setAngles(shownAngles.map((a, n) => (n === i ? v : a)));
+                sceneRef.current?.stopReplay();
+                setIncident(null);
+              }}
               views={() => sceneRef.current?.extra ?? null}
             >
             <div ref={host3dRef} className="absolute inset-0" role="img" aria-label="3D view of the simulated store with shoppers and camera views" />
@@ -933,6 +1006,13 @@ export function StoreSimulator() {
                 </button>
               ))}
             </div>
+            {incident && angleCount === "2" && flaggedId !== null && (
+              <p className="pointer-events-none absolute bottom-12 left-2 z-30 rounded-full bg-danger px-3 py-1.5 text-xs font-semibold text-white shadow">
+                Following #{flaggedId}
+                {where}
+              </p>
+            )}
+            {show3d && free && <FreeMoveOverlay get={() => sceneRef.current?.free ?? null} compact={angleCount !== "1"} />}
             </AngleGrid>
           </div>
           <FitBox full={full} ratio={layout.w / layout.h} className={cn(full && "min-h-0 flex-1", show3d && "hidden")}>

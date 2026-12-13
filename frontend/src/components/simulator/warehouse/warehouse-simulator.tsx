@@ -25,6 +25,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { Spinner } from "@/components/ui/spinner";
 import { AngleCountPicker, AngleGrid, type AngleCount, type AngleOption } from "../shared/angles";
 import { FitBox, FullscreenButton, SimFrame } from "../shared/sim-frame";
+import { FreeMoveKeys, FreeMoveOverlay } from "../shared/free-move-overlay";
 import { ColourKey, OptionsMenu, OptionSwitch } from "../shared/options-menu";
 import { useFullscreen } from "../shared/use-fullscreen";
 import { WarehouseEngine, type ItemView, type Snapshot, type Tool } from "./engine";
@@ -46,6 +47,7 @@ export function WarehouseSimulator() {
   const [tab, setTab] = useState<Tab>("locate");
   const { full, enter, exit } = useFullscreen();
   const [count, setCount] = useState<AngleCount>("1");
+  const [free, setFree] = useState(false);
   const [angles, setAngles] = useState(FALLBACK_ANGLES);
 
   useEffect(() => engine.start(), [engine]);
@@ -129,6 +131,8 @@ export function WarehouseSimulator() {
       {show3d && snap?.webgl !== false && <AngleCountPicker value={count} onChange={setCount} />}
       {!drawing && snap && (
         <OptionsMenu>
+          {show3d && <OptionSwitch label="Free move" on={free} onChange={setFree} />}
+          {show3d && free && <FreeMoveKeys />}
           <OptionSwitch label="Camera views" on={snap.showCones} onChange={(on) => engine.setShowCones(on)} />
           <OptionSwitch label="People no camera sees" on={snap.showHidden} onChange={(on) => engine.setShowHidden(on)} />
           <ColourKey
@@ -169,6 +173,7 @@ export function WarehouseSimulator() {
                 <ViewButton onClick={() => engine.preset("iso")}>Isometric</ViewButton>
               </div>
             )}
+            {show3d && free && <FreeMoveOverlay get={engine.freeMove} compact={count !== "1"} />}
           </AngleGrid>
           {!snap && (
             <div className="absolute inset-0 flex items-center justify-center">
