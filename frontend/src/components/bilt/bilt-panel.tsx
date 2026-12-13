@@ -37,7 +37,7 @@ function cardLine(s: BiltStatus): { tone: "success" | "warning" | "neutral"; tex
   if (s.free_until && s.free_source === "bilt_card") {
     return { tone: "success", text: `Bilt Card confirmed. Home and Business are free until ${formatDay(s.free_until)}.` };
   }
-  if (s.card.has_card === false) return { tone: "neutral", text: "Bilt found no Bilt Card on this account, so plans are at the normal price." };
+  if (s.card.has_card === false) return { tone: "neutral", text: "No Bilt Card found." };
   if (s.card.has_card === null && s.card.checked_at) return { tone: "warning", text: "Bilt couldn't confirm a card just now. Try the check again." };
   if (s.free_until) return { tone: "success", text: `Free until ${formatDay(s.free_until)} (grace period after your last card check).` };
   return { tone: "neutral", text: "Sign in with Bilt. If you have a Bilt Card, Home and Business are free." };
@@ -205,7 +205,7 @@ export function BiltPanel({
           )}
         </p>
       ) : (
-        status.card.evidence && (
+        status.card.evidence && status.card.has_card !== false && (
           <p className="text-xs text-subtle">
             What Bilt said{status.card.tool ? ` (${status.card.tool})` : ""}: {status.card.evidence}
           </p>
@@ -225,7 +225,7 @@ export function BiltPanel({
         </div>
       )}
 
-      {(demo || (member && (member.points || member.home || member.offers))) && (
+      {(demo || (status.card.has_card === true && member && (member.points || member.home || member.offers))) && (
         <div className="grid gap-2 sm:grid-cols-3">
           <MemberPart label="Points" part={member?.points} demo={demo} />
           <MemberPart label="Your home" part={member?.home} demo={demo} />
