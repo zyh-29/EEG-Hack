@@ -6,7 +6,6 @@ import Link from "next/link";
 import {
   Box,
   Cctv,
-  Flame,
   Footprints,
   Map as MapIcon,
   Mountain,
@@ -15,13 +14,10 @@ import {
   PenLine,
   Play,
   RotateCcw,
-  ScanSearch,
   Search,
   ShieldAlert,
   Square,
   Tablet,
-  Volume2,
-  VolumeX,
 } from "lucide-react";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
@@ -60,7 +56,6 @@ import {
 } from "./render";
 import {
   AislesCard,
-  AccountNote,
   AlarmBanner,
   AlertLog,
   CameraEditor,
@@ -75,6 +70,7 @@ import {
 } from "./panels";
 import { AngleCountPicker, AngleGrid, type AngleCount, type AngleOption } from "../shared/angles";
 import { FitBox, FullscreenButton, SimFrame } from "../shared/sim-frame";
+import { ColourKey, OptionRow, OptionsMenu, OptionSwitch } from "../shared/options-menu";
 import { useFullscreen } from "../shared/use-fullscreen";
 import { StoreScene3D, type Preset } from "./render3d";
 import { searchProducts } from "./search";
@@ -158,6 +154,7 @@ export function StoreSimulator() {
   const [selected, setSelected] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>("select");
   const [hover, setHover] = useState<Hover | null>(null);
+  const [panelOpen, setPanelOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [foundId, setFoundId] = useState<string | null>(null);
@@ -194,7 +191,6 @@ export function StoreSimulator() {
   const sirenRef = useRef<Siren | null>(null);
   const dragRef = useRef<Drag | null>(null);
   const cellRef = useRef(20);
-  const snapshotsRef = useRef(new Map<number, HTMLCanvasElement>());
   const onAlertRef = useRef<(e: ConcealmentEvent, snap: HTMLCanvasElement | null) => void>(() => undefined);
 
   const flagged = useMemo(
@@ -284,7 +280,6 @@ export function StoreSimulator() {
   // New alerts from the simulation.
   useEffect(() => {
     onAlertRef.current = (ev, snap) => {
-      if (snap) snapshotsRef.current.set(ev.id, snap);
       let url: string | undefined;
       try {
         url = snap?.toDataURL("image/png");
@@ -490,30 +485,6 @@ export function StoreSimulator() {
       const f = v.focus;
       if (f && v.mode === "run") {
         drawAlertMarker(ctx, f.x, f.y, cell, theme, now / 1000);
-        const snap = snapshotsRef.current.get(f.id);
-        if (snap) {
-          const iw = Math.min(260, cssW * 0.36);
-          const ih = (iw * 3) / 4;
-          const ix = cssW - iw - 10;
-          const iy = 10;
-          ctx.save();
-          ctx.strokeStyle = theme.danger;
-          ctx.lineWidth = 1.5;
-          ctx.setLineDash([5, 4]);
-          ctx.beginPath();
-          ctx.moveTo(f.x * cell, f.y * cell);
-          ctx.lineTo(ix + iw / 2, iy + ih);
-          ctx.stroke();
-          ctx.restore();
-          ctx.fillStyle = theme.danger;
-          ctx.fillRect(ix - 3, iy - 3, iw + 6, ih + 22);
-          ctx.drawImage(snap, ix, iy, iw, ih);
-          ctx.fillStyle = "#fff";
-          ctx.font = "700 11px -apple-system, system-ui, sans-serif";
-          ctx.textBaseline = "middle";
-          ctx.textAlign = "left";
-          ctx.fillText(`SNAPSHOT · person #${f.shopperId} · Aisle ${aisleCode(v.layout, f.aisle)}`, ix + 4, iy + ih + 9);
-        }
       }
     };
 
@@ -733,11 +704,8 @@ export function StoreSimulator() {
     const s = sim.shoppers.find((x) => x.id === id);
     const t = s?.plan[0];
     const info = t && t.kind === "conceal" ? sim.products.get(t.productId) : null;
-    setNotice(
-      info
-        ? `Staged: person #${id} (backpack) is walking in and heading for ${aislePlace(layout, info.aisle)}. Watch the camera boxes.`
-        : "Couldn't stage one: no camera covers a stocked shelf.",
-    );
+    // Who it is stays quiet until a camera sees something.
+    setNotice(info ? null : "No camera covers a stocked shelf.");
   };
   const setStatus = (id: number, status: Alert["status"]) => {
     setAlerts((list) => list.map((a) => (a.ev.id === id ? { ...a, status } : a)));
@@ -751,24 +719,12 @@ export function StoreSimulator() {
   const hoverShelf = hover?.shelfId ? layout.shelves.find((s) => s.id === hover.shelfId) : null;
   const hoverCamera = hover?.cameraId ? layout.cameras.find((c) => c.id === hover.cameraId) : null;
 
-  const toggle = (on: boolean, set: (v: boolean) => void, label: string, icon: ReactNode) => (
-    <button
-      type="button"
-      aria-pressed={on}
-      onClick={() => set(!on)}
-      className={cn(
-        "pressable inline-flex min-h-9 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium",
-        on ? "bg-accent/12 text-accent" : "bg-fill text-muted hover:text-fg",
-      )}
-    >
-      {icon}
-      {label}
-    </button>
-  );
 
-  const noted = mode === "run" ? alerts.find((a) => a.status === "active" && a.ev === focus) : undefined;
-  // The note sits at the bottom of the view that follows the person (or of the only view).
-  const notePane = angleCount === "4" ? shownAngles.indexOf("flagged") + 1 : 3;
+  /** The alert log has the whole account; the banner only says where. */
+  const showLog = () => {
+    setPanelOpen(true);
+    setTimeout(() => document.getElementById("alert-log")?.scrollIntoView({ behavior: "smooth", block: "center" }), 50);
+  };
 
   const viewControls = (
     <>
@@ -804,19 +760,15 @@ export function StoreSimulator() {
     <>
       <PageHeader
         title="Store simulator"
-        description="Demo Superstore, a simulated big-box store running live in your browser: shoppers, CCTV coverage, aisle traffic, stock and concealment alerts. Nothing here is a real camera."
         back={{ href: "/simulator", label: "Simulator" }}
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            {viewControls}
-            <Link
-              href="/simulator/store/kiosk"
-              target="_blank"
-              className="pressable inline-flex min-h-9 items-center gap-1.5 rounded-full bg-fill px-4 text-xs font-medium text-fg"
-            >
-              <Tablet className="size-3.5" /> Kiosk
-            </Link>
-          </div>
+          <Link
+            href="/simulator/store/kiosk"
+            target="_blank"
+            className="pressable inline-flex min-h-9 items-center gap-1.5 rounded-full bg-fill px-4 text-xs font-medium text-fg"
+          >
+            <Tablet className="size-3.5" /> Kiosk
+          </Link>
         }
       />
 
@@ -825,16 +777,18 @@ export function StoreSimulator() {
           <AlarmBanner
             alerts={alerts}
             muted={muted}
-            soundBlocked={!soundReady}
             onAck={(id) => setStatus(id, "acknowledged")}
             onDismiss={(id) => setStatus(id, "dismissed")}
             onToggleMute={() => setMuted((m) => !m)}
+            onDetails={showLog}
             inline={full}
           />
         }
         full={full}
         onExit={exit}
         title="Store simulator"
+        panelOpen={panelOpen}
+        onPanelOpen={setPanelOpen}
         gridClassName="grid-cols-1 gap-5 2xl:grid-cols-[minmax(0,1fr)_20rem]"
         toolbar={
           <Card className={full ? "p-1.5" : "p-3"}>
@@ -848,7 +802,8 @@ export function StoreSimulator() {
                 >
                   {paused ? "Play" : "Pause"}
                 </Button>
-                {full ? viewControls : <FullscreenButton onClick={enter} className="max-md:-order-2" />}
+                {!full && <FullscreenButton onClick={enter} className="max-md:-order-2" />}
+                {viewControls}
                 {show3d && <AngleCountPicker value={angleCount} onChange={setAngleCount} />}
                 <Segmented
                   label="Speed"
@@ -860,39 +815,40 @@ export function StoreSimulator() {
                     { value: "16", label: "16×" },
                   ]}
                 />
-                <label className="flex min-h-9 items-center gap-2 rounded-full bg-fill px-3.5 text-xs text-muted">
-                  Shoppers
-                  <input
-                    type="range"
-                    min={0}
-                    max={40}
-                    value={target}
-                    onChange={(e) => setTarget(Number(e.target.value))}
-                    className="w-24 accent-[var(--accent)]"
-                    aria-label="Number of shoppers"
+                <OptionsMenu>
+                  <OptionRow label="Shoppers">
+                    <input
+                      type="range"
+                      min={0}
+                      max={40}
+                      value={target}
+                      onChange={(e) => setTarget(Number(e.target.value))}
+                      className="w-28 accent-[var(--accent)]"
+                      aria-label="Number of shoppers"
+                    />
+                    <span className="w-5 text-right text-subtle tabular-nums">{target}</span>
+                  </OptionRow>
+                  <OptionSwitch label="Heatmap" on={heat} onChange={setHeat} />
+                  <OptionSwitch label="Detections" on={detections} onChange={setDetections} />
+                  <OptionSwitch label="Camera views" on={cones} onChange={setCones} />
+                  <OptionSwitch label="Random incidents" on={incidents} onChange={setIncidents} />
+                  <OptionSwitch label="Alarm sound" on={!muted} onChange={(on) => setMuted(!on)} />
+                  <ColourKey
+                    items={[
+                      { className: "bg-success/60", label: "In stock" },
+                      { className: "bg-warning/70", label: "Low" },
+                      { className: "bg-danger/70", label: "Out" },
+                    ]}
                   />
-                  <span className="w-5 text-fg tabular-nums">{target}</span>
-                </label>
-                {toggle(heat, setHeat, "Heatmap", <Flame className="size-3.5" />)}
-                {toggle(detections, setDetections, "Detections", <ScanSearch className="size-3.5" />)}
-                {toggle(cones, setCones, "Camera views", <Cctv className="size-3.5" />)}
-                {toggle(incidents, setIncidents, "Random incidents", <ShieldAlert className="size-3.5" />)}
-                <button
-                  type="button"
-                  onClick={() => setMuted((m) => !m)}
-                  aria-label={muted ? "Unmute alarm" : "Mute alarm"}
-                  aria-pressed={muted}
-                  className="pressable inline-flex size-9 items-center justify-center rounded-full bg-fill text-muted hover:text-fg"
-                >
-                  {muted ? <VolumeX className="size-4" /> : <Volume2 className="size-4" />}
-                </button>
-                <Button size="sm" variant="danger" icon={<ShieldAlert className="size-3.5" />} onClick={stage} className="max-md:-order-1 md:ml-auto">
-                  Stage a concealment
+                </OptionsMenu>
+                <Button size="sm" variant="danger" icon={<ShieldAlert className="size-3.5" />} onClick={stage} className="max-md:-order-2 md:ml-auto">
+                  Stage incident
                 </Button>
               </div>
             ) : (
               <div className={cn("flex items-center gap-2", "[&>*]:shrink-0", full ? "flex-nowrap lg:flex-wrap" : "max-md:overflow-x-auto max-md:no-scrollbar md:flex-wrap")}>
-                {full ? viewControls : <FullscreenButton onClick={enter} className="max-md:-order-2" />}
+                {!full && <FullscreenButton onClick={enter} className="max-md:-order-2" />}
+                {viewControls}
                 <Segmented
                   label="Tool"
                   value={tool}
@@ -911,7 +867,7 @@ export function StoreSimulator() {
                       ? "Tap where the camera goes."
                       : tool === "kiosk"
                         ? "Tap an empty spot on the floor for the kiosk."
-                        : "Drag shelves, cameras and kiosks to move them. Delete key removes the selected one."}
+                        : ""}
                 </p>
                 <Button size="sm" variant="ghost" icon={<RotateCcw className="size-3.5" />} onClick={resetLayout} className="ml-auto">
                   Reset to default
@@ -966,22 +922,7 @@ export function StoreSimulator() {
                 </button>
               ))}
             </div>
-            <p className={cn("pointer-events-none absolute bottom-2 left-3 z-10 text-[11px] text-subtle max-md:hidden", angleCount !== "1" && "hidden")}>
-              Drag to turn · pinch or scroll to zoom · two fingers or right-drag to pan · tap a shelf or kiosk for details
-            </p>
             </AngleGrid>
-            {noted && (
-              <div
-                className={cn(
-                  "pointer-events-none absolute z-10 p-2",
-                  notePane % 2 === 1 ? "right-0" : "left-0",
-                  notePane >= 2 ? "bottom-0" : "bottom-1/2",
-                  angleCount === "1" ? "w-full sm:w-96" : angleCount === "2" ? "w-full landscape:w-1/2 md:w-1/2" : "w-1/2",
-                )}
-              >
-                <AccountNote alert={noted} className="ml-auto max-w-96" />
-              </div>
-            )}
           </div>
           <FitBox full={full} ratio={layout.w / layout.h} className={cn(full && "min-h-0 flex-1", show3d && "hidden")}>
           <div ref={wrapRef} className="relative w-full overflow-hidden rounded-2xl bg-surface shadow-card">
@@ -998,51 +939,18 @@ export function StoreSimulator() {
             />
             {hover && mode === "run" && (hoverShelf || hoverCamera || hoverKiosk) && (
               <div
-                className="pointer-events-none absolute z-10 w-56 rounded-xl bg-elevated p-3 text-xs shadow-lg ring-1 ring-border"
-                style={{
-                  left: Math.max(4, Math.min(hover.px + 14, (hover.boxW ?? 400) - 232)),
-                  top: hover.py + 14,
-                }}
+                className="pointer-events-none absolute z-10 rounded-full bg-elevated px-3 py-1.5 text-xs font-medium whitespace-nowrap text-fg shadow-lg ring-1 ring-border"
+                style={{ left: Math.max(4, Math.min(hover.px + 14, (hover.boxW ?? 400) - 180)), top: hover.py + 14 }}
               >
-                {hoverKiosk ? (
-                  <>
-                    <p className="font-semibold text-fg">{hoverKiosk.name} kiosk</p>
-                    <p className="text-subtle">Customers look up items here</p>
-                  </>
-                ) : hoverShelf ? (
-                  <>
-                    <p className="font-semibold text-fg">
-                      Shelf {hoverShelf.label} · {aislePlace(layout, hoverShelf.aisle)}
-                    </p>
-                    <p className="text-subtle">{aisleName(layout, hoverShelf.aisle)}</p>
-                    <ul className="mt-1.5 space-y-0.5">
-                      {hoverShelf.products.map((p, i) => {
-                        const n = stats?.stock[p.id] ?? p.stock;
-                        return (
-                          <li key={p.id} className={cn("flex justify-between gap-2", i === hover.section ? "font-semibold text-fg" : "text-muted")}>
-                            <span className="truncate">{p.name}</span>
-                            <span className={cn("tabular-nums", n === 0 && "text-danger")}>{n === 0 ? "out" : n}</span>
-                          </li>
-                        );
-                      })}
-                      {hoverShelf.products.length === 0 && <li className="text-subtle">Empty shelf</li>}
-                    </ul>
-                  </>
-                ) : (
-                  hoverCamera && (
-                    <>
-                      <p className="font-semibold text-fg">{hoverCamera.name} camera</p>
-                      <p className="text-subtle">
-                        {Math.round(hoverCamera.fov)}° view, sees {Math.round(hoverCamera.range / 2)} m
-                      </p>
-                    </>
-                  )
-                )}
+                {hoverKiosk
+                  ? `${hoverKiosk.name} kiosk`
+                  : hoverShelf
+                    ? `${hoverShelf.label} · ${aisleName(layout, hoverShelf.aisle)}`
+                    : `${hoverCamera?.name} camera`}
               </div>
             )}
           </div>
           </FitBox>
-          {noted && !show3d && <AccountNote alert={noted} className="shrink-0" />}
           {full && mode === "run" && selShelf && (
             <div className="flex shrink-0 items-center gap-2 rounded-2xl bg-surface px-3 py-1 text-xs shadow-card">
               <p className="min-w-0 flex-1 text-subtle max-sm:line-clamp-2 sm:truncate">
@@ -1062,27 +970,11 @@ export function StoreSimulator() {
           <>
           {heat && mode === "run" && (
             <div className="flex items-center gap-2 px-1 text-[12px] text-subtle">
-              Less time
+              Less
               <span className="h-2 w-28 rounded-full" style={{ background: "linear-gradient(90deg, rgba(255,214,10,0.25), #ffae00, #ff1800)" }} />
-              More time spent
+              More
             </div>
           )}
-          <ul className="flex flex-wrap gap-x-4 gap-y-1.5 px-1 text-xs text-subtle">
-            {[...layout.aisles]
-              .filter((a) => layout.shelves.some((s) => s.aisle === a.id))
-              .sort((a, b) => a.id - b.id)
-              .map((a) => (
-                <li key={a.id} className="flex items-center gap-1.5">
-                  <span className="flex h-5 min-w-7 items-center justify-center rounded-full bg-accent px-1 text-[11px] font-bold text-white">{a.code}</span>
-                  {a.name}
-                </li>
-              ))}
-            <li className="flex items-center gap-1.5">
-              <span className="size-2.5 rounded-sm bg-success/40" /> stocked
-              <span className="ml-1.5 size-2.5 rounded-sm bg-warning/50" /> low
-              <span className="ml-1.5 size-2.5 rounded-sm bg-danger/60" /> out
-            </li>
-          </ul>
           </>
         }
         panel={
@@ -1174,13 +1066,15 @@ export function StoreSimulator() {
                   }}
                 />
               )}
+              <div id="alert-log">
+                <AlertLog
+                  alerts={alerts}
+                  onAck={(id) => setStatus(id, "acknowledged")}
+                  onDismiss={(id) => setStatus(id, "dismissed")}
+                  onFocus={(a) => setFocusId(a.ev.id)}
+                />
+              </div>
               <NowCard stats={stats} layout={layout} />
-              <AlertLog
-                alerts={alerts}
-                onAck={(id) => setStatus(id, "acknowledged")}
-                onDismiss={(id) => setStatus(id, "dismissed")}
-                onFocus={(a) => setFocusId(a.ev.id)}
-              />
               <AislesCard stats={stats} layout={layout} onClear={() => simRef.current?.clearHeat()} />
               <LowStockCard stats={stats} layout={layout} onRestock={() => simRef.current?.restockAll()} />
             </>
@@ -1215,11 +1109,10 @@ export function StoreSimulator() {
               ) : (
                 <div className="space-y-2 text-sm text-subtle">
                   <p className="font-semibold text-fg">Edit the floor plan</p>
-                  <p>Select a shelf to name its aisle and products, a camera to aim it, or a kiosk to name and turn it. Everything snaps to the grid.</p>
+                  <p>Select something to edit it, or drag to move it.</p>
                   <p>
                     {layout.shelves.length} shelves · {layout.cameras.length} cameras · {layout.kiosks.length} kiosks · {layout.aisles.length} aisles
                   </p>
-                  <p>Changes save on this device. The kiosks use the same plan.</p>
                 </div>
               )}
               <Button variant="primary" className="mt-4 w-full" onClick={() => setMode("run")} icon={<Play className="size-4" />}>

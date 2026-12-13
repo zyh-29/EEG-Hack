@@ -9,7 +9,7 @@ import { api } from "@/services/api";
 import type { AlertEvent, StockEvent } from "@/types";
 
 const POLL_MS = 5000;
-const TOAST_MS = 15000;
+const TOAST_MS = 6000;
 
 interface Toast {
   id: string;
@@ -142,7 +142,8 @@ export function AlertsProvider({ children }: { children: ReactNode }) {
       {children}
       {!isStation && toasts.length > 0 && (
         <div className="fixed right-4 bottom-[calc(var(--tabbar)+1rem)] z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2" aria-live="polite">
-          {toasts.map((e) => (
+          {/* One at a time, oldest first. */}
+          {toasts.slice(-1).map((e) => (
             <div key={e.id} className="animate-fade-in flex gap-3 rounded-2xl bg-elevated p-4 shadow-xl ring-1 ring-border">
               <BellRing className="mt-0.5 size-4 shrink-0 text-warning" />
               <div className="min-w-0 flex-1">

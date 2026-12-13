@@ -23,9 +23,9 @@ export function AngleCountPicker({ value, onChange }: { value: AngleCount; onCha
       onChange={onChange}
       className="shrink-0"
       options={[
-        { value: "1", label: "1 view", icon: <Square className="size-3.5" /> },
-        { value: "2", label: "2 views", icon: <Columns2 className="size-3.5" /> },
-        { value: "4", label: "4 views", icon: <Grid2x2 className="size-3.5" /> },
+        { value: "1", label: "1", icon: <Square className="size-3.5" /> },
+        { value: "2", label: "2", icon: <Columns2 className="size-3.5" /> },
+        { value: "4", label: "4", icon: <Grid2x2 className="size-3.5" /> },
       ]}
     />
   );

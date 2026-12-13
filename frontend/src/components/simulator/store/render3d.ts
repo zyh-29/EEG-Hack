@@ -1709,7 +1709,9 @@ export class StoreScene3D {
       el.style.transform = `translate(${cx - bw / 2}px, ${ty - 4}px)`;
       const tab = el.firstChild as HTMLSpanElement;
       tab.style.background = col;
-      const text = flagged ? `person #${s.id} · flagged` : `person #${s.id}`;
+      // Only the flagged person is named; for everyone else the box says enough.
+      tab.style.display = flagged ? "block" : "none";
+      const text = `Flagged #${s.id}`;
       if (tab.textContent !== text) tab.textContent = text;
       used++;
     }

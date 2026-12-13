@@ -541,8 +541,9 @@ export class Warehouse3D {
     const w = this.width;
     const h = this.height;
     for (const c of s.layout.cameras) {
+      if (!this.conesGroup.visible) break; // camera views are switched off
       this.tmpV.set(wx(c.x + 0.5), CAM_H + 0.5, wz(c.y + 0.5));
-      this.labels.place(`cam${c.id}`, "cam", `Cam ${c.n}`, this.tmpV, this.camera, w, h);
+      this.labels.place(`cam${c.id}`, "cam", String(c.n), this.tmpV, this.camera, w, h);
     }
     if (this.binLabel) this.labels.place("bin", "bin", this.binLabel.text, this.binLabel.pos, this.camera, w, h);
   }
@@ -691,7 +692,7 @@ export class Warehouse3D {
       slot.model.stripe.color.set(info.restock ? 0x0071e3 : inbound ? 0x8a8f99 : 0x3d7a4a);
       if (inbound) {
         this.tmpV.set(root.position.x, 3.6, z0 - TRAILER_L * 0.35);
-        this.labels.place(`truck${slot.dock}`, "truck", `${info.id}${info.restock ? " · restock" : ""} · ${info.note}`, this.tmpV, this.camera, this.width, this.height);
+        this.labels.place(`truck${slot.dock}`, "truck", info.restock ? "Restock" : info.id, this.tmpV, this.camera, this.width, this.height);
       }
     }
   }
@@ -788,12 +789,6 @@ export class Warehouse3D {
       v.ring.position.z = wz(v.y);
       if (v.person) this.posePerson(v, v.person, a, work, kp);
       else if (v.fork) this.poseForklift(v, v.fork, a, work, dt, moving);
-      if (cam != null) {
-        this.tmpV.set(wx(v.x), a.kind === "forklift" ? 2.7 : 2.1, wz(v.y));
-        if (!this.blocked(this.tmpV, this.camera.position)) {
-          this.labels.place(`agent${a.id}`, "agent", `${a.kind} #${a.id}`, this.tmpV, this.camera, this.width, this.height);
-        }
-      }
     }
     for (const [id, v] of this.agents) {
       if (live.has(id)) continue;

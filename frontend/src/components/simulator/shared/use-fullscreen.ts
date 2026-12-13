@@ -27,7 +27,7 @@ export function useFullscreen() {
       if (!document.fullscreenElement) setFull(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented && !document.fullscreenElement) setFull(false);
+      if (e.key === "Escape" && !e.defaultPrevented && !document.fullscreenElement && !document.querySelector(":popover-open")) setFull(false);
     };
     const html = document.documentElement;
     const overflow = html.style.overflow;

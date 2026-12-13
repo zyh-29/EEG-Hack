@@ -9,7 +9,6 @@ export default function HomeSimulatorPage() {
     <>
       <PageHeader
         title="House simulator"
-        description="A simulated two-story house. The family moves things around all day; Recall remembers what its cameras saw. Bedrooms and bathrooms have no cameras, on purpose."
       />
       <HomeSimulator />
     </>

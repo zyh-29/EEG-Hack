@@ -485,7 +485,8 @@ export function drawShoppers(ctx: CanvasRenderingContext2D, shoppers: Shopper[],
     ctx.strokeStyle = color;
     ctx.lineWidth = flagged ? 2 : 1.25;
     ctx.strokeRect(x - half, y - half, half * 2, half * 2.1);
-    const label = flagged ? `person #${s.id} · concealment` : `person #${s.id}`;
+    if (!flagged) continue; // the box says enough
+    const label = `Flagged #${s.id}`;
     const tw = ctx.measureText(label).width + 6;
     ctx.fillStyle = color;
     ctx.fillRect(x - half, y - half - font - 3, tw, font + 3);

@@ -5,9 +5,7 @@ import {
   Box,
   Cctv,
   Map as MapIcon,
-  Eye,
   Library,
-  EyeOff,
   Minus,
   MousePointer2,
   Pause,
@@ -27,6 +25,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { Spinner } from "@/components/ui/spinner";
 import { AngleCountPicker, AngleGrid, type AngleCount, type AngleOption } from "../shared/angles";
 import { FitBox, FullscreenButton, SimFrame } from "../shared/sim-frame";
+import { ColourKey, OptionsMenu, OptionSwitch } from "../shared/options-menu";
 import { useFullscreen } from "../shared/use-fullscreen";
 import { WarehouseEngine, type ItemView, type Snapshot, type Tool } from "./engine";
 import { ActivityPanel, InventoryPanel, LocatePanel, needsRestock, RestockPanel } from "./panels";
@@ -83,9 +82,8 @@ export function WarehouseSimulator() {
   const selected = snap?.selectedSku != null ? snap.items[snap.selectedSku] : null;
 
   const toolbar = (
-    <Card className="flex flex-wrap items-center gap-x-3 gap-y-2.5 px-3 py-2.5 sm:px-4 [&_button]:min-h-9">
-      {/* Phones: one row that scrolls sideways, so the floor isn't pushed off the screen. */}
-      <div className={cn(full ? "contents" : "flex max-w-full items-center gap-3 overflow-x-auto no-scrollbar *:shrink-0 sm:contents")}>
+    <Card className="flex flex-wrap items-center gap-2 p-1.5 max-md:flex-nowrap max-md:overflow-x-auto max-md:no-scrollbar [&_button]:min-h-9 [&>*]:shrink-0">
+      {!full && <FullscreenButton onClick={enter} className="max-md:-order-2" />}
       <Segmented
         label="Mode"
         value={snap?.mode ?? "run"}
@@ -126,12 +124,22 @@ export function WarehouseSimulator() {
         />
       )}
       <span className="text-xs whitespace-nowrap text-subtle">
-        Sim time <span className="font-mono text-sm font-semibold text-fg tabular-nums">{snap ? formatClock(snap.t) : "--:--:--"}</span>
+        <span className="font-mono text-sm font-semibold text-fg tabular-nums">{snap ? formatClock(snap.t) : "--:--:--"}</span>
       </span>
-      </div>
       {show3d && snap?.webgl !== false && <AngleCountPicker value={count} onChange={setCount} />}
-      {full && !drawing && snap && <Layers snap={snap} engine={engine} />}
-      {!full && <FullscreenButton onClick={enter} className="sm:ml-auto" />}
+      {!drawing && snap && (
+        <OptionsMenu>
+          <OptionSwitch label="Camera views" on={snap.showCones} onChange={(on) => engine.setShowCones(on)} />
+          <OptionSwitch label="People no camera sees" on={snap.showHidden} onChange={(on) => engine.setShowHidden(on)} />
+          <ColourKey
+            items={[
+              { className: "bg-success/60", label: "In stock" },
+              { className: "bg-warning/70", label: "Low" },
+              { className: "bg-danger/80", label: "Out" },
+            ]}
+          />
+        </OptionsMenu>
+      )}
     </Card>
   );
 
@@ -161,11 +169,6 @@ export function WarehouseSimulator() {
                 <ViewButton onClick={() => engine.preset("iso")}>Isometric</ViewButton>
               </div>
             )}
-            {count === "1" && (
-              <p className="pointer-events-none absolute right-2 bottom-2 hidden rounded-full bg-surface/80 px-2 py-1 text-[11px] text-subtle lg:block">
-                Drag to orbit · pinch or scroll to zoom · right-drag or two fingers to pan · tap a rack
-              </p>
-            )}
           </AngleGrid>
           {!snap && (
             <div className="absolute inset-0 flex items-center justify-center">
@@ -187,7 +190,6 @@ export function WarehouseSimulator() {
           )}
         </FitBox>
         {full && !drawing && selected && <PickedItem item={selected} onClear={() => engine.selectSku(null)} />}
-        {!full && snap && <Legend snap={snap} engine={engine} />}
       </Card>
     </div>
   );
@@ -264,10 +266,10 @@ function PickedItem({ item, onClear }: { item: ItemView; onClear: () => void }) 
 function Stats({ snap }: { snap: Snapshot }) {
   const inbound = snap.trucks.filter((t) => t.status !== "leaving").length;
   const stats = [
-    { label: "Camera coverage", value: `${Math.round(snap.coverage * 100)}%`, hint: `of shelf bays, ${snap.cameras} cameras` },
-    { label: "Open orders", value: String(snap.openOrders), hint: "being picked" },
-    { label: "Crew busy", value: `${snap.busy}/${snap.agents}`, hint: "pickers and forklifts" },
-    { label: "Inbound trucks", value: String(inbound), hint: "on the way or unloading" },
+    { label: "Camera coverage", value: `${Math.round(snap.coverage * 100)}%` },
+    { label: "Open orders", value: String(snap.openOrders) },
+    { label: "Crew busy", value: `${snap.busy}/${snap.agents}` },
+    { label: "Inbound trucks", value: String(inbound) },
   ];
   return (
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -275,62 +277,9 @@ function Stats({ snap }: { snap: Snapshot }) {
         <Card key={s.label} className="px-4 py-3">
           <p className="text-xs text-subtle">{s.label}</p>
           <p className="mt-0.5 text-[1.5rem] leading-tight font-semibold tracking-tight text-fg tabular-nums">{s.value}</p>
-          <p className="text-[12px] text-subtle">{s.hint}</p>
         </Card>
       ))}
     </div>
-  );
-}
-
-function Legend({ snap, engine }: { snap: Snapshot; engine: WarehouseEngine }) {
-  const swatch = (cls: string, label: string) => (
-    <span className="inline-flex items-center gap-1.5">
-      <span className={cn("size-3 rounded-[3px]", cls)} />
-      {label}
-    </span>
-  );
-  return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-1 pt-3 text-[12px] text-muted">
-      {swatch("bg-success/40", "In stock")}
-      {swatch("bg-warning/70", "Low")}
-      {swatch("bg-danger/80", "Out")}
-      <span className="inline-flex items-center gap-1.5">
-        <span className="size-3 rounded-[3px] border border-subtle bg-[repeating-linear-gradient(135deg,var(--subtle)_0_1px,transparent_1px_4px)]" />
-        No camera sees it
-      </span>
-      <span className="inline-flex items-center gap-1.5">
-        <span className="size-3 rounded-[3px] border-[1.5px] border-success" />
-        Detected by a camera
-      </span>
-      <span className="sm:ml-auto">
-        <Layers snap={snap} engine={engine} />
-      </span>
-    </div>
-  );
-}
-
-/** What to draw over the floor. */
-function Layers({ snap, engine }: { snap: Snapshot; engine: WarehouseEngine }) {
-  return (
-    <span className="flex shrink-0 flex-wrap gap-1.5">
-      <button
-        type="button"
-        onClick={() => engine.setShowCones(!snap.showCones)}
-        className={cn("pressable inline-flex items-center gap-1 min-h-9 rounded-full px-3 text-xs whitespace-nowrap", snap.showCones ? "bg-accent/12 text-accent" : "bg-fill")}
-        aria-pressed={snap.showCones}
-      >
-        <Cctv className="size-3.5" /> Camera views
-      </button>
-      <button
-        type="button"
-        onClick={() => engine.setShowHidden(!snap.showHidden)}
-        className={cn("pressable inline-flex items-center gap-1 min-h-9 rounded-full px-3 text-xs whitespace-nowrap", snap.showHidden ? "bg-accent/12 text-accent" : "bg-fill")}
-        aria-pressed={snap.showHidden}
-        title="People and forklifts no camera can see are drawn faded"
-      >
-        {snap.showHidden ? <Eye className="size-3.5" /> : <EyeOff className="size-3.5" />} Unseen crew
-      </button>
-    </span>
   );
 }
 
@@ -345,7 +294,7 @@ function DrawBar({ snap, engine, compact }: { snap: Snapshot; engine: WarehouseE
           ? "Drag the camera to move it, or drag the round handle to turn it."
           : info?.kind === "rack"
             ? "Drag the rack to move it. It snaps to the 1 m grid."
-            : "Tap a rack or camera to edit it. The sim is paused while you draw.";
+            : "";
   return (
     <Card
       className={cn(

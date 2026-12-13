@@ -87,7 +87,7 @@ export function LocatePanel({ snap, engine }: { snap: Snapshot; engine: Warehous
 
       {!query.trim() && !selected && (
         <div className="space-y-3">
-          <p className="text-sm text-subtle">Type what you&apos;re looking for, or tap a shelf on the map.</p>
+          <p className="text-sm text-subtle">Search, or tap a shelf.</p>
           <div className="flex flex-wrap gap-2">
             {SUGGESTIONS.map((s) => (
               <button
@@ -243,7 +243,6 @@ export function RestockPanel({ snap, engine }: { snap: Snapshot; engine: Warehou
           <Button variant="primary" className="w-full" icon={<Truck className="size-4" />} disabled={!chosen.length} onClick={order}>
             Create restock order{chosen.length ? ` (${chosen.length})` : ""}
           </Button>
-          <p className="text-xs text-subtle">Suggested quantities fill each bin back up, in whole supplier packs. Trucks arrive about 2½ sim minutes later.</p>
         </>
       )}
 

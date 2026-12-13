@@ -19,6 +19,8 @@ export function SimFrame({
   below,
   panel,
   panelLabel = "Details",
+  panelOpen: controlled,
+  onPanelOpen,
   gridClassName = "lg:grid-cols-[minmax(0,1fr)_22rem]",
 }: {
   full: boolean;
@@ -31,12 +33,18 @@ export function SimFrame({
   stage: ReactNode;
   /** Legend and notes under the stage; left out in full screen. */
   below?: ReactNode;
-  panel: ReactNode;
+  /** Left out: the stage has the page to itself. */
+  panel?: ReactNode;
+  /** In full screen; kept here unless the simulator needs to open it itself. */
+  panelOpen?: boolean;
+  onPanelOpen?: (open: boolean) => void;
   panelLabel?: string;
   /** Page layout of stage and panel when not full screen. */
   gridClassName?: string;
 }) {
-  const [panelOpen, setPanelOpen] = useState(false);
+  const [own, setOwn] = useState(false);
+  const panelOpen = controlled ?? own;
+  const setPanelOpen = onPanelOpen ?? setOwn;
   return (
     <div
       className={cn(
@@ -50,30 +58,34 @@ export function SimFrame({
         {/* Full screen on a phone: one row that scrolls sideways, so the stage keeps the height. */}
         <div className={cn("min-w-0", full && "flex-1 overflow-x-auto no-scrollbar [&>*]:w-max [&>*]:min-w-full [&>*]:flex-nowrap lg:[&>*]:w-full lg:[&>*]:flex-wrap")}>{toolbar}</div>
         <div className={cn("shrink-0 gap-2", full ? "flex" : "hidden")}>
-          <RoundButton label={panelOpen ? `Hide ${panelLabel.toLowerCase()}` : `Show ${panelLabel.toLowerCase()}`} pressed={panelOpen} onClick={() => setPanelOpen((o) => !o)}>
-            <PanelRight className="size-5" />
-          </RoundButton>
+          {panel && (
+            <RoundButton label={panelOpen ? `Hide ${panelLabel.toLowerCase()}` : `Show ${panelLabel.toLowerCase()}`} pressed={panelOpen} onClick={() => setPanelOpen(!panelOpen)}>
+              <PanelRight className="size-5" />
+            </RoundButton>
+          )}
           <RoundButton label={`Leave full screen: ${title}`} onClick={onExit}>
             <Minimize2 className="size-5" />
           </RoundButton>
         </div>
       </div>
-      <div className={cn(full ? "flex min-h-0 flex-1 flex-col gap-2 landscape:flex-row md:flex-row" : cn("grid items-start gap-4", gridClassName))}>
+      <div className={cn(full ? "flex min-h-0 flex-1 flex-col gap-2 landscape:flex-row md:flex-row" : cn("grid items-start gap-4", !!panel && gridClassName))}>
         <div className={cn("min-w-0", full ? "min-h-0 flex-1" : "space-y-3")}>
           {stage}
           <div className={cn(full ? "hidden" : "space-y-3")}>{below}</div>
         </div>
-        <div
-          className={cn(
-            "min-w-0",
-            full &&
-              (panelOpen
-                ? "max-h-[45dvh] shrink-0 overflow-y-auto overscroll-contain landscape:max-h-none landscape:w-[min(22rem,45vw)] md:max-h-none md:w-88"
-                : "hidden"),
-          )}
-        >
-          {panel}
-        </div>
+        {panel && (
+          <div
+            className={cn(
+              "min-w-0",
+              full &&
+                (panelOpen
+                  ? "max-h-[45dvh] shrink-0 overflow-y-auto overscroll-contain landscape:max-h-none landscape:w-[min(22rem,45vw)] md:max-h-none md:w-88"
+                  : "hidden"),
+            )}
+          >
+            {panel}
+          </div>
+        )}
       </div>
     </div>
   );

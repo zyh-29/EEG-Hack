@@ -798,7 +798,7 @@ export class HouseScene {
       boxGeo.translate(0, bh / 2, 0);
       const box = new THREE.LineSegments(boxGeo, new THREE.LineBasicMaterial({ color: p.color, transparent: true, opacity: 0.9 }));
       rig.body.add(box);
-      const label = this.addLabel(`${p.kind === "dog" ? "dog" : "person"} · ${p.name}`, 0, "rounded px-1 py-px text-[11px] font-semibold text-white shadow-sm", 50);
+      const label = this.addLabel(p.name, 0, "rounded px-1 py-px text-[11px] font-semibold text-white shadow-sm", 50);
       label.el.style.background = p.color;
       this.scene.add(rig.root);
       this.people.push({ id: p.id, rig, box, label, phase: 0, last: new THREE.Vector3(), heading: 0, faded: false });
@@ -950,7 +950,7 @@ export class HouseScene {
       (r.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.9;
     });
     this.pinLabel.pos.set(p.x, p.y + 3.4, p.z);
-    this.setText(this.pinLabel, `Recall: last seen ${formatClock(k.t)}`);
+    this.setText(this.pinLabel, `Last seen ${formatClock(k.t)}`);
 
     if (o.showTruth) {
       const item = sim.items.find((i) => i.def.id === o.itemId);

@@ -16,7 +16,6 @@ export function House3D({
   onPick,
   cones,
   roof,
-  full,
   compact,
 }: {
   sceneRef: React.RefObject<HouseScene | null>;
@@ -25,7 +24,6 @@ export function House3D({
   cones: boolean;
   /** Only drawn over both floors. */
   roof: boolean;
-  full: boolean;
   /** One of several views: no room for hints. */
   compact: boolean;
 }) {
@@ -104,12 +102,6 @@ export function House3D({
           </button>
         ))}
       </div>
-      {!compact && !full && (
-        <p className="pointer-events-none absolute bottom-2 left-2 rounded-full bg-surface/80 px-2 py-0.5 text-[11px] text-subtle">
-          <span className="sm:hidden">Drag to turn · pinch to zoom · tap a thing</span>
-          <span className="hidden sm:inline">Drag to turn · scroll to zoom · right-drag to pan · click a thing to look it up</span>
-        </p>
-      )}
     </div>
   );
 }
