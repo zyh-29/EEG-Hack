@@ -219,6 +219,14 @@ export class StoreScene3D {
   private heatAt = 0;
 
   private crowd: Crowd;
+  /** The last half minute of people, by sim time, for replaying an incident. */
+  private history: { t: number; people: PersonIn[] }[] = [];
+  /** A second crowd, drawn only in replay views. */
+  private replayCrowd: Crowd;
+  private replayRing: THREE.Mesh;
+  private replay: { shopperId: number; from: number; to: number; t0: number; ms: number; at: THREE.Vector3; cameraId: string; startedNow: boolean } | null = null;
+  private ringOn: boolean[] = [];
+  private markerOn = false;
   private people: PersonIn[] = [];
 
   private rings: THREE.Mesh[] = [];
@@ -294,6 +302,9 @@ export class StoreScene3D {
 
     this.crowd = new Crowd(MAX_PEOPLE);
     this.scene.add(this.crowd.group);
+    this.replayCrowd = new Crowd(MAX_PEOPLE);
+    this.replayCrowd.group.visible = false;
+    this.scene.add(this.replayCrowd.group);
 
     // Alert rings and beams (a few, reused), the alert spot marker.
     const ringGeo = new THREE.RingGeometry(0.85, 1.15, 40).rotateX(-Math.PI / 2);
@@ -311,6 +322,10 @@ export class StoreScene3D {
     this.marker = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: 0xff3b30, transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
     this.marker.visible = false;
     this.scene.add(this.marker);
+    this.replayRing = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: 0xff3b30, transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
+    this.replayRing.renderOrder = 3;
+    this.replayRing.visible = false;
+    this.scene.add(this.replayRing);
 
     // Find-an-item: a glowing box around the shelf, a pin over the section, an outline for the selected shelf.
     this.highlight = new THREE.Mesh(
@@ -390,7 +405,8 @@ export class StoreScene3D {
         const dir = camera.getWorldDirection(new THREE.Vector3());
         const goal = followed ?? camera.position.clone().addScaledVector(dir, dir.y < -0.05 ? camera.position.y / -dir.y : 30);
         // A CCTV view looks out through its own cone: leave the cones out of it.
-        this.dress(camera, this.current?.dt ?? 0, !!this.current?.cones && !angle.startsWith("cam:"), [goal]);
+        this.stageReplay(angle.startsWith("replay:"));
+        this.dress(camera, this.current?.dt ?? 0, !!this.current?.cones && !angle.startsWith("cam:") && !angle.startsWith("replay:cam"), [goal]);
       },
     });
     this.renderer.domElement.addEventListener("pointerdown", this.onDown);
@@ -408,6 +424,7 @@ export class StoreScene3D {
     this.free.dispose();
     this.controls.dispose();
     this.crowd.dispose();
+    this.replayCrowd.dispose();
     disposeTree(this.scene);
     this.envTex?.dispose();
     this.heatTex.dispose();
@@ -486,17 +503,29 @@ export class StoreScene3D {
         locked: true,
       };
     }
-    if (angle === "follow" || angle === "flagged") {
+    if (angle.startsWith("replay:")) {
+      const r = this.replay;
+      if (!r) return { ...this.wholeStore(L, "overview", aspect), locked: true };
+      // Through the camera that caught it, or close behind the person.
+      if (angle === "replay:cam") {
+        const pose = this.anglePose(`cam:${r.cameraId}`, aspect);
+        if (pose) return pose;
+      }
+      const target = r.at.clone().setY(1.1);
+      return { pos: target.clone().add(new THREE.Vector3(-1.5, 8, 3)), target, locked: true };
+    }
+    if (angle === "follow" || angle.startsWith("flagged")) {
       const followed = this.follows.get(angle);
       const list = this.current?.sim?.shoppers ?? [];
-      const flagged = angle === "flagged" ? list.find((x) => x.id === this.flaggedId) : undefined;
-      const s = flagged ?? list.find((x) => x.id === followed?.id) ?? list[0];
+      // Only the flagged person: with no one flagged, show the whole store rather than some random shopper.
+      const s = angle === "follow" ? (list.find((x) => x.id === followed?.id) ?? list[0]) : list.find((x) => x.id === this.flaggedId);
       if (!s) {
         this.follows.delete(angle);
-        return { ...this.wholeStore(L, "overview", aspect), locked: true };
+        return { ...this.wholeStore(L, angle === "flagged" ? "overview" : "iso", aspect), locked: true };
       }
       const target = this.glide(angle, s);
-      return { pos: target.clone().add(new THREE.Vector3(0, 13, 11)), target, locked: true };
+      const off = angle === "flagged:side" ? new THREE.Vector3(9, 5, 2) : angle === "flagged:front" ? new THREE.Vector3(-2, 7, -9) : new THREE.Vector3(0, 13, 11);
+      return { pos: target.clone().add(off), target, locked: true };
     }
     if (angle === "front") {
       const spots = [...L.counters.map((r) => ({ x: r.x, w: r.w, z: r.y + r.h / 2 })), ...L.doors.map((d) => ({ x: d.x, w: d.w, z: L.h }))];
@@ -1689,6 +1718,7 @@ export class StoreScene3D {
     }
     for (const st of this.staff) out.push(st);
     this.crowd.update(out, f.dt, f.now);
+    this.record(f.sim?.time ?? null, out);
   }
 
   private updateDoors(list: Shopper[], dt: number) {
@@ -1901,11 +1931,90 @@ export class StoreScene3D {
     }
     this.updateRoute(f);
 
+    this.ringOn = this.rings.map((x) => x.visible);
+    this.markerOn = this.marker.visible;
+    this.updateReplay(f.now, f.dt);
     this.updateCamera(f.now, f.dt, sim);
     this.extra.render();
+    this.stageReplay(false);
     this.dress(this.camera, f.dt, f.cones, this.followId !== null ? [this.controls.target, this.tmpS.copy(this.controls.target).setY(PERSON_H * 0.6)] : [this.controls.target]);
     this.renderer.render(this.scene, this.camera);
     this.updateLabels(shoppers, f);
+  }
+
+  /* ---------------- Replay ---------------- */
+
+  private record(time: number | null, people: PersonIn[]) {
+    if (time === null) return;
+    const h = this.history;
+    const last = h[h.length - 1];
+    if (last && time < last.t) h.length = 0; // a new day
+    else if (last && time - last.t < 0.08) return;
+    h.push({ t: time, people: people.map((p) => ({ ...p, look: p.look ? { ...p.look } : null })) });
+    while (h.length > 2 && h[0].t < time - 45) h.shift();
+  }
+
+  /**
+   * Play an incident back quickly in the replay views: from a little before the
+   * person picked the item up until just after the camera flagged them.
+   */
+  startReplay(ev: ConcealmentEvent, ms = 6000): void {
+    const took = [...ev.trail].reverse().find((x) => x.kind === "take" && x.time <= ev.time)?.time;
+    const first = this.history[0]?.t ?? ev.time;
+    const from = Math.max(first, Math.min(ev.time - 4, (took ?? ev.time - 6) - 2.5));
+    const to = ev.time + 1.5;
+    this.replay = { shopperId: ev.shopperId, from, to, t0: performance.now(), ms, at: new THREE.Vector3(ev.x, 0, ev.y), cameraId: ev.cameraId, startedNow: true };
+  }
+
+  /** 0 to 1 while a replay plays; null when there is none. */
+  get replayProgress(): number | null {
+    const r = this.replay;
+    return r ? Math.min(1, (performance.now() - r.t0) / r.ms) : null;
+  }
+
+  stopReplay(): void {
+    this.replay = null;
+  }
+
+  private updateReplay(now: number, dt: number) {
+    const r = this.replay;
+    if (!r) return;
+    const k = Math.min(1, (performance.now() - r.t0) / r.ms);
+    // Up to "to", but never past what has been recorded.
+    const h = this.history;
+    const time = Math.min(r.from + (r.to - r.from) * k, h[h.length - 1]?.t ?? r.to);
+    let i = h.findIndex((x) => x.t >= time);
+    if (i < 0) i = h.length - 1;
+    const b = h[i];
+    const a = h[Math.max(0, i - 1)];
+    if (!b) return;
+    const u = b.t > a.t ? (time - a.t) / (b.t - a.t) : 1;
+    const byId = new Map(a.people.map((p) => [p.id, p]));
+    const list = b.people.map((p) => {
+      const q = byId.get(p.id);
+      return q ? { ...p, x: q.x + (p.x - q.x) * u, z: q.z + (p.z - q.z) * u } : p;
+    });
+    if (r.startedNow) {
+      // Fresh poses: don't let the replay crowd walk over from where it was last time.
+      this.replayCrowd.update([], 0, now);
+      r.startedNow = false;
+    }
+    this.replayCrowd.update(list, dt, now);
+    const me = list.find((p) => p.id === r.shopperId);
+    if (me) r.at.set(me.x, 0, me.z);
+    this.replayRing.position.set(r.at.x, 0.08, r.at.z);
+    this.replayRing.scale.setScalar(1.4);
+  }
+
+  /** Replay views show the recorded crowd and none of the live alert marks; every other view the reverse. */
+  private stageReplay(on: boolean) {
+    const r = on && !!this.replay;
+    this.crowd.group.visible = !r;
+    this.replayCrowd.group.visible = r;
+    this.replayRing.visible = r;
+    this.rings.forEach((x, i) => (x.visible = !r && !!this.ringOn[i]));
+    this.beams.forEach((x, i) => (x.visible = !r && !!this.ringOn[i]));
+    this.marker.visible = !r && this.markerOn;
   }
 
   /** Whatever depends on where the viewer stands. Every view, main or extra, calls this right before it renders. */
