@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from app.schemas.inventory import ShelfState, StockStatus
 
 SpaceStatus = Literal["off", "loading", "no_cameras", "searching", "live", "error"]
-ScaleSource = Literal["objects", "assumed", "board", "landmarks"]
+ScaleSource = Literal["objects", "assumed", "board", "landmarks", "measured"]
 Vec3 = tuple[float, float, float]
 
 
@@ -122,6 +122,19 @@ class SpaceShelf(BaseModel):
     )
 
 
+class CameraHeight(BaseModel):
+    """Automatic mode: one camera's tape-measured height above the floor, which
+    gives the room its true size."""
+
+    device_id: str = Field(min_length=1, max_length=200)
+    height_m: float = Field(gt=0.1, le=5.0)
+
+
+class CameraHeightCommand(BaseModel):
+    device_id: str | None = Field(default=None, max_length=200)
+    height_m: float | None = Field(default=None, gt=0.1, le=5.0, description="Leave out to forget it")
+
+
 class SpaceState(BaseModel):
     timing: dict | None = None
     experiment: dict | None = None
@@ -141,6 +154,7 @@ class SpaceState(BaseModel):
     supports: list[SpaceTable] = Field(default_factory=list)
     scale_source: ScaleSource = "assumed"
     scale_references: int = Field(default=0, description="How many known-size objects the scale is based on")
+    camera_height: CameraHeight | None = None
     update_ms: float | None = None
     cameras: list[SpaceCamera] = Field(default_factory=list)
     objects: list[SpaceObject] = Field(default_factory=list)

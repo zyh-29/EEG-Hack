@@ -536,8 +536,10 @@ export interface SpaceState {
   status: "off" | "loading" | "no_cameras" | "searching" | "live" | "error";
   message: string;
   map_version: number;
-  scale_source: "objects" | "assumed" | "board" | "landmarks";
+  scale_source: "objects" | "assumed" | "board" | "landmarks" | "measured";
   scale_references: number;
+  /** Automatic mode: one camera's tape-measured height above the floor. */
+  camera_height?: { device_id: string; height_m: number } | null;
   update_ms: number | null;
   cameras: SpaceCamera[];
   objects: SpaceObject[];
