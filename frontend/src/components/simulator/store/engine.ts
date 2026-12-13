@@ -220,6 +220,13 @@ export function cameraSees(cam: Camera, px: number, py: number): boolean {
   return Math.abs(diff) <= cam.fov / 2;
 }
 
+/** Where a camera points right now; differs from the layout while it follows someone. */
+export interface Aim {
+  angle: number;
+  fov: number;
+  range: number;
+}
+
 export function coveringCamera(cams: Camera[], px: number, py: number): Camera | null {
   for (const c of cams) if (cameraSees(c, px, py)) return c;
   return null;
@@ -414,6 +421,10 @@ interface Lane {
 }
 
 const STEP = 0.05;
+/** Pan-tilt-zoom cameras: how fast they turn (degrees per second) and how far they can zoom. */
+const PAN_SPEED = 75;
+const MAX_ZOOM = 1.8;
+const MIN_FOV = 18;
 const RESTOCK_AFTER = 75;
 
 export interface SimOptions {
@@ -449,6 +460,14 @@ export class StoreSim {
   private entrances: Cell[];
   private exits: Cell[];
   private pending: SimEvent[] = [];
+  /** Camera id to where it points now. */
+  readonly aims = new Map<string, Aim>();
+  /** The layout's cameras as they point now: what coverage is judged with. */
+  liveCameras: Camera[];
+  /** Cameras that keep watching their doors during an alert, so the way out stays covered. */
+  private holders: Set<string>;
+  /** Shopper the cameras are following (an open alert), or null. */
+  trackedId: number | null = null;
 
   constructor(layout: StoreLayout, opts: SimOptions = {}) {
     this.layout = layout;
@@ -467,6 +486,9 @@ export class StoreSim {
     this.entrances = doorCells(layout, "entrance");
     this.exits = doorCells(layout, "exit");
     if (this.exits.length === 0) this.exits = this.entrances;
+    for (const c of layout.cameras) this.aims.set(c.id, { angle: c.angle, fov: c.fov, range: c.range });
+    this.liveCameras = layout.cameras.map((c) => ({ ...c }));
+    this.holders = new Set(layout.cameras.filter((c) => this.exits.some((d) => cameraSees(c, d.x + 0.5, d.y - 1.5))).map((c) => c.id));
     for (const c of layout.counters) {
       const midY = c.y + Math.floor(c.h / 2);
       let px = c.x + c.w;
@@ -484,6 +506,44 @@ export class StoreSim {
 
   private pick<T>(list: T[]): T {
     return list[Math.floor(this.rng() * list.length)];
+  }
+
+  /** Point the cameras at a shopper (null: back to their posts). */
+  track(shopperId: number | null): void {
+    this.trackedId = shopperId;
+  }
+
+  /** Cameras turned toward the tracked shopper right now. */
+  trackingCameras(): string[] {
+    if (this.trackedId === null) return [];
+    return this.layout.cameras.filter((c) => !this.holders.has(c.id)).map((c) => c.id);
+  }
+
+  /** Every camera but the ones guarding the exits turns toward the tracked person and zooms in. */
+  private aimCameras(dt: number): void {
+    const s = this.trackedId === null ? undefined : this.shoppers.find((x) => x.id === this.trackedId);
+    if (this.trackedId !== null && !s) this.trackedId = null;
+    this.layout.cameras.forEach((c, i) => {
+      const aim = this.aims.get(c.id)!;
+      let want: Aim = c;
+      if (s && !this.holders.has(c.id)) {
+        const dx = s.x + s.ox - c.x;
+        const dy = s.y + s.oy - c.y;
+        const d = Math.hypot(dx, dy);
+        const range = Math.min(c.range * MAX_ZOOM, Math.max(c.range, d + 2));
+        want = { angle: (Math.atan2(dy, dx) * 180) / Math.PI, range, fov: Math.max(MIN_FOV, (c.fov * c.range) / range) };
+      }
+      const diff = ((((want.angle - aim.angle + 180) % 360) + 360) % 360) - 180;
+      const turn = PAN_SPEED * dt;
+      aim.angle += Math.abs(diff) <= turn ? diff : Math.sign(diff) * turn;
+      const k = Math.min(1, dt * 2);
+      aim.range += (want.range - aim.range) * k;
+      aim.fov += (want.fov - aim.fov) * k;
+      const live = this.liveCameras[i];
+      live.angle = aim.angle;
+      live.range = aim.range;
+      live.fov = aim.fov;
+    });
   }
 
   /** Events since the last call (alerts, restocks). */
@@ -519,6 +579,7 @@ export class StoreSim {
       }
     }
     for (const s of this.shoppers) this.update(s, dt);
+    this.aimCameras(dt);
     this.shoppers = this.shoppers.filter((s) => !s.done);
     // Restock shelves that have been empty a while (a member of staff would).
     for (const [id, n] of this.stock) {
@@ -689,14 +750,14 @@ export class StoreSim {
     }
     if (t.kind === "pick") {
       s.action = "browse";
-      s.wait = this.range(2, 6);
+      s.wait = this.range(5, 15); // finding and choosing a product
     } else if (t.kind === "conceal") {
       s.action = "browse";
-      s.wait = this.range(2, 3.5);
+      s.wait = this.range(4, 8);
     } else if (t.kind === "checkout") {
       if (s.queuePos === 0) {
         s.action = "pay";
-        s.wait = 2.5 + 0.8 * s.basket.length;
+        s.wait = 20 + 4 * s.basket.length; // scanning each item, then paying
       } else {
         s.action = "queue";
         s.wait = 0;
@@ -756,7 +817,7 @@ export class StoreSim {
       if (s.action === "browse") {
         // Takes the item and puts it in the bag.
         s.action = "conceal";
-        s.wait = 1.8;
+        s.wait = 3;
         s.seenWhileConcealing = null;
         const taken = this.products.get(t.productId)!;
         this.note(s, "take", `Picked up ${taken.product.name} from shelf ${taken.shelf.label}`);
@@ -785,6 +846,7 @@ export class StoreSim {
           cameraName: cam.name,
           trail: s.trail,
         });
+        this.trackedId = s.id; // every camera that can turns to follow them
       }
       s.plan.shift();
       this.startTask(s);
@@ -845,7 +907,7 @@ export class StoreSim {
       }
       if (a >= 0) this.dwell.set(a, (this.dwell.get(a) ?? 0) + dt);
     }
-    s.seenBy = coveringCamera(this.layout.cameras, s.x + s.ox, s.y + s.oy)?.id ?? null;
+    s.seenBy = coveringCamera(this.liveCameras, s.x + s.ox, s.y + s.oy)?.id ?? null;
     if (s.action === "conceal" && s.seenBy && !s.seenWhileConcealing) s.seenWhileConcealing = s.seenBy;
     this.watch(s);
   }

@@ -31,7 +31,7 @@ import { angleOptions, DEFAULT_ANGLES, FALLBACK_ANGLES } from "./angles";
 
 type View = "1" | "2" | "both";
 type Mode = "3d" | "2d";
-type Speed = "1" | "10" | "60";
+type Speed = "1" | "4" | "16" | "60";
 
 interface UiSnapshot {
   t: number;
@@ -61,7 +61,7 @@ export function HomeSimulator() {
   const [ui, setUi] = useState<UiSnapshot>(() => snapshot(sim));
   const [mode, setMode] = useState<Mode>("3d");
   const [view, setView] = useState<View>("both");
-  const [speed, setSpeed] = useState<Speed>("10");
+  const [speed, setSpeed] = useState<Speed>("1");
   const [paused, setPaused] = useState(false);
   const [showTruth, setShowTruth] = useState(true);
   const [cones, setCones] = useState(true);
@@ -75,7 +75,7 @@ export function HomeSimulator() {
 
   const canvases = useRef(new Map<string, HTMLCanvasElement>());
   const sceneRef = useRef<HouseScene | null>(null);
-  const opts = useRef({ speed: 10, paused: false, showTruth: true, itemId: null as string | null });
+  const opts = useRef({ speed: 1, paused: false, showTruth: true, itemId: null as string | null });
 
   useEffect(() => {
     opts.current = { speed: Number(speed), paused, showTruth, itemId: result?.itemId ?? null };
@@ -175,7 +175,6 @@ export function HomeSimulator() {
     hideItem(sim, hideChoice);
     setResult(null);
     setUi(snapshot(sim));
-    if (speed === "1") setSpeed("10");
     setPaused(false);
   };
 
@@ -243,7 +242,8 @@ export function HomeSimulator() {
             onChange={setSpeed}
             options={[
               { value: "1", label: "1×" },
-              { value: "10", label: "10×" },
+              { value: "4", label: "4×" },
+              { value: "16", label: "16×" },
               { value: "60", label: "60×" },
             ]}
           />

@@ -178,7 +178,7 @@ export interface SimState {
 }
 
 export const START_TIME = 7 * 3600;
-const WALK_FT_PER_S = 3.2;
+const WALK_FT_PER_S = 4.0; // an easy walk indoors, about 1.2 m/s
 const DOG_FT_PER_S = 4.5;
 
 // ---------- Setup ----------

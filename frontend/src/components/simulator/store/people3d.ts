@@ -20,12 +20,15 @@ export interface PersonIn {
   items: number;
   /** Where to look while standing (a shelf, a counter); null to keep the heading. */
   look: { x: number; z: number } | null;
+  /** An open concealment alert: drawn in bright red. */
+  flagged?: boolean;
   /** Staff: fixed heading and uniform colour. */
   yaw?: number;
   uniform?: string;
 }
 
 const UNITS = 2;
+const ALERT_RED = new THREE.Color(0xff1a1a);
 const SKIN = [0xf3d2b3, 0xe8b894, 0xd29e76, 0xb07a52, 0x8a5a3c, 0x5e3b26, 0xf6dcc6];
 const HAIR = [0x1c1612, 0x2e1f16, 0x4a3020, 0x6b4a2c, 0xa77d4c, 0xd7b47a, 0x8f8f8f, 0x6d2c1a];
 const TOPS = [
@@ -314,6 +317,8 @@ export class Crowd {
   private q = new THREE.Quaternion();
   private v = new THREE.Vector3();
   private s = new THREE.Vector3();
+  private tinted = new THREE.Color();
+  private redness = 0;
 
   constructor(private max: number) {
     const cloth = new THREE.MeshStandardMaterial({ roughness: 0.85 });
@@ -372,6 +377,7 @@ export class Crowd {
   /** Where person i's hand ended up last frame isn't needed; everything is recomputed per frame. */
   update(list: PersonIn[], dt: number, now: number): void {
     const P = this.parts;
+    this.redness = 0.86 + 0.12 * Math.sin(now / 160);
     const seen = new Set<number>();
     let n = 0;
     for (const person of list) {
@@ -400,6 +406,11 @@ export class Crowd {
       m.instanceMatrix.needsUpdate = true;
       if (m.instanceColor) m.instanceColor.needsUpdate = true;
     }
+  }
+
+  /** A flagged person's colours, pushed toward a pulsing bright red. */
+  private tint(c: THREE.Color, p: PersonIn): THREE.Color {
+    return p.flagged ? this.tinted.copy(c).lerp(ALERT_RED, this.redness) : c;
   }
 
   private pose(i: number, p: PersonIn, L: Look, an: Anim, dt: number, now: number) {
@@ -454,13 +465,13 @@ export class Crowd {
     P.hairS.setMatrixAt(i, !L.bald && !L.long ? this.head : HIDE);
     P.hairL.setMatrixAt(i, L.long ? this.head : HIDE);
     P.pack.setMatrixAt(i, p.backpack ? this.body : HIDE);
-    P.torso.setColorAt(i, L.top);
-    P.hips.setColorAt(i, L.bottom);
-    P.neck.setColorAt(i, L.skin);
-    P.head.setColorAt(i, L.skin);
-    P.hairS.setColorAt(i, L.hair);
-    P.hairL.setColorAt(i, L.hair);
-    P.pack.setColorAt(i, L.pack);
+    P.torso.setColorAt(i, this.tint(L.top, p));
+    P.hips.setColorAt(i, this.tint(L.bottom, p));
+    P.neck.setColorAt(i, this.tint(L.skin, p));
+    P.head.setColorAt(i, this.tint(L.skin, p));
+    P.hairS.setColorAt(i, this.tint(L.hair, p));
+    P.hairL.setColorAt(i, this.tint(L.hair, p));
+    P.pack.setColorAt(i, this.tint(L.pack, p));
 
     // Legs.
     for (let side = 0; side < 2; side++) {
@@ -476,9 +487,9 @@ export class Crowd {
       P.shin.setMatrixAt(j, this.a);
       this.a.multiply(this.b.makeTranslation(0, -0.4, 0)).multiply(this.c.makeRotationZ(knee - thigh));
       P.shoe.setMatrixAt(j, this.a);
-      P.thigh.setColorAt(j, L.bottom);
-      P.shin.setColorAt(j, L.shorts ? L.skin : L.bottom);
-      P.shoe.setColorAt(j, L.shoe);
+      P.thigh.setColorAt(j, this.tint(L.bottom, p));
+      P.shin.setColorAt(j, this.tint(L.shorts ? L.skin : L.bottom, p));
+      P.shoe.setColorAt(j, this.tint(L.shoe, p));
     }
 
     // Arms. side 0 is +z (left), side 1 is -z (right).
@@ -513,15 +524,15 @@ export class Crowd {
       P.fore.setMatrixAt(j, this.a);
       this.a.multiply(this.b.makeTranslation(0, -0.25, 0));
       P.hand.setMatrixAt(j, this.a);
-      P.upper.setColorAt(j, L.top);
-      P.fore.setColorAt(j, L.sleeves ? L.top : L.skin);
-      P.hand.setColorAt(j, L.skin);
+      P.upper.setColorAt(j, this.tint(L.top, p));
+      P.fore.setColorAt(j, this.tint(L.sleeves ? L.top : L.skin, p));
+      P.hand.setColorAt(j, this.tint(L.skin, p));
       if (basket && side === 1) {
         // The basket hangs from this hand, upright and square to the body.
         this.v.setFromMatrixPosition(this.a);
         this.c.compose(this.v, this.q, this.s.set(UNITS, UNITS, UNITS));
         P.basket.setMatrixAt(i, this.c);
-        P.basket.setColorAt(i, BASKET);
+        P.basket.setColorAt(i, this.tint(BASKET, p));
       }
     }
     if (!basket) P.basket.setMatrixAt(i, HIDE);

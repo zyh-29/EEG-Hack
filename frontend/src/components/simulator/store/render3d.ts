@@ -12,8 +12,8 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { ExtraViews, type Pose } from "../shared/extra-views";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import type { ConcealmentEvent, Shopper, StoreSim } from "./engine";
-import type { Kiosk, Rect, Shelf, StoreLayout } from "./layout";
+import type { Aim, ConcealmentEvent, Shopper, StoreSim } from "./engine";
+import type { Camera, Kiosk, Rect, Shelf, StoreLayout } from "./layout";
 import {
   Batch,
   atlasMaterial,
@@ -88,6 +88,18 @@ function disposeTree(root: THREE.Object3D): void {
       x.dispose();
     }
   });
+}
+
+/** One camera's moving parts: the head that pans, its cone, and where the cone was last drawn. */
+interface CamView {
+  cam: Camera;
+  head: THREE.Group | null;
+  led: THREE.Mesh | null;
+  sheet: THREE.Mesh;
+  fan: THREE.Mesh;
+  lines: THREE.Line;
+  drawn: Aim | null;
+  red: boolean;
 }
 
 /** A product instance: which shape mesh it is in, and its index there. */
@@ -202,6 +214,7 @@ export class StoreScene3D {
   private pickMesh: THREE.InstancedMesh | null = null;
   private pickOwner: string[] = [];
   private cameraMeshes: THREE.Object3D[] = [];
+  private camViews: CamView[] = [];
   private statusColors: THREE.Color[] = [];
   private beltTex: THREE.Texture | null = null;
   private doors: { cx: number; cz: number; w: number; left: THREE.Object3D; right: THREE.Object3D; open: number }[] = [];
@@ -457,8 +470,11 @@ export class StoreScene3D {
     const L = this.layout;
     if (!L) return null;
     if (angle.startsWith("cam:")) {
-      const cam = L.cameras.find((c) => c.id === angle.slice(4));
-      if (!cam) return this.wholeStore(L, "overview", aspect);
+      const placed = L.cameras.find((c) => c.id === angle.slice(4));
+      if (!placed) return this.wholeStore(L, "overview", aspect);
+      // Look where it points now: it may have turned to follow someone.
+      const live = this.current?.sim?.layout === L ? this.current.sim.aims.get(placed.id) : undefined;
+      const cam = { ...placed, ...live };
       const a = THREE.MathUtils.degToRad(cam.angle);
       const dir = new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
       // The layout's fov is the width of the view; three.js wants the height.
@@ -596,6 +612,7 @@ export class StoreScene3D {
     this.signs = [];
     this.staff = [];
     this.cameraMeshes = [];
+    this.camViews = [];
     this.layout = L;
     this.theme = theme;
     this.routeKey = null;
@@ -1514,6 +1531,8 @@ export class StoreScene3D {
       g.position.set(cam.x, CAM_H, cam.y);
       const nearBack = cam.y < 2.2;
       const nearSide = cam.x < 2.2 || cam.x > L.w - 2.2;
+      let head: THREE.Group | null = null;
+      let domeLed: THREE.Mesh | null = null;
       const tag = (m: THREE.Mesh) => {
         m.userData.cameraId = cam.id;
         this.cameraMeshes.push(m);
@@ -1538,7 +1557,7 @@ export class StoreScene3D {
         const drop = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.35, 8), rodMat);
         drop.position.y = 0.18;
         g.add(drop);
-        const head = new THREE.Group();
+        head = new THREE.Group();
         head.rotation.y = -a;
         const tilt = new THREE.Group();
         tilt.rotation.z = -Math.atan2(CAM_H, cam.range * 0.5);
@@ -1566,43 +1585,82 @@ export class StoreScene3D {
         dome.position.y = 0.05;
         const led = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 6), ledMat);
         led.position.set(Math.cos(a) * 0.3, 0.1, Math.sin(a) * 0.3);
+        domeLed = led;
         g.add(stub, base, dome, led);
       }
       this.statics.add(g);
 
-      // Cone: a sheet from the lens to the arc on the floor, and the floor sector.
-      const n = 24;
-      const arc: THREE.Vector3[] = [];
-      for (let i = 0; i <= n; i++) {
-        const t = a + THREE.MathUtils.degToRad(-cam.fov / 2 + (cam.fov * i) / n);
-        arc.push(
-          new THREE.Vector3(
-            THREE.MathUtils.clamp(cam.x + Math.cos(t) * cam.range, 0.5, L.w - 0.5),
-            0.06,
-            THREE.MathUtils.clamp(cam.y + Math.sin(t) * cam.range, 0.5, L.h - 0.5),
-          ),
-        );
+      // Cone: a sheet from the lens to the arc on the floor, and the floor sector. Redrawn as the camera turns.
+      const mat = (opacity: number) => new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+      const sheet = new THREE.Mesh(new THREE.BufferGeometry(), mat(dark ? 0.06 : 0.07));
+      const fan = new THREE.Mesh(new THREE.BufferGeometry(), mat(dark ? 0.12 : 0.14));
+      sheet.renderOrder = fan.renderOrder = 1;
+      const lines = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: accent, transparent: true, opacity: 0.5, toneMapped: false }));
+      this.conesGroup.add(sheet, fan, lines);
+      const view: CamView = { cam, head: domeLed ? null : head, led: domeLed, sheet, fan, lines, drawn: null, red: false };
+      this.camViews.push(view);
+      this.drawCone(view, cam, L);
+    }
+  }
+
+  /** A camera's cone for where it points now. */
+  private drawCone(v: CamView, aim: Aim, L: StoreLayout) {
+    const n = 24;
+    const a = THREE.MathUtils.degToRad(aim.angle);
+    const arc: THREE.Vector3[] = [];
+    for (let i = 0; i <= n; i++) {
+      const t = a + THREE.MathUtils.degToRad(-aim.fov / 2 + (aim.fov * i) / n);
+      arc.push(
+        new THREE.Vector3(
+          THREE.MathUtils.clamp(v.cam.x + Math.cos(t) * aim.range, 0.5, L.w - 0.5),
+          0.06,
+          THREE.MathUtils.clamp(v.cam.y + Math.sin(t) * aim.range, 0.5, L.h - 0.5),
+        ),
+      );
+    }
+    const apex = new THREE.Vector3(v.cam.x, CAM_H, v.cam.y);
+    const centre = new THREE.Vector3(v.cam.x, 0.06, v.cam.y);
+    const sheet: number[] = [];
+    const fan: number[] = [];
+    for (let i = 0; i < n; i++) {
+      sheet.push(...apex.toArray(), ...arc[i].toArray(), ...arc[i + 1].toArray());
+      fan.push(...centre.toArray(), ...arc[i].toArray(), ...arc[i + 1].toArray());
+    }
+    sheet.push(...apex.toArray(), ...centre.toArray(), ...arc[0].toArray());
+    sheet.push(...apex.toArray(), ...centre.toArray(), ...arc[n].toArray());
+    const put = (mesh: THREE.Mesh | THREE.Line, geo: THREE.BufferGeometry) => {
+      mesh.geometry.dispose();
+      mesh.geometry = geo;
+    };
+    put(v.sheet, new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(sheet, 3)));
+    put(v.fan, new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(fan, 3)));
+    put(v.lines, new THREE.BufferGeometry().setFromPoints([arc[0], apex, arc[n], ...arc.slice().reverse()]));
+    if (v.head) v.head.rotation.y = -a;
+    if (v.led) v.led.position.set(Math.cos(a) * 0.3, 0.1, Math.sin(a) * 0.3);
+    v.drawn = { angle: aim.angle, fov: aim.fov, range: aim.range };
+  }
+
+  /** Cameras turn toward a flagged person: follow them, and draw their cones bright red. */
+  private aimCameras(sim: StoreSim | null, t: number) {
+    const L = this.layout;
+    if (!L || !this.theme) return;
+    const tracking = new Set(sim?.trackingCameras() ?? []);
+    const red = new THREE.Color(0xff1a1a);
+    const accent = color(this.theme.accent);
+    const pulse = 0.5 + 0.5 * Math.sin(t * 6);
+    for (const v of this.camViews) {
+      const aim = sim?.aims.get(v.cam.id) ?? v.cam;
+      const d = v.drawn;
+      if (!d || Math.abs(d.angle - aim.angle) > 0.2 || Math.abs(d.range - aim.range) > 0.05 || Math.abs(d.fov - aim.fov) > 0.2) this.drawCone(v, aim, L);
+      const on = tracking.has(v.cam.id);
+      if (on !== v.red) {
+        v.red = on;
+        for (const m of [v.sheet.material, v.fan.material, v.lines.material] as (THREE.MeshBasicMaterial | THREE.LineBasicMaterial)[]) m.color.copy(on ? red : accent);
       }
-      const apex = new THREE.Vector3(cam.x, CAM_H, cam.y);
-      const centre = new THREE.Vector3(cam.x, 0.06, cam.y);
-      const sheet: number[] = [];
-      const fan: number[] = [];
-      for (let i = 0; i < n; i++) {
-        sheet.push(...apex.toArray(), ...arc[i].toArray(), ...arc[i + 1].toArray());
-        fan.push(...centre.toArray(), ...arc[i].toArray(), ...arc[i + 1].toArray());
-      }
-      sheet.push(...apex.toArray(), ...centre.toArray(), ...arc[0].toArray());
-      sheet.push(...apex.toArray(), ...centre.toArray(), ...arc[n].toArray());
-      const mk = (pts: number[], opacity: number) => {
-        const geo = new THREE.BufferGeometry();
-        geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
-        const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
-        m.renderOrder = 1;
-        return m;
-      };
-      const edge = new THREE.BufferGeometry().setFromPoints([arc[0], apex, arc[n], ...arc.slice().reverse()]);
-      const lines = new THREE.Line(edge, new THREE.LineBasicMaterial({ color: accent, transparent: true, opacity: 0.5, toneMapped: false }));
-      this.conesGroup.add(mk(sheet, dark ? 0.06 : 0.07), mk(fan, dark ? 0.12 : 0.14), lines);
+      const dark = this.theme.dark;
+      (v.sheet.material as THREE.MeshBasicMaterial).opacity = on ? 0.035 + 0.02 * pulse : dark ? 0.06 : 0.07;
+      (v.fan.material as THREE.MeshBasicMaterial).opacity = on ? 0.07 + 0.04 * pulse : dark ? 0.12 : 0.14;
+      (v.lines.material as THREE.LineBasicMaterial).opacity = on ? 0.9 : 0.5;
     }
   }
 
@@ -1667,6 +1725,7 @@ export class StoreScene3D {
         backpack: s.backpack,
         items: s.basket.length,
         look: standing ? this.lookAt(x, z) : s.action === "pay" ? { x: x - 1, z } : null,
+        flagged: f.flagged.has(s.id),
       });
     }
     for (const st of this.staff) out.push(st);
@@ -1823,6 +1882,7 @@ export class StoreScene3D {
     const focused = f.focus?.shopperId;
     this.flaggedId = inStore(focused) ? focused! : ([...f.flagged].reverse().find(inStore) ?? null);
     this.updatePeople(shoppers, f);
+    this.aimCameras(sim, t);
     this.updateDoors(shoppers, f.dt);
     if (this.beltTex && sim) this.beltTex.offset.y = (this.beltTex.offset.y + f.dt * 0.5) % 1;
 
