@@ -111,7 +111,7 @@ export class WarehouseEngine {
   private sim: SimState | null = null;
   private layout: Layout = clone(PRESET_LAYOUT);
   private paused = false;
-  private speed = 5;
+  private speed = 1; // real time; faster from the toolbar
   private mode: Mode = "run";
   private tool: Tool = "select";
   private selection: Selection = null;

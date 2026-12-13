@@ -48,11 +48,11 @@ export class Room {
       new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
       new THREE.MeshStandardMaterial({ color: FLOOR, roughness: 0.9 }),
     );
-    this.floor.position.y = -0.02;
+    this.floor.position.y = -0.008; // things stand at 0: close enough that none seems to hover
     this.floor.receiveShadow = true;
     this.floor.visible = false;
     this.grid = new THREE.GridHelper(60, 60 / CELL, 0x30323f, 0x2a2c38);
-    this.grid.position.y = -0.006;
+    this.grid.position.y = -0.003;
     this.group.add(this.floor, this.grid, this.solid);
   }
 
@@ -85,7 +85,7 @@ export class Room {
       if (!mark || outgrown(mark.model, t.size)) {
         const before = mark;
         if (before) this.drop(this.tables, t.id, before.root);
-        mark = this.addTable(t.id, t.size, before?.opacity ?? 0);
+        mark = this.addTable(t.id, t.size, before?.opacity ?? 0, t.inferred);
         if (before) mark.root.position.copy(before.root.position);
         if (before) mark.root.rotation.copy(before.root.rotation);
       }
@@ -160,8 +160,9 @@ export class Room {
     return mark;
   }
 
-  private addTable(id: number, size: [number, number, number], opacity: number): TableMark {
-    const model = buildModel("table", "furniture", size);
+  /** `inferred`: no table was seen, but something has to hold up what stands there. */
+  private addTable(id: number, size: [number, number, number], opacity: number, inferred = false): TableMark {
+    const model = buildModel(inferred ? "stand" : "table", "furniture", size);
     const root = model.group;
     const mark = {
       root,

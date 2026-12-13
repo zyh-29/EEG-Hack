@@ -53,7 +53,9 @@ SIZE_RANGE = (0.5, 1.9)  # believable sizes, relative to the typical one
 
 LAPTOP_PARTS = {"keyboard", "monitor", "tablet"}  # also found on their own by the detector
 MIN_POINTS = 12
+ON_FLOOR = 0.02  # m
 PERSON_GONE_SECONDS = 1.2
+PERSON_HIDDEN_SECONDS = 6.0  # ...but someone who went behind something is still there
 ITEM_GONE_SECONDS = 4.0
 MISSES_TO_REMOVE = 5
 WALKING_SPEED = 0.25  # m/s before a heading is shown
@@ -453,6 +455,8 @@ class Track:
     color: np.ndarray | None = None  # RGB 0-255, averaged over its sightings
     paint: Paint | None = None  # the best picture of it so far
     paint_version: int = 0
+    hidden: bool = False  # something stands between it and every camera looking its way
+    on: str | None = None  # what it stands on, filled in when the room is arranged
     surprise: float = 0.0  # running squared Mahalanobis distance of its sightings
 
     @property
@@ -510,7 +514,13 @@ class Tracker:
     def transform(self, change: Similarity) -> None:
         """Follow a correction of the space frame (scale or gravity refined)."""
         for t in self.tracks:
+            floor = t.kind == "person" or (t.name in MEASURED.keys() | STANDS_ON_FLOOR and abs(t.position[1]) < ON_FLOOR)
+            top = change.points(t.position + [0, t.size[1], 0])[1]
             t.position = change.points(t.position)
+            if floor:  # a better idea of where the floor is doesn't lift what stands on it
+                t.position[1] = 0.0
+                if t.name == "table":  # what was measured is its top
+                    t.size[1] = max(float(top), 0.04)
             t.measured = None if t.measured is None else change.points(t.measured)
             t.velocity = change.scale * (change.rotation @ t.velocity)
             if t.spread is not None:
@@ -537,6 +547,7 @@ class Tracker:
                 t.cameras = set()
                 if self._should_be_visible(t, views):
                     t.misses += 1
+                t.hidden = t.misses == 0 and self._behind_something(t, views)
         self.tracks = [t for t in self.tracks if not self._gone(t, now)]
         self._join_duplicates()
         self._join_landmarks()
@@ -701,7 +712,7 @@ class Tracker:
         t.confidence = 0.7 * t.confidence + 0.3 * s.confidence
         t.cameras = set(s.cameras)
         t.seen_by = set(s.cameras)
-        t.last_seen, t.visible, t.misses = now, True, 0
+        t.last_seen, t.visible, t.misses, t.hidden = now, True, 0, False
         t.hits += 1
 
     @staticmethod
@@ -714,10 +725,19 @@ class Tracker:
         return False
 
     @staticmethod
+    def _behind_something(t: Track, views: list[View]) -> bool:
+        """In some camera's picture, but with something clearly nearer in the way."""
+        for view in views:
+            u, v, z = project(t.center, view.k, view.c2w)
+            if in_frame(u, v, z, view.depth.shape) and sample(view.depth, u, v) < 0.8 * z:
+                return True
+        return False
+
+    @staticmethod
     def _gone(t: Track, now: float) -> bool:
         unseen = now - t.last_seen
         if t.kind == "person":
-            return unseen > PERSON_GONE_SECONDS
+            return unseen > (PERSON_HIDDEN_SECONDS if t.hidden else PERSON_GONE_SECONDS)
         if not t.confirmed:
             return unseen > 1.5
         return t.misses >= MISSES_TO_REMOVE and unseen > ITEM_GONE_SECONDS

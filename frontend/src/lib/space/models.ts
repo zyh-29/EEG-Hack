@@ -204,6 +204,11 @@ const MODELS: Record<string, Builder> = {
       ...legs(w * 0.9, d * 0.88, seat - 0.02, 0.034, 0.01, 0.6),
     ];
   },
+  // A plain block under things on a surface that wasn't recognized.
+  stand: (w, h, d) => [
+    [plate(w, 0.02, d, 0.02), 0, h - 0.01, 0],
+    [new THREE.BoxGeometry(w - 0.04, Math.max(h - 0.02, 0.01), d - 0.04), 0, Math.max(h - 0.02, 0.01) / 2, 0, "shade"],
+  ],
   table: (w, h, d) => [
     [plate(w, 0.03, d, 0.02), 0, h - 0.015, 0],
     [new THREE.BoxGeometry(w - 0.12, 0.05, d - 0.12), 0, h - 0.055, 0, "shade"],

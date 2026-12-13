@@ -63,6 +63,7 @@ class SpaceObject(BaseModel):
     color: str | None = Field(default=None, description="Its main color, #rrggbb")
     paint: int = Field(default=0, description="Version of its picture (/space/objects/{id}/paint); 0: none")
     paint_face: Literal["top", "front"] | None = None
+    on: str | None = Field(default=None, description="What it stands on: floor, table, bookshelf..., wall, hand, surface (not recognized)")
 
 
 class SpaceWall(BaseModel):
@@ -79,6 +80,7 @@ class SpaceTable(BaseModel):
     size: Vec3
     yaw: float
     color: str | None = None
+    inferred: bool = Field(default=False, description="Not scanned: holds up items seen at that height")
 
 
 class SpaceLayout(BaseModel):

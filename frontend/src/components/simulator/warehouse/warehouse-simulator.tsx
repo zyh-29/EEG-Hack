@@ -35,7 +35,7 @@ import { ANGLES } from "./scene3d";
 import { formatClock } from "./sim";
 
 type Tab = "locate" | "restock" | "inventory" | "activity";
-const SPEEDS = [1, 5, 20, 60];
+const SPEEDS = [1, 4, 16, 60];
 /** Extra views to start with: a person at work, the trucks, the whole floor. */
 const FALLBACK_ANGLES = ["person", "receiving", "overview"];
 
@@ -108,7 +108,7 @@ export function WarehouseSimulator() {
           </Button>
           <Segmented
             label="Speed"
-            value={String(snap?.speed ?? 5)}
+            value={String(snap?.speed ?? 1)}
             onChange={(v) => engine.setSpeed(Number(v))}
             options={SPEEDS.map((x) => ({ value: String(x), label: `${x}×` }))}
           />

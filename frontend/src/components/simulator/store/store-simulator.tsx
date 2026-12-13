@@ -81,7 +81,7 @@ import { darkQuery } from "@/lib/theme";
 
 type Mode = "run" | "draw";
 type Tool = "select" | "shelf" | "camera" | "kiosk";
-type Speed = "1" | "4" | "16";
+type Speed = "1" | "4" | "16" | "60";
 type ViewKind = "3d" | "2d";
 
 interface Hover {
@@ -178,6 +178,8 @@ export function StoreSimulator() {
   /** Kiosk the route starts at; null for the entrance doors. */
   const [fromId, setFromId] = useState<string | null>(null);
   const [focusId, setFocusId] = useState<number | null>(null);
+  /** How many cameras have turned to follow the flagged person. */
+  const [tracking, setTracking] = useState(0);
 
   const { full, enter, exit } = useFullscreen();
   const [angleCount, setAngleCount] = useState<AngleCount>("1");
@@ -397,6 +399,7 @@ export function StoreSimulator() {
         setIncident({ ...m.incident, phase: "follow" });
         setAngles(m.count === "2" ? ["flagged:side", ...m.incident.saved.slice(1)] : ["flagged", "flagged:side", "flagged:front"]);
       }
+      setTracking(sim.trackingCameras().length);
       setStats({
         time: sim.time,
         inStore: sim.shoppers.length,
@@ -517,6 +520,8 @@ export function StoreSimulator() {
         showCones: v.cones || v.mode === "draw",
         selected: v.selected,
         highlight: v.found ? { shelfId: v.found.shelfId, section: v.found.section } : null,
+        cameras: running ? sim.liveCameras : undefined,
+        tracking: running ? new Set(sim.trackingCameras()) : undefined,
       });
 
       if (running && v.heat) {
@@ -774,6 +779,10 @@ export function StoreSimulator() {
     setNotice(info ? null : "No camera covers a stocked shelf.");
   };
   const setStatus = (id: number, status: Alert["status"]) => {
+    // A false alarm: the cameras go back to their posts. Acknowledged, they keep following.
+    const shopper = alerts.find((a) => a.ev.id === id)?.ev.shopperId;
+    const sim = simRef.current;
+    if (status === "dismissed" && sim && sim.trackedId === shopper) sim.track(null);
     setAlerts((list) => list.map((a) => (a.ev.id === id ? { ...a, status } : a)));
     setFocusId(null);
   };
@@ -879,6 +888,7 @@ export function StoreSimulator() {
                     { value: "1", label: "1×" },
                     { value: "4", label: "4×" },
                     { value: "16", label: "16×" },
+                    { value: "60", label: "60×" },
                   ]}
                 />
                 <OptionsMenu>
@@ -975,6 +985,7 @@ export function StoreSimulator() {
               views={() => sceneRef.current?.extra ?? null}
             >
             <div ref={host3dRef} className="absolute inset-0" role="img" aria-label="3D view of the simulated store with shoppers and camera views" />
+            {alarmOpen && mode === "run" && <AlertFrame cameras={tracking} />}
             <div className="absolute top-2 left-2 z-10 flex flex-wrap gap-1.5">
               {(
                 [
@@ -996,7 +1007,7 @@ export function StoreSimulator() {
               ))}
             </div>
             {incident && angleCount === "2" && flaggedId !== null && (
-              <p className="pointer-events-none absolute bottom-2 left-2 z-10 rounded-full bg-danger px-3 py-1.5 text-xs font-semibold text-white shadow">
+              <p className="pointer-events-none absolute bottom-12 left-2 z-30 rounded-full bg-danger px-3 py-1.5 text-xs font-semibold text-white shadow">
                 Following #{flaggedId}
                 {where}
               </p>
@@ -1017,6 +1028,7 @@ export function StoreSimulator() {
               role="img"
               aria-label="Floor plan of the simulated store with shoppers and camera views"
             />
+            {alarmOpen && mode === "run" && <AlertFrame cameras={tracking} />}
             {hover && mode === "run" && (hoverShelf || hoverCamera || hoverKiosk) && (
               <div
                 className="pointer-events-none absolute z-10 rounded-full bg-elevated px-3 py-1.5 text-xs font-medium whitespace-nowrap text-fg shadow-lg ring-1 ring-border"
@@ -1206,3 +1218,24 @@ export function StoreSimulator() {
     </>
   );
 }
+
+/** Over the store view during an open alert: a flashing red frame and what the cameras are doing. */
+function AlertFrame({ cameras }: { cameras: number }) {
+  return (
+    <div className="pointer-events-none absolute inset-0 z-20" aria-hidden>
+      <style>{`
+        @keyframes alert-frame { 0%, 100% { box-shadow: inset 0 0 0 4px #ff1a1a, inset 0 0 60px rgba(255,26,26,0.55); } 50% { box-shadow: inset 0 0 0 2px #ff1a1a, inset 0 0 24px rgba(255,26,26,0.2); } }
+        .alert-frame { animation: alert-frame 0.9s ease-in-out infinite; }
+        @media (prefers-reduced-motion: reduce) { .alert-frame { animation: none; box-shadow: inset 0 0 0 4px #ff1a1a; } }
+      `}</style>
+      <div className="alert-frame absolute inset-0 rounded-2xl" />
+      <div className="absolute inset-x-0 bottom-3 flex justify-center px-3">
+        <p className="rounded-full bg-[#d70015] px-4 py-1.5 text-center text-xs font-bold tracking-wide text-white shadow-lg sm:text-sm">
+          POSSIBLE CONCEALMENT
+          {cameras > 0 && <span className="font-medium text-white/85"> · {cameras} cameras following</span>}
+        </p>
+      </div>
+    </div>
+  );
+}
+

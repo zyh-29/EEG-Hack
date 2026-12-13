@@ -47,6 +47,15 @@ function findObject(objects: SpaceObject[], name: string, camera: string | null)
   return matches.sort((a, b) => rank(b) - rank(a) || a.seconds_since_seen - b.seconds_since_seen || a.id - b.id)[0] ?? null;
 }
 
+/** "On a table", "In someone's hand"... */
+function standsOn(o: SpaceObject): string {
+  if (!o.on) return "";
+  if (o.on === "hand") return "In someone’s hand";
+  if (o.on === "floor" || o.on === "wall") return `On the ${o.on}`;
+  if (o.on === "bookshelf") return "On a bookshelf";
+  return `On a ${o.on}`;
+}
+
 export function SpaceView() {
   const router = useRouter();
   const params = useSearchParams();
@@ -413,8 +422,8 @@ function Finding({
   const online = !camera || state?.cameras.some((c) => c.device_id === camera);
   const text = target
     ? target.visible
-      ? `Your ${name}: in view now`
-      : `Your ${name}: last seen here`
+      ? `Your ${name}: ${standsOn(target).toLowerCase() || "in view now"}`
+      : `Your ${name}: last seen ${standsOn(target).toLowerCase() || "here"}`
     : state?.status === "no_cameras" || (state?.status === "live" && !online)
       ? `The camera that saw your ${name} is offline. Start it to see the place here.`
       : state?.status === "live"
@@ -664,8 +673,11 @@ function Details({ object: o, names, onClose }: { object: SpaceObject; names: Ma
         <dd>about {o.kind === "person" ? `${cm(o.size[1])} cm tall` : `${o.size.map(cm).join(" × ")} cm`}</dd>
         {o.kind === "item" && (
           <>
-            <dt className="text-subtle">Height</dt>
-            <dd>about {cm(o.position[1])} cm above the floor</dd>
+            <dt className="text-subtle">Where</dt>
+            <dd>
+              {standsOn(o)}
+              {o.position[1] > 0.02 && ` about ${cm(o.position[1])} cm above the floor`}
+            </dd>
           </>
         )}
       </dl>

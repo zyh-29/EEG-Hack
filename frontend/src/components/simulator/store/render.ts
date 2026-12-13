@@ -59,6 +59,10 @@ export interface FloorOptions {
   highlight?: { shelfId: string; section: number } | null;
   /** Dim everything but the highlighted shelf. */
   dimOthers?: boolean;
+  /** The cameras as they point now (they turn during an alert); the layout's by default. */
+  cameras?: Camera[];
+  /** Cameras following a flagged person: drawn in red. */
+  tracking?: Set<string>;
 }
 
 function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
@@ -93,22 +97,22 @@ export function aisleLabelSpots(layout: StoreLayout): { aisle: number; x: number
   });
 }
 
-export function drawCone(ctx: CanvasRenderingContext2D, cam: Camera, cell: number, theme: Theme, strong = false) {
+export function drawCone(ctx: CanvasRenderingContext2D, cam: Camera, cell: number, theme: Theme, strong = false, tint = theme.accent) {
   const a0 = ((cam.angle - cam.fov / 2) * Math.PI) / 180;
   const a1 = ((cam.angle + cam.fov / 2) * Math.PI) / 180;
   const cx = cam.x * cell;
   const cy = cam.y * cell;
   const r = cam.range * cell;
   const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-  grad.addColorStop(0, withAlpha(theme.accent, strong ? 0.28 : 0.16));
-  grad.addColorStop(1, withAlpha(theme.accent, 0.02));
+  grad.addColorStop(0, withAlpha(tint, strong ? 0.28 : 0.16));
+  grad.addColorStop(1, withAlpha(tint, 0.02));
   ctx.beginPath();
   ctx.moveTo(cx, cy);
   ctx.arc(cx, cy, r, a0, a1);
   ctx.closePath();
   ctx.fillStyle = grad;
   ctx.fill();
-  ctx.strokeStyle = withAlpha(theme.accent, strong ? 0.6 : 0.25);
+  ctx.strokeStyle = withAlpha(tint, strong ? 0.6 : 0.25);
   ctx.lineWidth = 1;
   ctx.stroke();
 }
@@ -393,8 +397,12 @@ export function drawFloor(ctx: CanvasRenderingContext2D, layout: StoreLayout, o:
   }
 
   for (const k of layout.kiosks) drawKiosk(ctx, k, cell, theme, o.selected === k.id);
-  if (o.showCones) for (const c of layout.cameras) drawCone(ctx, c, cell, theme, o.selected === c.id);
-  if (o.showCameras !== false) for (const c of layout.cameras) drawCameraIcon(ctx, c, cell, theme, o.selected === c.id);
+  const cams = o.cameras ?? layout.cameras;
+  if (o.showCones) for (const c of cams) {
+    const red = !!o.tracking?.has(c.id);
+    drawCone(ctx, c, cell, theme, red || o.selected === c.id, red ? theme.danger : theme.accent);
+  }
+  if (o.showCameras !== false) for (const c of cams) drawCameraIcon(ctx, c, cell, theme, o.selected === c.id);
 }
 
 /** Colour ramp for the heat map: clear to amber to red. */
@@ -450,6 +458,14 @@ export function drawShoppers(ctx: CanvasRenderingContext2D, shoppers: Shopper[],
   for (const s of shoppers) {
     const x = (s.x + s.ox) * cell;
     const y = (s.y + s.oy) * cell;
+    if (o.flagged.has(s.id)) {
+      // A bright red halo that pulses, so the person stands out at any zoom.
+      const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 160);
+      ctx.beginPath();
+      ctx.arc(x, y, r * (2.6 + pulse), 0, Math.PI * 2);
+      ctx.fillStyle = withAlpha("#ff1a1a", 0.22 + 0.18 * pulse);
+      ctx.fill();
+    }
     if (s.backpack) {
       roundRect(ctx, x - r * 0.75, y + r * 0.35, r * 1.5, r * 0.95, r * 0.3);
       ctx.fillStyle = theme.dark ? "#a0703c" : "#7a4f24";
@@ -457,7 +473,7 @@ export function drawShoppers(ctx: CanvasRenderingContext2D, shoppers: Shopper[],
     }
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fillStyle = `hsl(${s.hue} ${theme.dark ? "45% 62%" : "45% 48%"})`;
+    ctx.fillStyle = o.flagged.has(s.id) ? "#ff1a1a" : `hsl(${s.hue} ${theme.dark ? "45% 62%" : "45% 48%"})`;
     ctx.fill();
     ctx.strokeStyle = theme.dark ? "rgba(0,0,0,0.6)" : "rgba(255,255,255,0.9)";
     ctx.lineWidth = 1.5;
