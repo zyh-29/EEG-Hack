@@ -7,7 +7,8 @@ import cv2
 import numpy as np
 
 from app.services.space.calibration import (
-    BOARD, MIN_VIEWS, POSE_VIEWS, estimate_lens, fit_lens, grid_points, lens_points, resize_k,
+    BOARD, MIN_VIEWS, POSE_VIEWS, PRINTED_SIDE, board_of, estimate_lens, fit_lens, grid_points, lens_points, resize_k,
+    same_board,
     signature, solve_pose, stable_pose,
 )
 
@@ -50,6 +51,7 @@ class RigDraft:
     samples: dict = field(default_factory=dict)
     poses: list = field(default_factory=list)
     height: float | None = None
+    side: float = PRINTED_SIDE  # m: the A3 print, or smaller on a tablet screen
     pending: bool = False
     session_id: str = field(default_factory=lambda: uuid4().hex)
     created: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
@@ -61,7 +63,7 @@ class RigDraft:
                   for d, (at, (mat, err)) in obs.items()} for obs in self.poses]
         return dict(schema=1, board=BOARD, lens_board="8x5-46-34-4x4_50", session=self.session_id,
                     created=self.created, updated=datetime.now(UTC).isoformat(), profiles=self.profiles,
-                    samples=samples, poses=poses, height=self.height, pending=self.pending,
+                    samples=samples, poses=poses, height=self.height, side=self.side, pending=self.pending,
                     stage="board" if len(self.profiles) >= 3 else "lens")
 
     @classmethod
@@ -70,7 +72,7 @@ class RigDraft:
                 data.get("lens_board") != "8x5-46-34-4x4_50" or
                 datetime.now(UTC)-datetime.fromisoformat(data["updated"]) > timedelta(days=7)):
             raise ValueError("Draft expired or incompatible. Discard it or restart calibration.")
-        draft = cls(env, data["profiles"], height=data["height"], pending=data["pending"],
+        draft = cls(env, data["profiles"], height=data["height"], side=data.get("side", PRINTED_SIDE), pending=data["pending"],
                     session_id=data["session"], created=data["created"])
         for d, (cfg, points) in data["samples"].items():
             views = [(np.float32(xyz), np.float32(uv)) for xyz, uv in points]
@@ -112,11 +114,17 @@ class RigDraft:
         cfg = config(c)
         if max(cfg["size"]) < 960:
             raise ValueError("Use at least 960 pixels on the long side for calibration.")
-        lens = estimate_lens(*grid_points(gray(c)), cfg["size"])
+        lens = estimate_lens(*grid_points(gray(c), self.side), cfg["size"])
         self.samples.pop(d, None)
         self.poses.clear()
         self.profiles[d] = dict(config=cfg, lens=lens)
         return lens["estimated"]
+
+    def use_board(self, side):
+        """A different board (another screen, or the print) starts the board rounds over."""
+        if side and abs(side - self.side) > 1e-6:
+            self.side = float(side)
+            self.poses.clear()
 
     def shared(self, live, height):
         validate_group(live, self.environment)
@@ -133,7 +141,7 @@ class RigDraft:
                 raise ValueError("Wait for a fresh frame from every phone.")
             try:
                 k, dist = checked_lens(c, self.profiles[d])
-                pose = solve_pose(*grid_points(gray(c)), k, dist, height)
+                pose = solve_pose(*grid_points(gray(c), self.side), k, dist, height)
             except ValueError as e:
                 raise ValueError(f"{c.source.camera_role}: {e}") from e
             current[d] = (c.source.received_at, pose)
@@ -142,7 +150,7 @@ class RigDraft:
             return None
         version = uuid4().hex
         return {d: dict(config=self.profiles[d]["config"], lens=self.profiles[d]["lens"], version=version,
-                        pose=stable_pose([p[d][1] for p in self.poses], height)) for d in current}
+                        pose=stable_pose([p[d][1] for p in self.poses], height, self.side)) for d in current}
 
     def validated(self, live, height=None):
         if self.pending:
@@ -151,7 +159,8 @@ class RigDraft:
         active = {}
         for c in live:
             p = self.profiles.get(c.device_id, {})
-            if not p.get("version") or p.get("pose", {}).get("board") != BOARD:
+            board = p.get("pose", {}).get("board")
+            if not p.get("version") or not same_board(board, board_of((board or {}).get("side", 0) or PRINTED_SIDE)):
                 raise ValueError("Validate all three cameras against the same shared GridBoard.")
             checked_lens(c, p)
             if height is not None and p["pose"]["height"] != height:

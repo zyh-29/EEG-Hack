@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Recall calibration board</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #fff; color: #111; font: 15px -apple-system, system-ui, sans-serif; overflow: hidden; }
+  #board { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+  #info { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 10px; text-align: center; background: #fff; }
+  #info b { font-size: 18px; }
+  select, button { font: inherit; margin-left: 6px; }
+  .warn { color: #b00; }
+</style>
+</head>
+<body>
+<!--
+  The shared GridBoard of the fixed rig (OpenCV DICT_5X5_100, 3 x 2 markers,
+  ids 0-5, gap = 0.014 / 0.120 of a marker), drawn as large as the screen allows.
+  For a phone camera, lay the tablet flat with the brightness up. The marker side
+  shown at the bottom goes into the calibration page.
+-->
+<div id="board"></div>
+<div id="info">
+  Marker side <b id="side">—</b>
+  <select id="ppi" aria-label="Device">
+    <option value="132">iPad (most models)</option>
+    <option value="163">iPad mini</option>
+    <option value="0">Other: assume 96 px/inch</option>
+  </select>
+  <span id="zoom" class="warn"></span>
+</div>
+<script>
+// 5 x 5 inner bits per marker, row by row, 1 = white (OpenCV generateImageMarker).
+const BITS = [
+  "1010001011011001010111100", "0000111000000011011100110", "1101011110000111011011101",
+  "1000000111001010111110111", "1101011101011010100100100", "1110101000000100000101101",
+];
+const GAP = 0.014 / 0.120;
+const ppiSelect = document.getElementById("ppi");
+try { ppiSelect.value = localStorage.getItem("recall.board.ppi") || "132"; } catch (e) {}
+
+function marker(id, x, y, size) {
+  const cell = size / 7;
+  let out = `<rect x="${x}" y="${y}" width="${size}" height="${size}" fill="#000"/>`;
+  for (let r = 0; r < 5; r++)
+    for (let c = 0; c < 5; c++)
+      if (BITS[id][r * 5 + c] === "1")
+        out += `<rect x="${x + (c + 1) * cell}" y="${y + (r + 1) * cell}" width="${cell + 0.02}" height="${cell + 0.02}" fill="#fff"/>`;
+  return out;
+}
+
+function draw() {
+  const info = document.getElementById("info").offsetHeight;
+  const w = window.innerWidth, h = window.innerHeight - info;
+  // Board width 3s + 2g, height 2s + g, plus a white margin of 0.16 s (just over one bit) all round.
+  const s = Math.floor(Math.min(w / (3 + 2 * GAP + 0.32), h / (2 + GAP + 0.32)));
+  const g = s * GAP;
+  const bw = 3 * s + 2 * g, bh = 2 * s + g;
+  let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${bw}" height="${bh}" viewBox="0 0 ${bw} ${bh}" shape-rendering="crispEdges" style="margin-bottom:${info}px">`;
+  for (let id = 0; id < 6; id++) svg += marker(id, (id % 3) * (s + g), Math.floor(id / 3) * (s + g), s);
+  document.getElementById("board").innerHTML = svg + "</svg>";
+  const ppi = Number(ppiSelect.value) || 96;
+  document.getElementById("side").textContent = `${(s / ppi * 2.54).toFixed(2)} cm`;
+  const scale = window.visualViewport ? window.visualViewport.scale : 1;
+  document.getElementById("zoom").textContent =
+    Math.abs(scale - 1) > 0.01 ? " Page is zoomed: pinch back to 100%." : "";
+}
+
+ppiSelect.addEventListener("change", () => {
+  try { localStorage.setItem("recall.board.ppi", ppiSelect.value); } catch (e) {}
+  draw();
+});
+window.addEventListener("resize", draw);
+if (window.visualViewport) window.visualViewport.addEventListener("resize", draw);
+// Keep the screen on while the board is shown.
+if (navigator.wakeLock) {
+  const lock = () => navigator.wakeLock.request("screen").catch(() => {});
+  lock();
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") lock(); });
+}
+draw();
+</script>
+</body>
+</html>

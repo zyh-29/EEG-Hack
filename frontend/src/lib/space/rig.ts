@@ -8,6 +8,30 @@ export const BOARD_ROUNDS = 3; // shared-board captures the backend needs
 export const MAX_BOARD_DISTANCE_M = 3;
 
 const ENV_KEY = "recall.rig.environment";
+const BOARD_KEY = "recall.rig.boardSide";
+/** Marker side of the printed A3 GridBoard, in metres. */
+export const PRINTED_SIDE_M = 0.12;
+/** A board on a tablet screen is about half as big, so it is found from about this far. */
+export const MAX_SCREEN_DISTANCE_M = 2;
+
+/** The board in use: null = the A3 print, otherwise the marker side (m) a tablet shows. */
+export function loadBoardSide(): number | null {
+  try {
+    const v = Number(localStorage.getItem(BOARD_KEY));
+    return v > 0 ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveBoardSide(side: number | null) {
+  try {
+    if (side) localStorage.setItem(BOARD_KEY, String(side));
+    else localStorage.removeItem(BOARD_KEY);
+  } catch {
+    // private mode: the choice just isn't remembered
+  }
+}
 
 export const roleLabel = (role: string) =>
   role.startsWith("camera_") ? `Camera ${role.slice(7).toUpperCase()}` : role;

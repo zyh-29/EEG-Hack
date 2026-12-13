@@ -1,14 +1,14 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Camera, Check, RefreshCw } from "lucide-react";
 import { SyncChoice } from "./sync-mode";
 import { useRig } from "@/hooks/use-rig";
 import {
-  BOARD_ROUNDS, LENS_VIEWS, MAX_BOARD_DISTANCE_M, pauseReason, rigCameras, rigReady, savedHeight, stepText,
-  type RigCamera,
+  BOARD_ROUNDS, LENS_VIEWS, MAX_BOARD_DISTANCE_M, MAX_SCREEN_DISTANCE_M, PRINTED_SIDE_M, loadBoardSide, pauseReason,
+  rigCameras, rigReady, saveBoardSide, savedHeight, stepText, type RigCamera,
 } from "@/lib/space/rig";
 import { cn } from "@/lib/cn";
 import { PageHeader } from "@/components/layout/page-header";
@@ -34,6 +34,21 @@ export function CalibrationSetup() {
   const [table, setTable] = useState(false);
   const [height, setHeight] = useState("");
   const [heightTouched, setHeightTouched] = useState(false);
+  // The shared board: the A3 print, or the same markers on a tablet screen (smaller).
+  const [onScreen, setOnScreen] = useState(false);
+  const [sideCm, setSideCm] = useState("");
+  // localStorage is only there after mount.
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- read once after mount
+  useEffect(() => { const s = loadBoardSide(); if (s) { setOnScreen(true); setSideCm(String(Math.round(s * 1000) / 10)); } }, []);
+  const side = onScreen ? Number(sideCm) / 100 : PRINTED_SIDE_M;
+  const sideOk = !onScreen || (side >= 0.02 && side <= 0.2);
+  const reach = onScreen ? MAX_SCREEN_DISTANCE_M : MAX_BOARD_DISTANCE_M;
+  const chooseBoard = (screen: boolean, cm = sideCm) => {
+    setOnScreen(screen);
+    setSideCm(cm);
+    const value = Number(cm) / 100;
+    saveBoardSide(screen && value >= 0.02 && value <= 0.2 ? value : null);
+  };
 
   const cameras = rigCameras(status);
   const connected = cameras.filter((c) => c.device).length;
@@ -56,7 +71,7 @@ export function CalibrationSetup() {
    * GridBoard each phone sees now. */
   async function estimateAll() {
     for (const c of cameras) {
-      if (c.device && (c.step === "lens" || c.step === "changed")) await run("estimate_lens", { device: c.device });
+      if (c.device && (c.step === "lens" || c.step === "changed")) await run("estimate_lens", { device: c.device, side });
     }
   }
 
@@ -85,6 +100,46 @@ export function CalibrationSetup() {
           </li>
           <li>Keep zoom, lens and orientation the same from now on. Changing them means calibrating again.</li>
         </ul>
+        <div className="mt-3 space-y-2 border-t border-border pt-3">
+          <p className="font-medium text-fg">Shared board</p>
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="flex flex-col gap-1 text-xs">
+              Shown on
+              <select
+                value={onScreen ? "screen" : "print"}
+                onChange={(e) => chooseBoard(e.target.value === "screen")}
+                className="rounded-lg border border-border bg-bg px-2 py-1.5 text-sm text-fg"
+              >
+                <option value="print">Printed A3 (12 cm markers)</option>
+                <option value="screen">iPad or tablet screen</option>
+              </select>
+            </label>
+            {onScreen && (
+              <label className="flex flex-col gap-1 text-xs">
+                Marker side shown on the tablet (cm)
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  step="0.01"
+                  min="2"
+                  max="20"
+                  placeholder="6.10"
+                  value={sideCm}
+                  onChange={(e) => chooseBoard(true, e.target.value)}
+                  className="w-28 rounded-lg border border-border bg-bg px-2 py-1.5 text-sm text-fg"
+                />
+              </label>
+            )}
+          </div>
+          {onScreen && (
+            <p className="text-xs">
+              On the tablet open <b className="text-fg">/calibration-board.html</b> on this same site (no sign-in), turn the
+              brightness up, lay it flat and copy the marker side it shows into the box above. Keep the phones within
+              about {MAX_SCREEN_DISTANCE_M} m of it and avoid reflections of lamps on the screen.
+            </p>
+          )}
+          {!sideOk && <p className="text-xs text-warning">Enter the marker side the tablet shows, between 2 and 20 cm.</p>}
+        </div>
       </Card>
 
       <fieldset disabled={busy} className="min-w-0 space-y-4">
@@ -136,12 +191,12 @@ export function CalibrationSetup() {
             </p>
             <div className="flex flex-wrap items-center gap-3 rounded-xl bg-fill px-3 py-2">
               <p className="min-w-0 flex-1 text-xs">
-                <b className="text-fg">Short on time?</b> Lay the GridBoard (sheet 02) where all three phones see it, at an
+                <b className="text-fg">Short on time?</b> Lay the GridBoard (sheet 02, or the tablet showing it) where all three phones see it, at an
                 angle to each camera, and estimate the lenses from it instead. Quicker, a few percent less exact.
               </p>
               <Button
                 size="sm"
-                disabled={!cameras.some((c) => c.device && (c.step === "lens" || c.step === "changed"))}
+                disabled={!sideOk || !cameras.some((c) => c.device && (c.step === "lens" || c.step === "changed"))}
                 onClick={() => void estimateAll()}
               >
                 Estimate lenses from the board
@@ -189,8 +244,8 @@ export function CalibrationSetup() {
         {status && (
           <Step n={3} title="Measure the shared board" done={boardsDone} disabled={!lensesDone}>
             <p>
-              Lay the GridBoard (sheet 02) flat where all three phones can see it, within {MAX_BOARD_DISTANCE_M} m of
-              each. Leave it there: the live model checks it every round. Capture three times, a few seconds apart.
+              Lay the GridBoard (sheet 02, or the tablet showing it) flat where all three phones can see it, within {reach} m
+              of each. Leave it there: the live model checks it every round. Capture three times, a few seconds apart.
             </p>
             <div className="flex flex-wrap items-end gap-3">
               <label className="flex flex-col gap-1 text-xs">
@@ -227,8 +282,8 @@ export function CalibrationSetup() {
               <Button
                 size="sm"
                 icon={<Camera className="size-3.5" />}
-                disabled={!lensesDone || !heightOk}
-                onClick={() => void run("pose", { height: meters })}
+                disabled={!lensesDone || !heightOk || !sideOk}
+                onClick={() => void run("pose", { height: meters, side })}
               >
                 Capture all · {status.rounds}/{BOARD_ROUNDS}
               </Button>

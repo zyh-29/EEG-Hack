@@ -73,3 +73,70 @@ def test_estimating_needs_the_board_in_view():
     rig = RigDraft("demo")
     with pytest.raises(ValueError, match="GridBoard"):
         rig.estimate(camera("a", np.full((1080, 1920), 255, np.uint8)))
+
+
+# --- the board on a tablet screen ---------------------------------------------------
+TABLET = 0.061  # m: marker side on a 10.9-inch iPad, landscape
+
+
+def render_small(r, t, side=TABLET):
+    """The GridBoard with markers `side` across, as a tablet shows it."""
+    import cv2
+
+    from app.services.space.calibration import GRID, GRID_DICT, PRINTED_SIDE, aruco
+
+    image = np.full((1080, 1920), 255, np.uint8)
+    for i, xyz in enumerate(GRID.getObjPoints()):
+        uv = cv2.projectPoints(np.asarray(xyz) * side / PRINTED_SIDE, r, t, K, D)[0].reshape(-1, 2)
+        marker = aruco.generateImageMarker(GRID_DICT, i, 280)
+        transform = cv2.getPerspectiveTransform(np.float32([[0, 0], [279, 0], [279, 279], [0, 279]]), uv)
+        image = np.minimum(image, cv2.warpPerspective(marker, transform, (1920, 1080), borderValue=255))
+    return image
+
+
+def test_a_tablet_board_places_cameras_in_metres():
+    import cv2
+
+    r, t = np.array([.6, -.36, .18]), np.array([-.1, -.05, 1.2])
+    img = render_small(r, t)
+    pose, _ = solve_pose(*grid_points(img, TABLET), K, D, .75)
+    expected = -cv2.Rodrigues(r)[0].T @ t
+    assert np.linalg.norm(pose[:3, 3] - [expected[0], .75 - expected[2], expected[1]]) < .04
+    # Read as the A3 print, the same picture puts the camera twice as far away.
+    wrong, _ = solve_pose(*grid_points(img), K, D, .75)
+    assert np.linalg.norm(wrong[:3, 3] - pose[:3, 3]) > .5
+
+
+def test_three_phones_calibrate_on_a_tablet_and_the_rig_remembers_its_size():
+    rig = RigDraft("demo")
+    rig.use_board(TABLET)
+    live = [camera(d, render_small(np.array([tilt, -.36, .18]), np.array([-.1, -.05, 1.1]))) for d, tilt in zip("abc", [-.55, .45, .72])]
+    for c in live:
+        rig.estimate(c)
+    profiles = None
+    for i in range(3):
+        if i:
+            live = [replace(c, source=c.source.model_copy(update={"received_at": c.source.received_at + timedelta(seconds=1)}))
+                    for c in live]
+        profiles = rig.shared(live, .75)
+    assert all(p["pose"]["board"]["side"] == TABLET for p in profiles.values())
+    rig.profiles, rig.pending = profiles, False
+    assert rig.validated(live, .75) == profiles
+    restored = RigDraft.restore("demo", rig.snapshot())
+    assert restored.side == TABLET
+
+
+def test_switching_boards_starts_the_rounds_over():
+    rig = RigDraft("demo")
+    rig.poses = [{"a": None}]
+    rig.use_board(None)
+    assert rig.poses
+    rig.use_board(TABLET)
+    assert rig.poses == [] and rig.side == TABLET
+
+
+def test_a_rig_saved_with_the_print_still_validates():
+    from app.services.space.calibration import BOARD, board_of, same_board
+
+    assert same_board(BOARD, board_of(BOARD["side"]))
+    assert not same_board(board_of(TABLET), board_of(BOARD["side"]))

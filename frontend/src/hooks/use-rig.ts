@@ -25,12 +25,12 @@ export function useRig({ environment: fixedTo, poll = 0 }: { environment?: strin
   }, [environment]);
 
   const run = useCallback(
-    async (action: RigAction, options: { height?: number; device?: string; sync?: import("@/types").SyncMode } = {}) => {
+    async (action: RigAction, options: { height?: number; device?: string; sync?: import("@/types").SyncMode; side?: number } = {}) => {
       const env = current.current;
       setBusy(true);
       setError("");
       try {
-        const next = await api.rig(action, env, options.height ?? 0, options.device, status?.environment === env ? status.revision : undefined, options.sync);
+        const next = await api.rig(action, env, options.height ?? 0, options.device, status?.environment === env ? status.revision : undefined, options.sync, options.side);
         if (current.current === env) setStatus(next);
         return next;
       } catch (e) {

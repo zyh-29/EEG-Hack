@@ -6,7 +6,9 @@ from itertools import combinations
 import cv2
 import numpy as np
 
-from app.services.space.calibration import SHIFT_ROUNDS, drift, grid_points, moved, resize_k, shifted, solve_pose
+from app.services.space.calibration import (
+    PRINTED_SIDE, SHIFT_ROUNDS, drift, grid_points, moved, resize_k, shifted, solve_pose,
+)
 from app.services.space.geometry import feature_matches, sample
 from app.services.space.geometry_model import View
 from app.services.space.mapper import Keyframe, Placement, SpaceMap, UpdateResult, people_mask
@@ -98,7 +100,7 @@ class FixedMap(SpaceMap):
             lens, pose = profile["lens"], profile["pose"]
             k = resize_k(lens["k"], lens["resolution"], img.image.size)
             try:
-                xyz, uv = grid_points(np.asarray(img.image.convert("L")))
+                xyz, uv = grid_points(np.asarray(img.image.convert("L")), pose.get("board", {}).get("side", PRINTED_SIDE))
                 current, error = solve_pose(xyz, uv, k, np.zeros(5), pose["height"])
             except ValueError as exc:
                 if not refs or not refs.rows:

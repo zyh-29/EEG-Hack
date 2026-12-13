@@ -101,13 +101,26 @@ def estimate_lens(xyz, uv, size):
                 estimated=source, at=datetime.now(UTC).isoformat())
 
 
-def grid_points(gray):
+PRINTED_SIDE = BOARD["side"]  # m, the A3 print; a board shown on a tablet screen is smaller
+
+
+def board_of(side):
+    """The shared board as saved with a calibration: same markers, this marker side."""
+    return dict(BOARD, side=round(float(side), 5), gap=round(float(side) * BOARD["gap"] / BOARD["side"], 5))
+
+
+def same_board(a, b):
+    return isinstance(a, dict) and isinstance(b, dict) and {k: v for k, v in a.items() if k not in ("side", "gap")} == \
+        {k: v for k, v in b.items() if k not in ("side", "gap")} and a.get("side") == b.get("side")
+
+
+def grid_points(gray, side=PRINTED_SIDE):
     params = aruco.DetectorParameters()
     params.cornerRefinementMethod = aruco.CORNER_REFINE_SUBPIX
     corners, ids, _ = aruco.ArucoDetector(GRID_DICT, params).detectMarkers(gray)
     if ids is None or not len(ids):
         raise ValueError("GridBoard not detected. Show the shared A3 board.")
-    known = GRID.getObjPoints()
+    known = [np.asarray(p) * (side / PRINTED_SIDE) for p in GRID.getObjPoints()]
     pairs = [(known[i], c.reshape(4, 2)) for c, i in zip(corners, ids.ravel()) if 0 <= i < len(known)]
     if len(pairs) < 4 or len(set(ids.ravel())) != len(ids):
         raise ValueError("Show at least four unique GridBoard markers.")
@@ -173,7 +186,7 @@ def drift(calibrated, live, rounds=0):
     return None
 
 
-def stable_pose(samples, height):
+def stable_pose(samples, height, side=PRINTED_SIDE):
     if len(samples) < POSE_VIEWS:
         raise ValueError("Capture three fresh frames.")
     if any(moved(a, b) for a, _ in samples for b, _ in samples):
@@ -183,4 +196,4 @@ def stable_pose(samples, height):
     inv = np.linalg.inv(pose)
     return dict(c2w=pose.tolist(), w2c=inv.tolist(), rotation=inv[:3, :3].tolist(),
                 translation=inv[:3, 3].tolist(), rms_px=error, worst_px=max(e for _, e in samples),
-                quality="stable", at=datetime.now(UTC).isoformat(), board=BOARD, height=height)
+                quality="stable", at=datetime.now(UTC).isoformat(), board=board_of(side), height=height)

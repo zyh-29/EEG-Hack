@@ -88,6 +88,8 @@ async def calibration(command: RigCommand, user_id: UserId, space: Space, contai
             revision += 1
 
         try:
+            if action in ("estimate_lens", "pose"):
+                draft.use_board(command.board_side_m)
             if action == "start":
                 if not space.enabled:
                     raise ValueError("Enable SPACE_3D and VISION_MODE=yolo_world to start reconstruction.")
