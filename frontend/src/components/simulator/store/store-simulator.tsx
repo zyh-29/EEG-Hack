@@ -191,10 +191,25 @@ export function StoreSimulator() {
   /** Where the flagged shopper is now, e.g. "Aisle B1". */
   const [flaggedAisle, setFlaggedAisle] = useState<string | null>(null);
   /**
-   * An alert took the extra views over: a quick replay of what happened next to a
-   * live follow, then more follow angles. The views go back when the alert closes.
+   * An alert took the views over: a replay of what happened, at real-life speed,
+   * next to a live follow, then more follow angles. The views go back when the
+   * alert closes, or, watching an old one again, when the replay ends.
    */
-  const [incident, setIncident] = useState<{ phase: "replay" | "follow"; place: string; camera: string; saved: string[] } | null>(null);
+  const [incident, setIncident] = useState<{
+    phase: "replay" | "follow";
+    place: string;
+    camera: string;
+    /** Views, how many, and plan or 3D before the takeover. */
+    saved: string[];
+    count: AngleCount;
+    kind: ViewKind;
+    /** Started by an open alarm: follows after the replay and ends with the alarm. */
+    alarm: boolean;
+  } | null>(null);
+  /** Alerts whose replay can be watched (again). */
+  const [replayable, setReplayable] = useState<number[]>([]);
+  /** Seconds into the replay playing now, and its length. */
+  const [replayClock, setReplayClock] = useState<{ at: number; of: number } | null>(null);
   const alarmOpen = alerts.some((a) => a.status === "active");
   const where = flaggedAisle ? ` · ${flaggedAisle}` : "";
   const angleOptions = useMemo<AngleOption[]>(
@@ -265,10 +280,41 @@ export function StoreSimulator() {
 
   const show3d = viewKind === "3d" && mode === "run" && !no3d;
   const flaggedInPane = shownAngles.slice(0, Number(angleCount) - 1).some((a) => a.startsWith("flagged"));
-  const multiRef = useRef({ count: angleCount, show3d: false, angles, incident, alarmOpen });
+  const multiRef = useRef({ count: angleCount, show3d: false, angles, incident, alarmOpen, viewKind, no3d, mode, alerts });
   useEffect(() => {
-    multiRef.current = { count: angleCount, show3d, angles, incident, alarmOpen };
+    multiRef.current = { count: angleCount, show3d, angles, incident, alarmOpen, viewKind, no3d, mode, alerts };
   });
+
+  /**
+   * Show what happened: the replay takes the views over (one view becomes two, the
+   * plan becomes 3D, both only until it's over). With two views the main one
+   * follows the person live and the other replays; with more, two replay.
+   */
+  const playReplay = useCallback(
+    (ev: ConcealmentEvent, alarm: boolean) => {
+      const m = multiRef.current;
+      const scene = sceneRef.current;
+      // A new alarm starts its recording; an old one plays only while it is kept.
+      if (!scene || m.no3d || m.mode !== "run" || (!alarm && !scene.canReplay(ev.id))) return;
+      scene.startReplay(ev);
+      const saved = m.incident?.saved ?? m.angles;
+      const savedCount = m.incident?.count ?? m.count;
+      const count: AngleCount = savedCount === "1" ? "2" : savedCount;
+      setIncident({ phase: "replay", place: `Aisle ${aisleCode(layout, ev.aisle)}`, camera: ev.cameraName, saved, count: savedCount, kind: m.incident?.kind ?? m.viewKind, alarm });
+      setViewKind("3d");
+      setAngleCount(count);
+      setAngles(count === "2" ? ["replay:cam", ...saved.slice(1)] : ["flagged", "replay:cam", "replay:near"]);
+    },
+    [layout],
+  );
+  /** The views as they were before a replay took them over. */
+  const restoreViews = useCallback((was: NonNullable<typeof incident>) => {
+    sceneRef.current?.stopReplay();
+    setIncident(null);
+    setAngles(was.saved);
+    setAngleCount(was.count);
+    setViewKind(was.kind);
+  }, []);
   const viewRef = useRef<View>({
     layout,
     mode,
@@ -332,19 +378,12 @@ export function StoreSimulator() {
         url = undefined;
       }
       setAlerts((list) => [...list, { ev, aisleCode: aisleCode(layout, ev.aisle), place: aislePlace(layout, ev.aisle), status: "active", snapshot: url, trail: [...ev.trail] }]);
-      // Several views: replay it on some, follow the person on another.
-      const m = multiRef.current;
-      if (m.show3d && m.count !== "1" && sceneRef.current) {
-        sceneRef.current.startReplay(ev);
-        const saved = m.incident?.saved ?? m.angles;
-        setIncident({ phase: "replay", place: `Aisle ${aisleCode(layout, ev.aisle)}`, camera: ev.cameraName, saved });
-        // Two views: the main one follows (it flies to the person by itself), the other replays.
-        setAngles(m.count === "2" ? ["replay:cam", ...saved.slice(1)] : ["flagged", "replay:cam", "replay:near"]);
-      }
+      // Replay it on screen, and follow the person live beside it.
+      playReplay(ev, true);
       setNotice(null);
       setFocusId(null);
     };
-  }, [layout]);
+  }, [layout, playReplay]);
 
   // Sound: browsers need a tap or key press first.
   useEffect(() => {
@@ -389,17 +428,22 @@ export function StoreSimulator() {
       const fs = fid !== null ? sim.shoppers.find((x) => x.id === fid) : undefined;
       setFlaggedAisle(fs ? whereIs(sim.layout, fs) : null);
       const m = multiRef.current;
-      if (m.incident && !m.alarmOpen) {
+      const scene = sceneRef.current;
+      if (m.incident?.alarm && !m.alarmOpen) {
         // Acknowledged or dismissed: the views go back to how they were.
-        sceneRef.current?.stopReplay();
-        setIncident(null);
-        setAngles(m.incident.saved);
-      } else if (m.incident?.phase === "replay" && (sceneRef.current?.replayProgress ?? 1) >= 1) {
-        // Replay over: follow from other sides instead.
-        sceneRef.current?.stopReplay();
-        setIncident({ ...m.incident, phase: "follow" });
-        setAngles(m.count === "2" ? ["flagged:side", ...m.incident.saved.slice(1)] : ["flagged", "flagged:side", "flagged:front"]);
+        restoreViews(m.incident);
+      } else if (m.incident?.phase === "replay" && (scene?.replayProgress ?? 1) >= 1) {
+        if (m.incident.alarm) {
+          // Replay over: follow from other sides instead.
+          scene?.stopReplay();
+          setIncident({ ...m.incident, phase: "follow" });
+          setAngles(m.count === "2" ? ["flagged:side", ...m.incident.saved.slice(1)] : ["flagged", "flagged:side", "flagged:front"]);
+        } else restoreViews(m.incident); // watched again: back to how it was
       }
+      const clock = scene?.replayClock ?? null;
+      setReplayClock((was) => (was?.at === clock?.at && was?.of === clock?.of ? was : clock));
+      const ids = scene ? m.alerts.filter((a) => scene.canReplay(a.ev.id)).map((a) => a.ev.id) : [];
+      setReplayable((was) => (was.length === ids.length && was.every((x, i) => x === ids[i]) ? was : ids));
       setTracking(sim.trackingCameras().length);
       setStats({
         time: sim.time,
@@ -419,7 +463,7 @@ export function StoreSimulator() {
       if (++n % 8 === 0) saveStock(stock);
     }, 250);
     return () => clearInterval(t);
-  }, []);
+  }, [restoreViews]);
 
   // The 3D view: made once, fed by the same loop and simulation as the plan.
   useEffect(() => {
@@ -797,6 +841,31 @@ export function StoreSimulator() {
 
 
   /** The alert log has the whole account; the banner only says where. */
+  /** Watch an alert's replay again; while its alarm is open, following goes on after. */
+  const rewatch = (ev: ConcealmentEvent) => playReplay(ev, alerts.some((a) => a.ev.id === ev.id && a.status === "active"));
+  const lastReplay = [...alerts].reverse().find((a) => replayable.includes(a.ev.id));
+  const clock = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;
+  const rewatchButton = lastReplay && mode === "run" && (
+    <button
+      type="button"
+      onClick={() => rewatch(lastReplay.ev)}
+      aria-label={incident?.phase === "replay" ? "Start the replay again" : "Watch the replay again"}
+      className={cn(
+        "pressable absolute top-2 right-2 z-30 inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold shadow-sm",
+        incident?.phase === "replay" ? "bg-danger text-white" : "bg-elevated/90 text-fg ring-1 ring-border backdrop-blur",
+      )}
+    >
+      <RotateCcw className="size-3.5" />
+      {incident?.phase === "replay" && replayClock ? (
+        <span className="tabular-nums">
+          Replay {clock(replayClock.at)} / {clock(replayClock.of)}
+        </span>
+      ) : (
+        <span>Rewatch replay</span>
+      )}
+    </button>
+  );
+
   const showLog = () => {
     setPanelOpen(true);
     setTimeout(() => document.getElementById("alert-log")?.scrollIntoView({ behavior: "smooth", block: "center" }), 50);
@@ -865,6 +934,8 @@ export function StoreSimulator() {
             onDismiss={(id) => setStatus(id, "dismissed")}
             onToggleMute={() => setMuted((m) => !m)}
             onDetails={showLog}
+            replayable={replayable}
+            onReplay={(a) => rewatch(a.ev)}
             inline={full}
           />
         }
@@ -1015,6 +1086,7 @@ export function StoreSimulator() {
                 </button>
               ))}
             </div>
+            {rewatchButton}
             {incident && angleCount === "2" && flaggedId !== null && (
               <p className="pointer-events-none absolute bottom-12 left-2 z-30 rounded-full bg-danger px-3 py-1.5 text-xs font-semibold text-white shadow">
                 Following #{flaggedId}
@@ -1038,6 +1110,7 @@ export function StoreSimulator() {
               aria-label="Floor plan of the simulated store with shoppers and camera views"
             />
             {alarmOpen && mode === "run" && <AlertFrame cameras={tracking} />}
+            {rewatchButton}
             {hover && mode === "run" && (hoverShelf || hoverCamera || hoverKiosk) && (
               <div
                 className="pointer-events-none absolute z-10 rounded-full bg-elevated px-3 py-1.5 text-xs font-medium whitespace-nowrap text-fg shadow-lg ring-1 ring-border"
@@ -1173,6 +1246,8 @@ export function StoreSimulator() {
                   onAck={(id) => setStatus(id, "acknowledged")}
                   onDismiss={(id) => setStatus(id, "dismissed")}
                   onFocus={(a) => setFocusId(a.ev.id)}
+                  replayable={replayable}
+                  onReplay={(a) => rewatch(a.ev)}
                 />
               </div>
               <NowCard stats={stats} layout={layout} />
