@@ -131,6 +131,16 @@ def shifted(a, b):
             rotation_angle(a[:3, :3].T @ b[:3, :3]) > SHIFT_DEG)
 
 
+def drift(calibrated, live, rounds=0):
+    """A non-blocking note when a camera no longer sits exactly where it was
+    calibrated, or None. `rounds`: big shifts seen in a row so far."""
+    if shifted(calibrated, live):
+        return f"looks moved ({rounds}/{SHIFT_ROUNDS}), calibration kept"
+    if moved(calibrated, live):
+        return "slightly moved, calibration kept"
+    return None
+
+
 def stable_pose(samples, height):
     if len(samples) < POSE_VIEWS:
         raise ValueError("Capture three fresh frames.")

@@ -4,7 +4,7 @@ from itertools import combinations
 import cv2
 import numpy as np
 
-from app.services.space.calibration import moved, rotation_angle, shifted
+from app.services.space.calibration import drift, moved, rotation_angle, shifted
 from app.services.space.mapper import people_mask
 from app.services.space.multiview import features, projection, triangulate, depth_point
 
@@ -243,4 +243,7 @@ class References:
             else "Stable",
             **info,
         )
+        # Non-blocking: shown next to the state, the pose above stays as it was.
+        if note := drift(self.poses[d], pose):
+            self.status[d]["reason"] = note
         return self.poses[d], scale, mad, err

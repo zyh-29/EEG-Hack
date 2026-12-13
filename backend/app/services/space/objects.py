@@ -370,6 +370,8 @@ def face_tables(sightings: list[Sighting], reach: float = 1.1) -> None:
         chair.position = np.array([place[0], chair.position[1], place[2]])
         inward = _rotate(-out, t.yaw)
         chair.yaw = float(np.arctan2(inward[0], inward[2]))
+        if isinstance(chair, Sighting):
+            chair.faced = True  # read from where it stands, not from which camera looked
 
 
 # --- merging across cameras ------------------------------------------------------------
@@ -472,6 +474,7 @@ class Track:
 
     surprise: float = 0.0  # running squared Mahalanobis distance of its sightings
     turned: int = 0  # sightings in a row that put its long side clearly elsewhere
+    shaped: bool = False  # its yaw has come from its own shape (or its table), not a camera's guess
 
     @property
     def repeat_geometry(self) -> bool:
@@ -506,14 +509,19 @@ def _turn(t: Track, s: Sighting) -> None:
         return
     if not s.faced:
         return
-    turn = (s.yaw - t.yaw + np.pi / 2) % np.pi - np.pi / 2  # a long side is the same either way round
+    if not t.shaped:  # until now only a guess from which camera looked: take the real one
+        t.yaw, t.shaped, t.turned = s.yaw, True, 0
+        return
+    # A long side is the same either way round; a chair facing its table is not.
+    period = np.pi if t.name in ELONGATED else 2 * np.pi
+    turn = (s.yaw - t.yaw + period / 2) % period - period / 2
     if abs(turn) < TURNED:
         t.turned = 0
         t.yaw += 0.05 * turn
         return
     t.turned += 1
     if t.turned >= TURNED_SIGHTINGS:
-        t.yaw += turn
+        t.yaw = s.yaw  # as read, front toward the camera: which way a quarter turn went is otherwise a toss-up
         t.turned = 0
 
 
@@ -567,6 +575,11 @@ class Tracker:
                     t.size[1] = max(float(top), 0.04)
             t.measured = None if t.measured is None else change.points(t.measured)
             t.velocity = change.scale * (change.rotation @ t.velocity)
+            # The front turns with the frame; furniture no longer drifts back by itself.
+            front = change.rotation @ np.array([np.sin(t.yaw), 0.0, np.cos(t.yaw)])
+            if np.hypot(front[0], front[2]) > 1e-6:
+                t.yaw = float(np.arctan2(front[0], front[2]))
+            t.turned = 0
             if t.spread is not None:
                 t.spread = change.scale**2 * change.rotation @ t.spread @ change.rotation.T
 
@@ -602,7 +615,7 @@ class Tracker:
                           set(s.cameras), now, now, measured=s.position.copy(), names={s.name: s.confidence},
                           seen_by=set(s.cameras), spread=None if s.kind == "person" else s.spread,
                           spatial_score=s.spatial_score, geometric_history=int(s.spatial_score is not None),
-                          color=s.color, paint=s.paint, paint_version=int(s.paint is not None))
+                          color=s.color, paint=s.paint, paint_version=int(s.paint is not None), shaped=s.faced)
                 )  # fmt: skip
         seen = [t for t in self.tracks if t.last_seen == now and t.kind != "person"]
         for t in seen:
@@ -636,6 +649,8 @@ class Tracker:
         looks = [t for t in (new, old) if t.paint is not None]
         paint = max((t.paint for t in looks), key=lambda p: p.score, default=None)
         version = old.paint_version + new.paint_version
+        if old.kind == "furniture" and old.shaped and not new.shaped:
+            new.yaw, new.shaped, new.turned = old.yaw, True, old.turned  # the fresh one only guessed
         old.__dict__.update(new.__dict__)
         old.id, old.first_seen, old.shown, old.rivals = keep
         old.hits, old.names, old.paint, old.paint_version = hits, names, paint, version

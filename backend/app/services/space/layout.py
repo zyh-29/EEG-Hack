@@ -20,7 +20,7 @@ from itertools import count
 
 import numpy as np
 
-from app.services.space.apart import keep_apart
+from app.services.space.apart import keep_apart, tables_apart
 from app.services.space.mapper import Surface
 from app.services.space.support import DESK_HIGH, STAND_THINGS, ground, held, on_wall
 from app.services.space.objects import MEASURED, STANDS_ON_FLOOR, Sighting, Track, _rotate, face_tables
@@ -407,6 +407,14 @@ def arrange(tracks: list[Track], layout: Layout) -> tuple[list[Track], list[Slab
         size = np.array([s.hi[0] - s.lo[0], s.height, s.hi[1] - s.lo[1]])
         yaw = -(layout.heading or 0.0)
         plain.append(Sighting("table", 1.0, np.array([x, 0.0, z]), size, yaw, 1.0, set()))
+    # Tables never stand in each other. Settled first, so chairs line up with and
+    # items stand on where each table ends up. A second copy of a table goes rather
+    # than being pushed aside as another one.
+    real = {t.id for t in drop_ghosts([t for t in out if t.name == "table"])}
+    out = [t for t in out if t.name != "table" or t.id in real]
+    out, kept = tables_apart(out, plain, layout.nudges, FLOOR_KINDS)
+    loose = [s for s, p in zip(loose, plain, strict=True) if any(p is k for k in kept)]
+    plain = kept
     face_tables([*out, *plain])  # chairs at the final tables' edges
     out = drop_ghosts(out)
     tops = [(t.position, t.size, t.yaw) for t in [*out, *plain] if t.name in SUPPORTS]
@@ -423,8 +431,9 @@ def arrange(tracks: list[Track], layout: Layout) -> tuple[list[Track], list[Slab
                 near_top = any(abs(t.position[1] - p[1] - size[1]) < SNAP and _over(t.position, p, size, yaw) for p, size, yaw in tops)
                 if near_top or not (t.kind == "item" and held(t, out)):
                     t.position[1] = resting_height(t, tops, [x for x in out if x.name in SHELVES])
-    # Furniture never stands inside furniture. Fixed cameras place small things on
-    # the measured surface themselves, so only furniture is sorted out for them.
+    # Furniture never stands inside furniture (tables are already apart). Fixed
+    # cameras place small things and people where they were measured, so only
+    # furniture is sorted out for them.
     out = keep_apart(out, [x for x in [*out, *plain] if x.name == "table"], tops, layout.nudges, FLOOR_KINDS, items=not layout.fixed)
     for t in out:  # keeping people apart may have pushed one into something
         if t.kind == "person":

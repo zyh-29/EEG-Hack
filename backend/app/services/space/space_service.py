@@ -687,6 +687,8 @@ class SpaceService:
         for camera in cameras:
             if s.environment:
                 camera.calibration = space_map.sources.get(camera.device_id, "board verified")
+                if note := space_map.notes.get(camera.device_id):  # e.g. "slightly moved, calibration kept"
+                    camera.calibration += f" · {note}"
                 for name, value in space_map.metrics[camera.device_id].items():
                     setattr(camera, name, value)
             camera.alignment_error = space_map.alignment.get(camera.device_id)
