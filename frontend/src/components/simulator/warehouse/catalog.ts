@@ -175,6 +175,8 @@ export const DOCKS: Dock[] = [
 
 /** Where pickers drop orders to be packed: the pack-and-ship station row. */
 export const PACK_Y = 25;
+/** x of each forklift charger, along the back of the charging area; the forklift parks just north of it. */
+export const CHARGERS = [2.5, 5.5, 8.5];
 
 /** Areas painted on the floor; decoration only. "label" zones are just a caption. */
 export const ZONES: { label: string; x: number; y: number; w: number; h: number; kind: "in" | "out" | "work" | "label" }[] = [

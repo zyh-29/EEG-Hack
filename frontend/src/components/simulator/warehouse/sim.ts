@@ -12,6 +12,7 @@ import {
   DOCKS,
   FLOOR_H,
   FLOOR_W,
+  CHARGERS,
   PACK_Y,
   SKUS,
   ZONE_INFO,
@@ -238,15 +239,22 @@ function lineWalkable(blocked: Uint8Array, a: Pt, b: Pt): boolean {
   return true;
 }
 
-/** Shortest walkable route between two floor cells, as world points through cell centres. */
-export function findPath(geo: Geometry, from: Pt, to: Pt): Pt[] | null {
+/** Shortest walkable route between two floor cells, as world points through cell centres.
+ * `avoid`: more cells to go around (where others stand); such routes aren't cached. */
+export function findPath(geo: Geometry, from: Pt, to: Pt, avoid?: Uint8Array): Pt[] | null {
   const key = `${from.x},${from.y}>${to.x},${to.y}`;
-  const cached = geo.pathCache.get(key);
+  const cache = avoid ? new Map<string, Pt[] | null>() : geo.pathCache;
+  const cached = cache.get(key);
   if (cached !== undefined) return cached;
-  const { blocked } = geo;
-  if (isBlocked(blocked, from.x, from.y) || isBlocked(blocked, to.x, to.y)) {
-    geo.pathCache.set(key, null);
+  if (isBlocked(geo.blocked, from.x, from.y) || isBlocked(geo.blocked, to.x, to.y)) {
+    cache.set(key, null);
     return null;
+  }
+  let blocked = geo.blocked;
+  if (avoid) {
+    blocked = geo.blocked.map((v, i) => v | avoid[i]);
+    blocked[from.y * FLOOR_W + from.x] = 0;
+    blocked[to.y * FLOOR_W + to.x] = 0;
   }
   const N = FLOOR_W * FLOOR_H;
   const g = new Float32Array(N).fill(Infinity);
@@ -322,7 +330,7 @@ export function findPath(geo: Geometry, from: Pt, to: Pt): Pt[] | null {
     }
   }
   if (!found) {
-    geo.pathCache.set(key, null);
+    cache.set(key, null);
     return null;
   }
   const cells: Pt[] = [];
@@ -337,7 +345,7 @@ export function findPath(geo: Geometry, from: Pt, to: Pt): Pt[] | null {
     out.push(cells[j]);
     i = j;
   }
-  geo.pathCache.set(key, out);
+  cache.set(key, out);
   return out;
 }
 
@@ -394,6 +402,8 @@ export interface Agent {
   path: Pt[];
   pathI: number;
   carrying: number;
+  /** Seconds spent waiting for someone in the way. */
+  waited: number;
 }
 
 export interface TruckLine {
@@ -601,8 +611,12 @@ export function createSim(layout: Layout, seed = 20261212): SimState {
     s.stock[i].qty = k < 2 ? 0 : Math.max(1, Math.round(sku.reorder * (0.3 + rand(s) * 0.6)));
   });
 
-  const homes: Pt[] = [];
-  for (let k = 0; k < 7; k++) homes.push({ x: 2.5 + (k % 4) * 1.8, y: k < 4 ? 26.5 : 28.5 });
+  // Pickers wait beside pack and ship; forklifts park at their chargers, far enough
+  // apart to drive in and out without touching.
+  const homes: Pt[] = [
+    ...[10.5, 11.5, 12.5, 13.5].map((x) => ({ x, y: 30.5 })),
+    ...CHARGERS.map((x) => ({ x, y: 27.5 })),
+  ];
   for (let k = 0; k < 7; k++) {
     const forklift = k >= 4;
     const h = nearestFree(s.geo, homes[k].x, homes[k].y);
@@ -620,6 +634,7 @@ export function createSim(layout: Layout, seed = 20261212): SimState {
       path: [],
       pathI: 0,
       carrying: 0,
+      waited: 0,
     });
   }
   // The regular supplier truck is already on its way.
@@ -798,17 +813,102 @@ function target(s: SimState, a: Agent): Pt | null {
   return t.kind === "pick" ? packAccess(DOCKS[t.dock]) : dockAccess(DOCKS[t.dock]);
 }
 
+/** Room each one takes on the floor: a forklift with its forks is about 2 m long. */
+const RADIUS = { person: 0.35, forklift: 1.0 } as const;
+const GAP = 0.15; // m kept between two of them
+/** Seconds stuck behind someone else on the move before squeezing past (two meeting in a narrow aisle). */
+const GIVE_UP = 4;
+/** Seconds before walking past someone standing idle (they'd step aside). */
+const STEP_ASIDE = 1.5;
+
+/** People step aside for forklifts; otherwise the one who started first goes first. */
+function outranks(b: Agent, a: Agent): boolean {
+  if (b.kind !== a.kind) return b.kind === "forklift";
+  return b.id < a.id;
+}
+
+/** Who is in the way of `a`'s next step, if anyone. Nobody drives into anyone:
+ * they queue behind someone working, follow someone going the same way, and give
+ * way when they meet. */
+function inTheWay(s: SimState, a: Agent): { who: Agent; moving: boolean } | null {
+  const p = a.path[a.pathI];
+  if (!p) return null;
+  const len = Math.hypot(p.x - a.x, p.y - a.y);
+  if (len < 1e-6) return null;
+  const dx = (p.x - a.x) / len;
+  const dy = (p.y - a.y) / len;
+  for (const b of s.agents) {
+    if (b === a) continue;
+    const ox = b.x - a.x;
+    const oy = b.y - a.y;
+    const d = Math.hypot(ox, oy);
+    if (d >= RADIUS[a.kind] + RADIUS[b.kind] + GAP) continue;
+    if (ox * dx + oy * dy <= 0.1 * d) continue; // behind or beside: moving away from it
+    const moving = b.path.length > 0 && (b.phase === "toSource" || b.phase === "toDest" || b.phase === "home");
+    if (!moving) {
+      if (b.phase === "idle" && a.waited > STEP_ASIDE) continue;
+      return { who: b, moving: false }; // working there: wait in line
+    }
+    const sameWay = Math.cos(b.heading - Math.atan2(dy, dx)) > 0.3;
+    if (sameWay || outranks(b, a)) return { who: b, moving: true };
+  }
+  return null;
+}
+
+/** Floor cells too close to others for `a` to pass: everyone standing still, or everyone. */
+function crowded(s: SimState, a: Agent, everyone: boolean): Uint8Array {
+  const out = new Uint8Array(FLOOR_W * FLOOR_H);
+  for (const b of s.agents) {
+    if (b === a || (!everyone && b.path.length > 0 && b.waited === 0)) continue;
+    const r = RADIUS[a.kind] + RADIUS[b.kind];
+    for (let y = Math.floor(b.y - r); y <= b.y + r; y++) {
+      for (let x = Math.floor(b.x - r); x <= b.x + r; x++) {
+        if (x >= 0 && y >= 0 && x < FLOOR_W && y < FLOOR_H && Math.hypot(x + 0.5 - b.x, y + 0.5 - b.y) < r) out[y * FLOOR_W + x] = 1;
+      }
+    }
+  }
+  return out;
+}
+
+/** A route to where `a` is going, around whoever is in the way (null: none). */
+function plan(s: SimState, a: Agent, everyone: boolean): Pt[] | null {
+  const goal = target(s, a);
+  if (!goal) return null;
+  const from = { x: Math.floor(a.x), y: Math.floor(a.y) };
+  const path = findPath(s.geo, from, goal, crowded(s, a, everyone)) ?? findPath(s.geo, from, goal);
+  if (!path) return null;
+  const out = path.slice(); // a cached route is shared; don't edit it
+  out[0] = { x: a.x, y: a.y };
+  return out;
+}
+
 /** Walk along the path; returns true on arrival. */
 function moveAlong(s: SimState, a: Agent, h: number): boolean | null {
   if (!a.path.length) {
-    const goal = target(s, a);
-    if (!goal) return null;
-    const path = findPath(s.geo, { x: Math.floor(a.x), y: Math.floor(a.y) }, goal);
+    const path = plan(s, a, false);
     if (!path) return null;
-    a.path = path.slice(); // the cached route is shared; don't edit it
-    a.path[0] = { x: a.x, y: a.y };
+    a.path = path;
     a.pathI = 1;
   }
+  let blocked = inTheWay(s, a);
+  if (blocked) {
+    // Held up: once a second, look for a way round.
+    if (Math.floor(a.waited) !== Math.floor(a.waited + h)) {
+      const around = plan(s, a, true);
+      if (around) {
+        const held = a.path;
+        a.path = around;
+        a.pathI = 1;
+        if (inTheWay(s, a)) a.path = held;
+        else blocked = null;
+      }
+    }
+  }
+  if (blocked && !(blocked.moving && a.waited > GIVE_UP)) {
+    a.waited += h;
+    return false;
+  }
+  a.waited = 0;
   let budget = a.speed * h;
   while (budget > 0 && a.pathI < a.path.length) {
     const p = a.path[a.pathI];

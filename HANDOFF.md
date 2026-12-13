@@ -87,7 +87,8 @@ Files per sim:
   - The store detail agent ended before writing its report. Its diff was scanned and the result tested, but not reviewed line by line.
 - **Warehouse:**
   - Stock status is a small tag on the rack beam, so it can't be read from the Overview preset.
-  - Heavy goods are only stored on level 1, so forklifts rarely lift high. Workers and forklifts can overlap.
+  - Heavy goods are only stored on level 1, so forklifts rarely lift high.
+  - Workers and forklifts keep their distance: they queue behind someone working, follow, give way (people to forklifts), and route around anyone standing still. Two meeting head-on in a one-cell aisle still squeeze past after 4 s.
   - Stock drains fast on purpose, so the restock list always has items. Reloading resets the sim; a drawn layout is kept.
 - **House:**
   - People and the dog walk through furniture.
