@@ -11,6 +11,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { buildModel, disposeTree, fade } from "@/lib/space/models";
+import { fitNear } from "../depth";
 import { CAMERAS, FLOOR2_Y, PLAN_H, PLAN_W, STAIR, roomAt, stairHeight, type Camera as HouseCamera, type FloorId } from "./house";
 import { ITEMS, PEOPLE, formatClock, type Knowledge, type SimState } from "./sim";
 import type { Palette } from "./draw";
@@ -302,6 +303,7 @@ export class HouseScene {
       if (t >= 1) this.flight = null;
     }
     this.controls.update();
+    fitNear(this.camera, this.controls.target, 0.5);
     this.updateCutaway();
 
     this.updatePeople(sim, now);

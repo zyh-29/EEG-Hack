@@ -59,9 +59,10 @@ function keys(w: number, d: number, rows: number, cols: number, h: number): THRE
   return mergeGeometries(all);
 }
 
+// The screen stands at least 1 mm proud of the body: any less and the two flicker from across a room.
 const handset: Builder = (w, h, d) => [
   [plate(w, h, d, Math.min(w, d) * 0.14), 0, h / 2, 0],
-  [plate(w * 0.94, h * 0.12, d * 0.965, Math.min(w, d) * 0.12), 0, h * 0.97, 0, "screen"],
+  [plate(w * 0.94, h * 0.12, d * 0.965, Math.min(w, d) * 0.12), 0, Math.max(h * 0.97, h * 0.94 + 0.001), 0, "screen"],
 ];
 
 const printed: Builder = (w, h, d) => {

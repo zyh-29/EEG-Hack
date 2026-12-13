@@ -278,8 +278,10 @@ export function buildFloor(k: Kit, M: Materials, floor: FloorId): FloorBuild {
     const b = seg.b + ext(seg.b);
     const { full, cut } = rawSides[side];
     const wins = WINDOWS.filter((w) => w.floor === floor && w.side === side && w.at === seg.at && w.c > seg.a && w.c < seg.b).sort((p, q) => p.c - q.c);
+    // At a corner the painted core stops behind the other wall's siding, so the two never share a face.
+    const core = (v: number) => Math.min(ext(v), EXT_CORE);
     const solid = (g: THREE.Object3D, p: number, q: number, y0: number, y1: number) => {
-      along(k, g, seg.horizontal, seg.at, s, p, q, y0, y1, -EXT_IN, EXT_CORE, M.paint);
+      along(k, g, seg.horizontal, seg.at, s, Math.max(p, seg.a - core(seg.a)), Math.min(q, seg.b + core(seg.b)), y0, y1, -EXT_IN, EXT_CORE, M.paint);
       along(k, g, seg.horizontal, seg.at, s, p, q, y0, y1, EXT_CORE, EXT_OUT, M.siding);
       if (y0 === 0) along(k, g, seg.horizontal, seg.at, s, Math.max(p, seg.a), Math.min(q, seg.b), 0, 0.35, -EXT_IN - 0.04, -EXT_IN, M.trim);
     };
@@ -295,8 +297,8 @@ export function buildFloor(k: Kit, M: Materials, floor: FloorId): FloorBuild {
     }
     solid(full, cur, b, 0, extH);
     solid(cut, a, b, 0, CUT_H);
-    // The cut top reads as a section: a dark cap.
-    along(k, cut, seg.horizontal, seg.at, s, a, b, CUT_H, CUT_H + 0.02, -EXT_IN, EXT_OUT, k.mat(0x8f8a84, { rough: 0.9 }));
+    // The cut top reads as a section: a dark cap, a hair inside the wall faces.
+    along(k, cut, seg.horizontal, seg.at, s, a + 0.01, b - 0.01, CUT_H, CUT_H + 0.02, -EXT_IN + 0.01, EXT_OUT - 0.01, k.mat(0x8f8a84, { rough: 0.9 }));
   }
 
   // ----- Doors -----
@@ -422,7 +424,7 @@ function windowUnit(k: Kit, M: Materials, g: THREE.Object3D, horizontal: boolean
   along(k, g, horizontal, at, s, q, q + 0.25, sill - 0.3, head + 0.25, -EXT_IN - 0.05, -EXT_IN, tr);
   along(k, g, horizontal, at, s, p - 0.25, q + 0.25, head, head + 0.25, -EXT_IN - 0.05, -EXT_IN, tr);
   // glass + sash frames (two sashes; wide windows get mullions)
-  along(k, g, horizontal, at, s, p + 0.06, q - 0.06, sill, head - 0.06, 0.08, 0.11, M.glass);
+  along(k, g, horizontal, at, s, p + 0.05, q - 0.05, sill - 0.01, head - 0.05, 0.08, 0.11, M.glass);
   const fr = 0.12;
   const midY = (sill + head) / 2;
   along(k, g, horizontal, at, s, p + 0.06, q - 0.06, sill, sill + fr, 0.02, 0.17, tr);

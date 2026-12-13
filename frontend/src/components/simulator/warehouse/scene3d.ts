@@ -29,6 +29,7 @@ import {
   type PersonModel,
   type TruckModel,
 } from "./models3d";
+import { fitNear } from "../depth";
 import { Kit } from "./kit3d";
 import { binSlot, buildRacks, P_HEIGHT, R_HEIGHT, rackBox, wx, wz, type RackScene, type Slot } from "./racks3d";
 import { readPalette, type Palette } from "./render";
@@ -389,6 +390,7 @@ export class Warehouse3D {
     t.z = THREE.MathUtils.clamp(t.z, -FLOOR_H / 2 - 8, FLOOR_H / 2 + 8);
     t.y = THREE.MathUtils.clamp(t.y, 0, 6);
     this.controls.update();
+    fitNear(this.camera, this.controls.target, 0.3);
   }
 
   private placeLabels(s: SimState) {

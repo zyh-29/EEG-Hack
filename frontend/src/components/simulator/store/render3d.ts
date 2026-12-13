@@ -18,6 +18,7 @@ import {
   atlasMaterial,
   batchMesh,
   beltTexture,
+  boardGeometry,
   bottleGeometry,
   boxGeometry,
   canGeometry,
@@ -37,6 +38,7 @@ import {
   type FloorZone,
 } from "./models3d";
 import { Crowd, cartGeometry, cartWireMaterial, type PersonIn } from "./people3d";
+import { fitNear } from "../depth";
 import { aisleLabelSpots, paintHeat, sectionRect, type Theme } from "./render";
 
 export type Preset = "overview" | "iso" | "follow";
@@ -452,6 +454,7 @@ export class StoreScene3D {
     }
     this.controls.update();
     if (this.camera.position.y < 0.6) this.camera.position.y = 0.6;
+    fitNear(this.camera, this.controls.target, 0.3);
   }
 
   /* ---------------- Picking ---------------- */
@@ -698,18 +701,18 @@ export class StoreScene3D {
     const trim = C(0xb9bcc2);
     const T = 0.5;
     const tall = (x0: number, z0: number, w: number, d: number) => {
-      B.paint.slab(x0, z0, w, d, 0, WALL_H, wall);
+      B.paint.slab(x0, z0, w, d, 0, WALL_H - 0.04, wall);
       B.paint.slab(x0, z0, w, d, WALL_H - 0.04, 0.08, cut);
       // Rubber base and a mid trim line on the inner faces.
       const inX = w > d;
       if (inX) {
         const zf = z0 < L.h / 2 ? z0 + d : z0 - 0.02;
-        B.paint.slab(x0, zf, w, 0.02, 0, 0.3, base);
-        B.paint.slab(x0, zf, w, 0.02, 4.2, 0.08, trim);
+        B.paint.slab(x0 + T, zf, w - 2 * T, 0.02, 0, 0.3, base);
+        B.paint.slab(x0 + T, zf, w - 2 * T, 0.02, 4.2, 0.08, trim);
       } else {
         const xf = x0 < L.w / 2 ? x0 + w : x0 - 0.02;
-        B.paint.slab(xf, z0, 0.02, d, 0, 0.3, base);
-        B.paint.slab(xf, z0, 0.02, d, 4.2, 0.08, trim);
+        B.paint.slab(xf, z0, 0.02, d - T, 0, 0.3, base);
+        B.paint.slab(xf, z0, 0.02, d - T, 4.2, 0.08, trim);
       }
     };
     tall(0, 0, L.w, T);
@@ -725,7 +728,7 @@ export class StoreScene3D {
     let x0 = T;
     const front = (a: number, b: number) => {
       if (b - a <= 0.01) return;
-      B.paint.slab(a, L.h - T, b - a, T, 0, FRONT_H, wall);
+      B.paint.slab(a, L.h - T, b - a, T, 0, FRONT_H - 0.04, wall);
       B.paint.slab(a, L.h - T, b - a, T, FRONT_H - 0.04, 0.08, cut);
       B.paint.slab(a, L.h - T - 0.02, b - a, 0.02, 0, 0.3, base);
     };
@@ -742,15 +745,18 @@ export class StoreScene3D {
     const z = L.h - 0.25;
     for (const d of L.doors) {
       const H = 4.4;
-      B.metal.slab(d.x - 0.1, L.h - 0.5, 0.2, 0.5, 0, H, frame);
-      B.metal.slab(d.x + d.w - 0.1, L.h - 0.5, 0.2, 0.5, 0, H, frame);
-      B.metal.slab(d.x - 0.1, L.h - 0.5, d.w + 0.2, 0.5, H, 0.3, frame);
+      // The frame is a little deeper than the wall it sits in, so their faces don't coincide.
+      const fz = L.h - 0.53;
+      const fd = 0.55;
+      B.metal.slab(d.x - 0.1, fz, 0.2, fd, 0, H, frame);
+      B.metal.slab(d.x + d.w - 0.1, fz, 0.2, fd, 0, H, frame);
+      B.metal.slab(d.x - 0.1, fz, d.w + 0.2, fd, H, 0.3, frame);
       // Track on the floor.
       B.metal.slab(d.x, L.h - 0.32, d.w, 0.14, 0, 0.03, C(0x8e9197));
       const entrance = d.kind === "entrance";
       const { tex, aspect } = signTexture(entrance ? "ENTRANCE" : "EXIT", { bg: entrance ? "#1f7a45" : "#3a3d42", fg: "#ffffff" });
       const sh = 0.42;
-      const sign = new THREE.Mesh(new THREE.BoxGeometry(Math.min(d.w - 0.3, sh * aspect), sh, 0.06), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
+      const sign = new THREE.Mesh(boardGeometry(Math.min(d.w - 0.3, sh * aspect), sh, 0.06), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
       sign.position.set(d.x + d.w / 2, H + 0.25, L.h - 0.5 - 0.05);
       const sign2 = sign.clone();
       sign2.position.z = L.h + 0.03;
@@ -827,7 +833,7 @@ export class StoreScene3D {
       fbox(B.screen, F, reg - 0.12, reg + 0.12, cust * t * 0.42, cust * t * 0.43, 2.28, 2.47, C(0xffffff));
       // Bagging carousel with white bags.
       const bag0 = len * 0.72;
-      fbox(B.paint, F, bag0, len - 0.05, -t / 2 + 0.05, t / 2 - 0.05, 1.5, 1.56, steel);
+      fbox(B.paint, F, bag0, len - 0.03, -t / 2 + 0.03, t / 2 - 0.03, 1.5, 1.56, steel);
       const [bx, bz] = at(F, (bag0 + len) / 2, 0);
       B.metal.cyl(bx, 1.56, bz, 0.04, 0.9, steel);
       for (let i = 0; i < 3; i++) {
@@ -851,13 +857,13 @@ export class StoreScene3D {
       const cx = c.x + c.w / 2;
       const cz = c.y + c.h / 2;
       B.paint.box(cx, 0.08, cz, 0.84, 0.16, 0.74, kick);
-      B.paint.box(cx, 0.95, cz, 0.84, 1.6, 0.74, body);
+      B.paint.box(cx, 0.955, cz, 0.84, 1.59, 0.74, body);
       B.metal.box(cx, 1.78, cz, 0.88, 0.06, 0.78, steel);
       // The customer stands on the +x side (where the engine puts the pay spot).
       B.paint.box(cx + 0.08, 1.82, cz, 0.4, 0.03, 0.5, darkC);
       B.glow.box(cx + 0.08, 1.84, cz, 0.03, 0.005, 0.3, C(0xff3b30));
       B.metal.box(cx - 0.3, 2.15, cz, 0.06, 0.7, 0.06, steel);
-      const scr = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.46, 0.04), new THREE.MeshBasicMaterial({ map: screenTexture("self"), toneMapped: false }));
+      const scr = new THREE.Mesh(boardGeometry(0.62, 0.46, 0.04), new THREE.MeshBasicMaterial({ map: screenTexture("self"), toneMapped: false }));
       scr.position.set(cx - 0.24, 2.6, cz);
       scr.rotation.order = "YXZ";
       scr.rotation.y = Math.PI / 2;
@@ -903,8 +909,8 @@ export class StoreScene3D {
     const t = F.t;
     const len = F.len;
     const kick = C(0x3b3d42);
-    const staffAt = (a: number, uniform: string) => {
-      const [sx, sz] = at(F, a, back * (t / 2 + 0.5));
+    const staffAt = (a: number, uniform: string, gap = 0.5) => {
+      const [sx, sz] = at(F, a, back * (t / 2 + gap));
       const yaw = F.vertical ? (back > 0 ? Math.PI : 0) : back > 0 ? -Math.PI / 2 : Math.PI / 2;
       this.staff.push({ id: -1 - this.staff.length, x: sx, z: sz, action: "staff", backpack: false, items: 0, look: null, yaw, uniform });
     };
@@ -915,7 +921,7 @@ export class StoreScene3D {
       fbox(B.paint, F, -0.05, len + 0.05, -t / 2 - 0.05, t / 2 + 0.05, 1.8, 1.88, C(0xf1ede6));
       // Pastry case: glass box with a lit inside and pastries.
       fbox(B.glass, F, len * 0.08, len * 0.45, -t / 2 + 0.05, t / 2 - 0.05, 1.88, 2.5);
-      fbox(B.glow, F, len * 0.08, len * 0.45, -t / 2 + 0.06, t / 2 - 0.06, 2.47, 2.49, C(0xfff2d0));
+      fbox(B.glow, F, len * 0.08 + 0.02, len * 0.45 - 0.02, -t / 2 + 0.06, t / 2 - 0.06, 2.47, 2.49, C(0xfff2d0));
       const r = rng(hash(f.id));
       for (let i = 0; i < 10; i++) {
         const [px, pz] = at(F, len * (0.1 + r() * 0.32), (r() - 0.5) * t * 0.6);
@@ -934,7 +940,7 @@ export class StoreScene3D {
       }
       // Menu board hanging behind, pendant lights over the counter.
       const [mx, mz] = at(F, len / 2, back * (t / 2 + 0.3));
-      const menu = new THREE.Mesh(new THREE.BoxGeometry(Math.min(len, 4), 2, 0.08), new THREE.MeshBasicMaterial({ map: menuTexture(), toneMapped: false }));
+      const menu = new THREE.Mesh(boardGeometry(Math.min(len, 4), 2, 0.08), new THREE.MeshBasicMaterial({ map: menuTexture(), toneMapped: false }));
       menu.position.set(mx, 4.8, mz);
       if (F.vertical) menu.rotation.y = Math.PI / 2;
       this.statics.add(menu);
@@ -959,20 +965,20 @@ export class StoreScene3D {
       fbox(B.glass, F, 0, len, -back * 0.05, back * 0.05, 2.08, 3.6);
       fbox(B.paint, F, -0.1, len + 0.1, -t / 2 - 0.2, t / 2 + 0.2, 3.6, 3.9, white);
       fbox(B.glow, F, -0.1, len + 0.1, -back * (t / 2 + 0.2), -back * (t / 2 + 0.21), 3.62, 3.88, C(0xe9fff4));
-      // Prescription bins on the wall behind.
+      // Prescription bins: shallow, on the face of the wall half a cell behind the counter.
       const binA = len * 0.05;
       const r = rng(hash(f.id));
       for (let row = 0; row < 4; row++) {
         for (let a = binA; a < len - 0.3; a += 0.42) {
-          const [bx, bz] = at(F, a + 0.2, back * (t / 2 + 0.85));
-          B.paint.box(bx, 1.4 + row * 0.55, bz, F.vertical ? 0.3 : 0.38, 0.4, F.vertical ? 0.38 : 0.3, C(r() < 0.5 ? 0x4f8fdb : r() < 0.5 ? 0xf2f2f2 : 0xf0b429));
+          const [bx, bz] = at(F, a + 0.2, back * (t / 2 + 0.44));
+          B.paint.box(bx, 1.4 + row * 0.55, bz, F.vertical ? 0.1 : 0.38, 0.4, F.vertical ? 0.38 : 0.1, C(r() < 0.5 ? 0x4f8fdb : r() < 0.5 ? 0xf2f2f2 : 0xf0b429));
         }
       }
       this.hangingSign("PICK UP", ...at(F, len * 0.25, -back * (t / 2 + 0.2)), 4.6, { bg: "#2f7d62", fg: "#ffffff", h: 0.5 });
       this.hangingSign("DROP OFF", ...at(F, len * 0.75, -back * (t / 2 + 0.2)), 4.6, { bg: "#2f7d62", fg: "#ffffff", h: 0.5 });
       this.hangingSign(label.replace(/ counter/i, "").toUpperCase(), cx, cz, 6.4, { bg: "#ffffff", fg: "#1f5e49" });
-      staffAt(len * 0.3, "#f4f4f4");
-      staffAt(len * 0.72, "#f4f4f4");
+      staffAt(len * 0.3, "#f4f4f4", 0.25);
+      staffAt(len * 0.72, "#f4f4f4", 0.25);
       return;
     }
     const electronics = /electr/i.test(label);
@@ -982,7 +988,7 @@ export class StoreScene3D {
     fbox(B.paint, F, 0, len, -t / 2, t / 2, 0.14, electronics ? 1.2 : 1.9, body);
     if (electronics) {
       fbox(B.glass, F, 0.05, len - 0.05, -t / 2 + 0.04, t / 2 - 0.04, 1.2, 1.95);
-      fbox(B.glow, F, 0.05, len - 0.05, -t / 2 + 0.06, t / 2 - 0.06, 1.2, 1.22, C(0xe8f2ff));
+      fbox(B.glow, F, 0.07, len - 0.07, -t / 2 + 0.06, t / 2 - 0.06, 1.2, 1.22, C(0xe8f2ff));
       fbox(B.metal, F, 0.02, len - 0.02, -t / 2 + 0.02, t / 2 - 0.02, 1.95, 1.99, steel);
       const r = rng(hash(f.id));
       for (let a = 0.3; a < len - 0.2; a += 0.5) {
@@ -995,7 +1001,9 @@ export class StoreScene3D {
     for (let a = len * 0.25; a < len; a += len * 0.5) {
       const [sx, sz] = at(F, a, back * 0.15);
       B.paint.box(sx, 2.25, sz, F.vertical ? 0.06 : 0.55, 0.38, F.vertical ? 0.55 : 0.06, C(0x1c1d20));
-      B.screen.box(sx, 2.25, sz - (F.vertical ? 0 : back * 0.035), F.vertical ? 0.07 : 0.5, 0.32, F.vertical ? 0.5 : 0.07, C(0xffffff));
+      // The picture: a thin sheet on the monitor's face, too thin for its edges to show.
+      const [px, pz] = at(F, a, back * 0.15 - back * 0.034);
+      B.screen.box(px, 2.25, pz, F.vertical ? 0.01 : 0.5, 0.32, F.vertical ? 0.5 : 0.01, C(0xffffff));
       staffAt(a, electronics ? "#2c5a7a" : "#2c5a7a");
     }
     if (label) this.hangingSign(label.toUpperCase(), cx, cz, 5.6, { bg: "#22262c", fg: "#ffffff", h: 0.6 });
@@ -1031,7 +1039,7 @@ export class StoreScene3D {
     const h = o.h ?? 0.8;
     const w = h * aspect;
     const g = new THREE.Group();
-    const panel = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.06), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, transparent: true }));
+    const panel = new THREE.Mesh(boardGeometry(w, h, 0.06), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, transparent: true }));
     panel.rotation.x = -(o.tilt ?? 0.35);
     g.add(panel);
     g.position.set(x, y, z);
@@ -1138,7 +1146,7 @@ export class StoreScene3D {
       const liner = C(0xf2f5f7);
       // Cabinet: back, ends, base, canopy.
       fbox(B.paint, F, 0, len, -f * t / 2, -f * (t / 2 - 0.08), 0, H, cabinet);
-      fbox(B.paint, F, 0, len, -f * (t / 2 - 0.08), -f * (t / 2 - 0.1), 0.3, H - 0.4, liner);
+      fbox(B.paint, F, 0.04, len - 0.04, -f * (t / 2 - 0.08), -f * (t / 2 - 0.1), 0.3, H - 0.4, liner);
       for (const a of [0, len - 0.08]) fbox(B.paint, F, a, a + 0.08, -t / 2, t / 2, 0, H, cabinet);
       fbox(B.paint, F, 0, len, -t / 2, t / 2, 0, 0.3, cabinet);
       fbox(B.paint, F, -0.02, len + 0.02, -t / 2, t / 2 + 0.06, H - 0.4, H, cabinet);
@@ -1151,8 +1159,9 @@ export class StoreScene3D {
       const dw = len / nd;
       const fc = f * (t / 2 - 0.02);
       for (let i = 0; i < nd; i++) {
-        const a0 = i * dw;
-        const a1 = a0 + dw;
+        // Stop short of the cabinet's end panels.
+        const a0 = Math.max(0.02, i * dw);
+        const a1 = Math.min(len - 0.02, (i + 1) * dw);
         const frame = C(0x3c4046);
         fbox(B.metal, F, a0, a0 + 0.07, fc - 0.03, fc + 0.03, 0.3, H - 0.4, frame);
         fbox(B.metal, F, a1 - 0.07, a1, fc - 0.03, fc + 0.03, 0.3, H - 0.4, frame);
@@ -1166,7 +1175,7 @@ export class StoreScene3D {
       // Gondola: kick plate, base deck, pegboard spine with uprights, shelves with price channels, top cap.
       fbox(B.paint, F, 0.02, len - 0.02, -t / 2 + 0.03, t / 2 - 0.03, 0, 0.14, kick);
       fbox(B.paint, F, 0.02, len - 0.02, -t / 2 + 0.02, t / 2 - 0.02, 0.14, levels[0], deck);
-      fbox(B.peg, F, 0.02, len - 0.02, -0.04, 0.04, 0, H, C(0xffffff), [len * 2, H * 2]);
+      fbox(B.peg, F, 0.03, len - 0.03, -0.04, 0.04, 0, H, C(0xffffff), [len * 2, H * 2]);
       const bays = Math.max(1, Math.round(len / 2.4));
       for (let i = 0; i <= bays; i++) {
         const a = Math.min(len - 0.04, Math.max(0.04, (i / bays) * len));
@@ -1189,7 +1198,8 @@ export class StoreScene3D {
           fbox(B.paint, F, a0, a1, -t / 2 + 0.03, t / 2 - 0.03, 0, 0.14, kick);
           fbox(B.paint, F, a0, a1, -t / 2, t / 2, 0.14, 0.3, deck);
           const back0 = e < 0 ? -0.06 : len;
-          fbox(B.paint, F, back0, back0 + 0.06, -t / 2, t / 2, 0, H, deck);
+          // Between the kick plate and the coloured header, which cover the rest.
+          fbox(B.paint, F, back0, back0 + 0.06, -t / 2, t / 2, 0.14, H - 0.55, deck);
           fbox(B.paint, F, a0, a1, -t / 2 - 0.02, t / 2 + 0.02, H - 0.55, H + 0.1, capC);
           for (const ly of [1.1, 1.9]) fbox(B.metal, F, a0, a1, -t / 2 + 0.02, t / 2 - 0.02, ly - 0.04, ly, deck);
           const tile = hash(s.id + e) % 64;
@@ -1361,19 +1371,23 @@ export class StoreScene3D {
     const duct = C(0xb5b9bf);
     // Roof deck and the walls above the cut line.
     const deck = C(0x8d9096);
-    B.ceiling.box(L.w / 2, CEIL_H + 0.65, L.h / 2, L.w, 0.1, L.h, deck);
+    // Everything stays inside the walls, which butt together at the corners.
+    const inW = L.w - 1;
+    const inH = L.h - 1;
+    B.ceiling.box(L.w / 2, CEIL_H + 0.65, L.h / 2, inW, 0.1, inH, deck);
     const wall = C(0xe4e0d9);
-    const up = CEIL_H + 0.7 - WALL_H;
-    B.ceiling.slab(0, 0, L.w, 0.5, WALL_H, up, wall);
-    B.ceiling.slab(0, 0, 0.5, L.h, WALL_H, up, wall);
-    B.ceiling.slab(L.w - 0.5, 0, 0.5, L.h, WALL_H, up, wall);
-    B.ceiling.slab(0, L.h - 0.5, L.w, 0.5, 5.2, CEIL_H + 0.7 - 5.2, C(0xd8dadd));
+    const y0 = WALL_H + 0.04; // on top of the cut wall's dark cap
+    const up = CEIL_H + 0.7 - y0;
+    B.ceiling.slab(0, 0, L.w, 0.5, y0, up, wall);
+    B.ceiling.slab(0, 0.5, 0.5, L.h - 0.5, y0, up, wall);
+    B.ceiling.slab(L.w - 0.5, 0.5, 0.5, L.h - 0.5, y0, up, wall);
+    B.ceiling.slab(0.5, L.h - 0.5, inW, 0.5, 5.2, CEIL_H + 0.7 - 5.2, C(0xd8dadd));
     for (let x = 6; x < L.w; x += 8) {
-      B.ceiling.box(x, CEIL_H, L.h / 2, 0.18, 0.6, L.h, steel);
-      B.ceiling.box(x, CEIL_H - 0.28, L.h / 2, 0.5, 0.05, L.h, steel);
+      B.ceiling.box(x, CEIL_H, L.h / 2, 0.18, 0.6, inH, steel);
+      B.ceiling.box(x, CEIL_H - 0.28, L.h / 2, 0.5, 0.05, inH, steel);
     }
-    for (let z = 4; z < L.h; z += 6) B.ceiling.box(L.w / 2, CEIL_H + 0.35, z, L.w, 0.14, 0.12, steel);
-    B.ceiling.add(new THREE.CylinderGeometry(0.5, 0.5, L.w, 16).rotateZ(Math.PI / 2), new THREE.Matrix4().makeTranslation(L.w / 2, CEIL_H - 0.9, L.h * 0.35), duct);
+    for (let z = 4; z < L.h; z += 6) B.ceiling.box(L.w / 2, CEIL_H + 0.35, z, inW, 0.14, 0.12, steel);
+    B.ceiling.add(new THREE.CylinderGeometry(0.5, 0.5, inW, 16).rotateZ(Math.PI / 2), new THREE.Matrix4().makeTranslation(L.w / 2, CEIL_H - 0.9, L.h * 0.35), duct);
     for (let z = 5; z < L.h - 2; z += 5)
       for (let x = 4; x < L.w - 2; x += 8) {
         B.ceiling.box(x, CEIL_H - 1.6, z, 3, 0.12, 0.4, C(0xd9dbe0));

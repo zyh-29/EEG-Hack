@@ -29,6 +29,18 @@ export function rng(seed: number) {
   };
 }
 
+/** Draw something that may cross the edges of a repeating size x size tile, so it carries on at the other side. */
+function wrapped(ctx: CanvasRenderingContext2D, size: number, draw: () => void) {
+  for (const dx of [-size, 0, size]) {
+    for (const dy of [-size, 0, size]) {
+      ctx.save();
+      ctx.translate(dx, dy);
+      draw();
+      ctx.restore();
+    }
+  }
+}
+
 /** Speckle a canvas region with soft noise. */
 function noise(ctx: CanvasRenderingContext2D, w: number, h: number, n: number, alpha: number, seed: number, light = "255,255,255", dark = "0,0,0") {
   const r = rng(seed);
@@ -84,7 +96,9 @@ export function cartonTexture(): THREE.CanvasTexture {
 /** Welded wire decking: transparent between wires, with two support channels. */
 export function wireDeckTexture(): THREE.CanvasTexture {
   const [cv, ctx] = canvas(128, 64);
-  ctx.clearRect(0, 0, 128, 64);
+  // Gaps are the wire colour at almost no opacity, so shrinking the texture doesn't blend in black.
+  ctx.fillStyle = "rgba(201,204,209,0.02)";
+  ctx.fillRect(0, 0, 128, 64);
   ctx.fillStyle = "#c9ccd1";
   for (let x = 0; x < 128; x += 8) ctx.fillRect(x, 0, 2, 64);
   for (let y = 0; y < 64; y += 16) ctx.fillRect(0, y, 128, 2);
@@ -112,19 +126,23 @@ export function concreteTexture(dark: boolean): THREE.CanvasTexture {
     g.addColorStop(0, `rgba(${c},${(0.02 + r() * 0.04).toFixed(3)})`);
     g.addColorStop(1, `rgba(${c},0)`);
     ctx.fillStyle = g;
-    ctx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+    wrapped(ctx, 512, () => ctx.fillRect(x - rad, y - rad, rad * 2, rad * 2));
   }
   noise(ctx, 512, 512, 9000, 0.07, 13);
   // Tyre scuffs
   ctx.strokeStyle = dark ? "rgba(0,0,0,0.12)" : "rgba(30,30,30,0.05)";
   ctx.lineWidth = 6;
   for (let i = 0; i < 10; i++) {
-    ctx.beginPath();
     const x = r() * 512;
     const y = r() * 512;
-    ctx.moveTo(x, y);
-    ctx.bezierCurveTo(x + r() * 200 - 100, y + r() * 200 - 100, x + r() * 200 - 100, y + r() * 200 - 100, x + r() * 300 - 150, y + r() * 300 - 150);
-    ctx.stroke();
+    const [ax, ay, bx, by] = [0, 0, 0, 0].map(() => r() * 200 - 100);
+    const [ex, ey] = [0, 0].map(() => r() * 300 - 150);
+    wrapped(ctx, 512, () => {
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.bezierCurveTo(x + ax, y + ay, x + bx, y + by, x + ex, y + ey);
+      ctx.stroke();
+    });
   }
   return tex(cv, true, true);
 }

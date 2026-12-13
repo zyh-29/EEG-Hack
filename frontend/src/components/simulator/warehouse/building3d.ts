@@ -186,7 +186,7 @@ export function buildShell(dark: boolean): { group: THREE.Group; roof: THREE.Gro
     group.add(door);
     // Lip
     const lip = new THREE.Group();
-    lip.position.set(cx, -0.02, outer);
+    lip.position.set(cx, 0.008, outer);
     const lm = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.025, 0.42), steel);
     lm.position.z = out * 0.21;
     lm.castShadow = true;

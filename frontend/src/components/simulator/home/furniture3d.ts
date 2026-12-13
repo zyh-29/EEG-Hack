@@ -12,7 +12,7 @@ const wz = (y: number) => y - 15;
 
 /** How high each surface is, in feet: where things set down on it sit. */
 export const TOP: Record<string, number> = {
-  workbench: 3, mudbench: 1.55, counter: 3, island: 3, dtable: 2.5, sideboard: 2.8, hbvanity: 2.85,
+  workbench: 3, mudbench: 1.55, counter: 3, island: 3, dtable: 2.5, sideboard: 2.81, hbvanity: 2.85,
   console: 2.6, shoebench: 1.5, sofa: 1.55, coffeetable: 1.4, tvstand: 1.8, armchair: 1.55, sidetable: 2,
   mayabed: 2.05, mayadesk: 2.5, mayanight: 2, leobed: 2.05, leodesk: 2.5, toychest: 1.85, pbed: 2.2, nightl: 2.1,
   nightr: 2.1, dresser: 2.9, pvanity: 2.85, kbvanity: 2.85, halltable: 2.6, ptable: 1.8, bookshelf: 4.6,
@@ -157,7 +157,7 @@ function plant(k: Kit, g: THREE.Object3D, x: number, y: number, z: number, s = 1
 
 function rug(k: Kit, g: THREE.Object3D, x: number, z: number, w: number, d: number, color: number, border: number) {
   k.rbox(g, w, 0.04, d, 0.02, x, 0.005, z, k.mat(border, { rough: 1 }));
-  k.box(g, w - 0.6, 0.045, d - 0.6, x, 0.005, z, k.mat(color, { rough: 1 }));
+  k.box(g, w - 0.6, 0.05, d - 0.6, x, 0.005, z, k.mat(color, { rough: 1 }));
 }
 
 function piece(k: Kit, m: Mats, f: Furniture, W: number, D: number, g: THREE.Group) {
@@ -180,9 +180,10 @@ function piece(k: Kit, m: Mats, f: Furniture, W: number, D: number, g: THREE.Gro
       k.box(g, 2.5, 2.85, D - 0.05, rx, 0.02, 0, m.steel);
       k.box(g, 2.2, 1.2, 0.05, rx, 0.6, D / 2, k.mat(0x22252a, { rough: 0.1, metal: 0.3 }));
       k.box(g, 2.0, 0.07, 0.1, rx, 2.0, D / 2 + 0.05, m.chrome);
-      k.box(g, 2.5, 0.06, D - 0.1, rx, 2.88, 0, k.mat(0x111215, { rough: 0.15 }));
+      // cooktop, just proud of the counter around it
+      k.box(g, 2.5, 0.14, D - 0.1, rx, 2.88, 0, k.mat(0x111215, { rough: 0.15 }));
       for (const [bx, bz, r] of [[-0.6, -0.4, 0.33], [0.6, -0.4, 0.26], [-0.6, 0.45, 0.26], [0.6, 0.45, 0.33]] as const) {
-        k.cyl(g, r, r, 0.03, rx + bx, 2.94, bz, k.mat(0x3a3d42, { rough: 0.5, metal: 0.4 }), 18);
+        k.cyl(g, r, r, 0.03, rx + bx, 3.02, bz, k.mat(0x3a3d42, { rough: 0.5, metal: 0.4 }), 18);
       }
       // hood and upper cabinets (none over the window)
       k.box(g, 2.6, 0.5, 1.6, rx, 5.4, -D / 2 + 0.8, m.steel);
@@ -250,7 +251,8 @@ function piece(k: Kit, m: Mats, f: Furniture, W: number, D: number, g: THREE.Gro
       for (let i = 0; i < 4; i++) {
         const x = -W / 2 + (W / 4) * (i + 0.5);
         k.box(g, 0.08, 0.08, 0.3, x, 5.2, -D / 2 + 0.25, m.black);
-        if (i < 3) k.rbox(g, 1.0, 2.2, 0.35, 0.12, x, 3.1, -D / 2 + 0.35, k.mat(coats[i], { rough: 0.9 }));
+        // Neighbouring coats overlap, so every other one hangs a little further out.
+        if (i < 3) k.rbox(g, 1.0, 2.2, 0.35, 0.12, x, 3.1 - (i % 2) * 0.05, -D / 2 + 0.35 + (i % 2) * 0.05, k.mat(coats[i], { rough: 0.9 }));
       }
       k.rbox(g, 0.9, 0.35, 0.6, 0.1, -W / 3, 0.38, 0.1, k.mat(0x6b4226, { rough: 0.7 }));
       break;
@@ -285,7 +287,7 @@ function piece(k: Kit, m: Mats, f: Furniture, W: number, D: number, g: THREE.Gro
     case "pvanity":
     case "kbvanity": {
       const body = k.mat(f.id === "pvanity" ? 0x51606e : 0xe8e4dc, { rough: 0.5 });
-      k.box(g, W, 2.65, D - 0.1, 0, 0.2, -0.05, body);
+      k.box(g, W, 2.53, D - 0.1, 0, 0.2, -0.05, body);
       k.box(g, W - 0.15, 0.2, D - 0.35, 0, 0, -0.15, m.black);
       const n = Math.max(1, Math.round(W / 1.6));
       for (let i = 0; i < n; i++) {
@@ -523,7 +525,7 @@ function piece(k: Kit, m: Mats, f: Furniture, W: number, D: number, g: THREE.Gro
       for (const i of [-1, 1]) k.box(g, 0.1, top, D, i * (W / 2 - 0.05), 0, 0, frame);
       k.box(g, W, 0.1, D, 0, top - 0.1, 0, frame);
       k.box(g, W, 0.04, 0.04, 0, 0, -D / 2 + 0.02, frame);
-      k.box(g, W - 0.1, top, 0.05, 0, 0, -D / 2 + 0.03, k.mat(0xe7e3da, { rough: 0.8 }));
+      k.box(g, W - 0.1, top - 0.1, 0.05, 0, 0, -D / 2 + 0.03, k.mat(0xe7e3da, { rough: 0.8 }));
       const colors = [0xc0392b, 0x2980b9, 0x27ae60, 0xf39c12, 0x8e44ad, 0x16a085, 0x34495e, 0xd35400, 0xecf0f1];
       const shelves = [0.15, 1.25, 2.35, 3.45];
       let seed = 7;
@@ -627,7 +629,7 @@ function decor(k: Kit, m: Mats, floor: FloorId, g: THREE.Object3D) {
       plant(k, g, px, 0, pz, s);
     }
     // garage: shelving and bins
-    const [sx, sz] = at(11.3, 2);
+    const [sx, sz] = at(11.05, 2);
     for (let i = 0; i < 4; i++) k.box(g, 1.3, 0.08, 3.5, sx, 0.5 + i * 1.6, sz + 1.5, m.steel);
     for (const i of [-1, 1]) for (const j of [-1, 1]) k.box(g, 0.08, 5.4, 0.08, sx + i * 0.6, 0, sz + 1.5 + j * 1.7, m.steel);
     for (let i = 0; i < 3; i++) k.rbox(g, 1.1, 0.9, 1.4, 0.05, sx, 0.58 + i * 1.6, sz + 0.8 + (i % 2) * 1.5, k.mat(0x3c6e91, { rough: 0.6, transparent: undefined }));

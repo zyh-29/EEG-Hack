@@ -37,9 +37,15 @@ const PANTS = [0x2a3346, 0x6b5f47, 0x1d1f24, 0x3b4252];
 const SKIN = [0xe0b38f, 0xb98563, 0x8d5a3c, 0xf1c9a5, 0x6e4430];
 const HATS = [0xf7f7f2, 0xffd21f, 0xf7f7f2, 0x2e6fd8, 0xff8a00];
 
+/**
+ * Two agents can wait on the same spot. A different depth offset for each lets one
+ * cleanly cover the other instead of the two flickering through each other.
+ */
+const ownDepth = (id: number) => ({ polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: (id % 16) * 8 });
+
 /** Worker clothing materials, shared by walking people and forklift drivers. */
 function workerMaterials(id: number, transparent: boolean) {
-  const o = { transparent };
+  const o = { transparent, ...ownDepth(id) };
   return {
     vest: std(VESTS[id % VESTS.length], { ...o, roughness: 0.6, emissive: VESTS[id % VESTS.length], emissiveIntensity: 0.12 }),
     stripe: std(0xe8ecef, { ...o, roughness: 0.25, metalness: 0.5, emissive: 0x8a8f94, emissiveIntensity: 0.35 }),
@@ -225,7 +231,7 @@ export const MAST_FREE = 0.95;
 
 /** A sit-down counterbalance forklift with a driver. */
 export function buildForklift(id = 0): ForkliftModel {
-  const o = { transparent: true };
+  const o = { transparent: true, ...ownDepth(id) };
   const paint = std(id % 2 ? 0xf2a400 : 0xe86f10, { ...o, roughness: 0.45, metalness: 0.1 });
   const weight = std(0x2d2f34, { ...o, roughness: 0.6, metalness: 0.2 });
   const dark = std(0x1d1e22, { ...o, roughness: 0.55, metalness: 0.4 });
@@ -240,6 +246,7 @@ export function buildForklift(id = 0): ForkliftModel {
   const card = std(0xffffff, { ...o, map: cartonTexture(), roughness: 0.85 });
   const wrap = std(0xeef3f7, { transparent: true, opacity: 0.28, roughness: 0.15, depthWrite: false });
   const driver = workerMaterials(id + 3, true);
+  for (const m of Object.values(driver)) Object.assign(m, ownDepth(id));
 
   const root = new THREE.Group();
   const k = new Kit();
@@ -426,18 +433,18 @@ export function buildTruck(cabColor: number): TruckModel {
   const y1 = 4.05;
   const k = new Kit();
   // Van body: textured sides, plain front and roof
-  k.box(0.02, y1 - y0, L, side, W / 2 - 0.01, (y0 + y1) / 2, L / 2);
-  k.box(0.02, y1 - y0, L, side, -W / 2 + 0.01, (y0 + y1) / 2, L / 2);
+  for (const s of [-1, 1]) k.box(0.02, y1 - y0 - 0.02, L - 0.02, side, s * (W / 2 - 0.01), (y0 + y1) / 2 - 0.01, L / 2);
   k.box(W - 0.04, 0.04, L, white, 0, y1 - 0.02, L / 2);
   k.box(W - 0.04, y1 - y0, 0.04, white, 0, (y0 + y1) / 2, L - 0.02);
-  k.box(W - 0.04, 0.04, L, dark, 0, y0 + 0.02, L / 2);
+  k.box(W - 0.04, 0.04, L - 0.04, dark, 0, y0 + 0.02, L / 2);
   k.box(W + 0.02, 0.1, L, white, 0, y1 - 0.05, L / 2);
   k.box(W + 0.02, 0.16, L, white, 0, y0 + 0.02, L / 2);
-  k.box(W + 0.03, 0.3, L - 0.6, stripe, 0, 1.9, L / 2 + 0.2);
-  // Rear frame (doors fill it)
-  for (const s of [-1, 1]) k.box(0.1, y1 - y0 + 0.1, 0.1, white, s * (W / 2 - 0.05), (y0 + y1) / 2, 0.05);
+  // (a thin strip on each side: the van is hollow, and you can see in through the dock door)
+  for (const s of [-1, 1]) k.box(0.02, 0.3, L - 0.6, stripe, s * (W / 2 + 0.005), 1.9, L / 2 + 0.2);
+  // Rear frame (doors fill it), proud of the sides and rails; the sill is proud of the frame
+  for (const s of [-1, 1]) k.box(0.1, y1 - y0 + 0.1, 0.1, white, s * (W / 2 - 0.03), (y0 + y1) / 2, 0.04);
   k.box(W, 0.18, 0.1, white, 0, y1 - 0.09, 0.05);
-  k.box(W, 0.14, 0.12, dark, 0, y0 - 0.02, 0.06);
+  k.box(W + 0.06, 0.14, 0.14, dark, 0, y0 - 0.02, 0.05);
   for (const s of [-1, 1]) {
     k.box(0.12, 0.25, 0.05, red, s * 1.05, y0 - 0.2, 0.0);
     k.box(0.08, 0.08, 0.05, amber, s * 1.25, y1 - 0.1, 0.0);
