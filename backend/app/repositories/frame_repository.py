@@ -32,23 +32,29 @@ class SQLiteFrameRepository:
         return {r["id"]: r for r in rows}
 
     @staticmethod
-    def _device_clause(device: str | None) -> tuple[str, tuple]:
-        if device is None:
-            return "", ()
+    def _filter(user_id: str, device: str | None, object_id: str | None) -> tuple[str, tuple]:
+        clause, args = "", ()
         if device == "manual":
-            return " AND json_extract(metadata, '$.device_id') IS NULL", ()
-        return " AND json_extract(metadata, '$.device_id') = ?", (device,)
+            clause = " AND json_extract(metadata, '$.device_id') IS NULL"
+        elif device is not None:
+            clause, args = " AND json_extract(metadata, '$.device_id') = ?", (device,)
+        if object_id is not None:
+            clause += " AND id IN (SELECT frame_id FROM observations WHERE user_id = ? AND object_id = ?)"
+            args = (*args, user_id, object_id)
+        return clause, args
 
-    def list(self, user_id: str, limit: int, offset: int, device: str | None = None) -> list[Row]:
-        clause, args = self._device_clause(device)
+    def list(
+        self, user_id: str, limit: int, offset: int, device: str | None = None, object_id: str | None = None
+    ) -> list[Row]:
+        clause, args = self._filter(user_id, device, object_id)
         return self.db.fetch_all(
             f"SELECT * FROM frames WHERE user_id = ?{clause} "
             "ORDER BY captured_at DESC, created_at DESC LIMIT ? OFFSET ?",
             (user_id, *args, limit, offset),
         )
 
-    def count(self, user_id: str, device: str | None = None) -> int:
-        clause, args = self._device_clause(device)
+    def count(self, user_id: str, device: str | None = None, object_id: str | None = None) -> int:
+        clause, args = self._filter(user_id, device, object_id)
         row = self.db.fetch_one(
             f"SELECT COUNT(*) AS n FROM frames WHERE user_id = ?{clause}", (user_id, *args)
         )
@@ -99,26 +105,30 @@ class SupabaseFrameRepository(SupabaseTable):
         rows = self.rows(self.table().select("*").eq("user_id", user_id).in_("id", frame_ids))
         return {r["id"]: r for r in rows}
 
-    @staticmethod
-    def _by_device(query, device: str | None):
-        if device is None:
-            return query
+    def _select(self, columns: str, user_id: str, device: str | None, object_id: str | None, **options):
+        # The inner join keeps only frames with a sighting of the object.
+        join = ", observations!inner(object_id)" if object_id else ""
+        query = self.table().select(columns + join, **options).eq("user_id", user_id)
+        if object_id:
+            query = query.eq("observations.object_id", object_id)
         if device == "manual":
-            return query.is_("metadata->>device_id", "null")
-        return query.eq("metadata->>device_id", device)
+            query = query.is_("metadata->>device_id", "null")
+        elif device is not None:
+            query = query.eq("metadata->>device_id", device)
+        return query
 
-    def list(self, user_id: str, limit: int, offset: int, device: str | None = None) -> list[Row]:
+    def list(
+        self, user_id: str, limit: int, offset: int, device: str | None = None, object_id: str | None = None
+    ) -> list[Row]:
         return self.rows(
-            self._by_device(self.table().select("*").eq("user_id", user_id), device)
+            self._select("*", user_id, device, object_id)
             .order("captured_at", desc=True)
             .order("created_at", desc=True)
             .range(offset, offset + limit - 1)
         )
 
-    def count(self, user_id: str, device: str | None = None) -> int:
-        result = self.run(
-            self._by_device(self.table().select("id", count="exact").eq("user_id", user_id), device).limit(1)
-        )
+    def count(self, user_id: str, device: str | None = None, object_id: str | None = None) -> int:
+        result = self.run(self._select("id", user_id, device, object_id, count="exact").limit(1))
         return int(result.count or 0)
 
     def sources(self, user_id: str) -> list[Row]:

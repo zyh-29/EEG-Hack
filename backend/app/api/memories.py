@@ -24,8 +24,11 @@ async def list_memories(
         str | None,
         Query(pattern=r"^[A-Za-z0-9_-]{1,64}$", description="A camera's device_id, or 'manual'"),
     ] = None,
+    object_id: Annotated[UUID | None, Query(description="Only pictures this object was seen in")] = None,
 ) -> MemoryPage:
-    return await asyncio.to_thread(memory.get_recent_memories, user_id, limit, offset, device)
+    return await asyncio.to_thread(
+        memory.get_recent_memories, user_id, limit, offset, device, str(object_id) if object_id else None
+    )
 
 
 @router.get("/sources", response_model=list[MemorySource])

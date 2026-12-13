@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/services/api";
 import type { CameraIdentity } from "@/lib/camera-identity";
 import type { useCamera } from "./use-camera";
-import type { ChangeEvent, Frame, TrackedObject, WatchPhase } from "@/types";
+import type { ChangeEvent, TrackedObject } from "@/types";
 
 const INTERVAL_MS = 1000;
 const ERROR_BACKOFF_MS = 3000;
@@ -45,12 +45,8 @@ interface Options {
  */
 export function useWatch({ capture, deviceId, locationName, cameraName, identity, kind = "browser" }: Options) {
   const [running, setRunning] = useState(false);
-  const [phase, setPhase] = useState<WatchPhase | null>(null);
-  const [motion, setMotion] = useState(0);
   const [scene, setScene] = useState<TrackedObject[]>([]);
-  const [personPresent, setPersonPresent] = useState(false);
   const [log, setLog] = useState<LoggedChange[]>([]);
-  const [lastFrame, setLastFrame] = useState<Frame | null>(null);
   const [stats, setStats] = useState<WatchStats>({ framesSent: 0, analyses: 0, stored: 0 });
   const [error, setError] = useState<string | null>(null);
   const [lastContact, setLastContact] = useState<number | null>(null);
@@ -70,7 +66,6 @@ export function useWatch({ capture, deviceId, locationName, cameraName, identity
     controller.current?.abort();
     setLiveViewer(false);
     setRunning(false);
-    setPhase(null);
   }, []);
 
   const start = useCallback(() => {
@@ -110,10 +105,7 @@ export function useWatch({ capture, deviceId, locationName, cameraName, identity
           setError(res.analysis_error);
           setLastContact(Date.now());
           setLiveViewer(res.live_viewer);
-          setPhase(res.phase);
-          setMotion(res.motion);
           setScene(res.scene);
-          if (res.analyzed) setPersonPresent(res.person_present);
           setStats((s) => ({
             framesSent: s.framesSent + 1,
             analyses: s.analyses + (res.analyzed ? 1 : 0),
@@ -121,7 +113,6 @@ export function useWatch({ capture, deviceId, locationName, cameraName, identity
           }));
           if (res.stored) {
             const at = new Date().toISOString();
-            setLastFrame(res.frame);
             setLog((prev) =>
               [
                 ...res.changes.map((c, i) => ({
@@ -143,7 +134,6 @@ export function useWatch({ capture, deviceId, locationName, cameraName, identity
             run.abort();
             setLiveViewer(false);
             setRunning(false);
-            setPhase(null);
             return;
           }
           delay = ERROR_BACKOFF_MS;
@@ -158,7 +148,6 @@ export function useWatch({ capture, deviceId, locationName, cameraName, identity
   const reset = useCallback(async () => {
     await api.resetWatch(deviceId);
     setScene([]);
-    setPhase(null);
   }, [deviceId]);
 
   // Live video loop: runs only while the backend says someone is watching.
@@ -201,6 +190,6 @@ export function useWatch({ capture, deviceId, locationName, cameraName, identity
   }, []);
 
   return {
-    running, phase, motion, scene, personPresent, log, lastFrame, stats, error, lastContact, liveViewer, start, stop, reset,
+    running, scene, log, stats, error, lastContact, liveViewer, start, stop, reset,
   };
 }

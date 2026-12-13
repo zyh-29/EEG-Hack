@@ -87,7 +87,7 @@ export function AnnotatedImage({
             <span
               className={cn(
                 "absolute left-[-2px] rounded-sm px-1.5 py-0.5 text-[12px] font-medium whitespace-nowrap",
-                a.highlight ? "bg-accent text-white" : "bg-white/85 text-black",
+                a.highlight ? "bg-accent-fill text-white" : "bg-white/85 text-black",
               )}
               style={{ top: offsets.get(a.id) }}
             >

@@ -37,6 +37,16 @@ def describe_position(box: BoundingBox) -> str:
     return f"{vertical} {horizontal} of the frame"
 
 
+def split_place(description: str | None) -> tuple[str | None, str | None]:
+    """"Desk · lower left of the frame" -> ("Desk", "lower left of the frame").
+
+    Either half may be missing: cameras without a place only store the position,
+    and manual captures only the place."""
+    parts = [p.strip() for p in (description or "").split(" · ") if p.strip()]
+    position = parts.pop() if parts and parts[-1].endswith(" of the frame") else None
+    return " · ".join(parts) or None, position
+
+
 def nearest(name: str, box: BoundingBox, others: list[tuple[str, BoundingBox]], k: int = 2) -> list[str]:
     ranked = sorted(
         ((center_distance(box, other_box), other) for other, other_box in others if other != name),

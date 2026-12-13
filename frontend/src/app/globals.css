@@ -26,6 +26,7 @@
   --muted: #515154;
   --subtle: #6e6e73;
   --accent: #0071e3;
+  --accent-fill: #0071e3; /* behind white text; the lighter dark-mode accent is too pale for that */
   --success: #1f7a35;
   --warning: #a34a00;
   --danger: #d70015;
@@ -87,6 +88,7 @@
   --color-muted: var(--muted);
   --color-subtle: var(--subtle);
   --color-accent: var(--accent);
+  --color-accent-fill: var(--accent-fill);
   --color-success: var(--success);
   --color-warning: var(--warning);
   --color-danger: var(--danger);

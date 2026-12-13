@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { ChevronRight } from "lucide-react";
 import { renderSVG } from "uqr";
 
 /** The address a phone has to open, as a code to scan. On the Recall computer
@@ -22,10 +23,17 @@ export function JoinCode() {
   if (url === undefined) return null;
   if (url === null)
     return (
-      <p className="text-sm text-subtle">
-        Phones need a secure address. Start Recall with <code className="font-mono text-fg">scripts/demo.sh</code>, then open this page
-        again for a code to scan.
-      </p>
+      <div className="space-y-2 text-sm">
+        <p className="text-base font-semibold text-fg">Phones can’t join yet</p>
+        <p className="text-subtle">Recall has to be started in phone mode first. Then a code to scan appears here.</p>
+        <details className="group/phone text-subtle">
+          <summary className="flex min-h-8 list-none items-center gap-1 text-accent [&::-webkit-details-marker]:hidden">
+            How to start phone mode <ChevronRight className="size-4 transition-transform group-open/phone:rotate-90" />
+          </summary>
+          On the Recall computer, stop Recall, run <code className="font-mono text-xs text-fg">scripts/demo.sh</code> in its folder, then
+          open this page again.
+        </details>
+      </div>
     );
   return (
     <div className="flex flex-col items-center gap-5 text-center sm:flex-row sm:text-left">

@@ -6,7 +6,7 @@ import { History, MapPin, Route, Trash2 } from "lucide-react";
 import { api } from "@/services/api";
 import { formatFull } from "@/lib/format";
 import { frameChanges } from "@/lib/frame-changes";
-import { ChangeRow } from "@/components/camera/change-log";
+import { ChangeRow } from "@/components/camera/change-row";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { ErrorState, LoadingState } from "@/components/ui/state";
