@@ -8,6 +8,7 @@ import { RigDetails } from "./rig-details";
 import { CalibrationLink } from "./calibration-setup";
 import { Benchmark } from "./benchmark";
 import { Diagnostics } from "./diagnostics";
+import { RoomSize } from "./room-size";
 import { useSpace } from "@/hooks/use-space";
 import { SyncChoice } from "./sync-mode";
 import { useRig } from "@/hooks/use-rig";
@@ -277,6 +278,7 @@ export function SpaceView() {
             </button>
           </div>
           {state?.mode === "fixed" && <Benchmark state={state} />}
+          {state && state.mode !== "fixed" && <RoomSize state={state} />}
           <RigDetails state={state} />
           {state && <Diagnostics state={state} layers={layers} onChange={setLayers} />}
         </aside>
@@ -510,12 +512,14 @@ function StatusLine({ state, reconnecting }: { state: SpaceState | null; reconne
         <span
           className="text-subtle max-md:hidden"
           title={
-            state.mode === "fixed" ? (state.scale_source === "landmarks" ? "Experimental background reference scale." : "Measured camera poses. Depth anchored at the board.") : state.scale_source === "objects"
+            state.mode === "fixed" ? (state.scale_source === "landmarks" ? "Experimental background reference scale." : "Measured camera poses. Depth anchored at the board.") : state.scale_source === "measured"
+              ? "Sizes come from a camera's tape-measured height (Advanced → Room size)."
+              : state.scale_source === "objects"
               ? `Sizes are estimated from ${state.scale_references} sightings of things with a known size, like laptops and mugs.`
-              : "Nothing with a known size is in view yet, so distances are a guess."
+              : "Nothing with a known size is in view yet, so distances are a guess. Advanced → Room size sets the true size."
           }
         >
-          {state.mode === "fixed" ? "Fixed rig · experimental depth" : state.scale_source === "objects" ? "Estimated scale" : "Scale unknown"} · 1 square = 0.5 m
+          {state.mode === "fixed" ? "Fixed rig · experimental depth" : state.scale_source === "measured" ? "Measured scale" : state.scale_source === "objects" ? "Estimated scale" : "Scale unknown"} · 1 square = 0.5 m
         </span>
       )}
     </p>

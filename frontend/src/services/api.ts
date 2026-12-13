@@ -340,6 +340,11 @@ export const api = {
     return res?.ok ? res.blob() : null;
   },
   resetSpace: () => request<void>("/api/space", { method: "DELETE" }),
+  /** Automatic mode: a camera's height above the floor sets the room's size; null forgets it. */
+  setCameraHeight: (device_id: string | null, height_m: number | null) =>
+    request<void>("/api/space/camera-height", {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ device_id, height_m }),
+    }),
 
   resetWatch: (deviceId: string) =>
     request<void>(`/api/watch/state?device_id=${encodeURIComponent(deviceId)}`, { method: "DELETE" }),

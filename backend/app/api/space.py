@@ -7,7 +7,7 @@ import asyncio
 from fastapi import APIRouter, HTTPException, Response, status
 
 from app.api.deps import AppContainer, Space, UserId
-from app.schemas.space import ExperimentCommand, RigCommand, SpaceState
+from app.schemas.space import CameraHeightCommand, ExperimentCommand, RigCommand, SpaceState
 
 router = APIRouter(prefix="/space", tags=["space"])
 
@@ -45,6 +45,18 @@ async def object_paint(object_id: int, user_id: UserId, space: Space) -> Respons
 async def reset_space(user_id: UserId, space: Space) -> Response:
     """Throw the model away and rebuild it from what the cameras see now."""
     space.reset(user_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.put("/camera-height", status_code=status.HTTP_204_NO_CONTENT)
+async def camera_height(command: CameraHeightCommand, user_id: UserId, space: Space) -> Response:
+    """Automatic mode: one camera's tape-measured height above the floor. The
+    model then takes its true size from it instead of guessing. Send no height
+    to forget it."""
+    try:
+        space.set_camera_height(user_id, command.device_id, command.height_m)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
