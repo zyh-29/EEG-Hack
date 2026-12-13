@@ -1,4 +1,4 @@
-"""Membership: 3-day free trial, then Home or Business (monthly) via Whop."""
+"""Membership: 3-day free trial, then Free, Home or Business (monthly) via Whop."""
 
 from __future__ import annotations
 
@@ -89,11 +89,14 @@ def membership(status: str = "active", plan: str = "plan_home_m", user: str | No
 
 
 # --- plans and trial -----------------------------------------------------------
-def test_two_monthly_plans(env) -> None:
+def test_free_plan_and_two_monthly_plans(env) -> None:
     client, _ = env
     plans = client.get("/api/billing/plans").json()
-    assert [p["id"] for p in plans] == ["home", "pro"]
-    home, pro = plans
+    assert [p["id"] for p in plans] == ["free", "home", "pro"]
+    free, home, pro = plans
+    assert free["price_monthly"] == "$0" and not free["purchasable"]
+    assert set(free["features"]) < set(home["features"])
+    assert not {"semantic_search", "my_items", "alerts", "room_3d", "export"} & set(free["features"])
     assert home["price_monthly"] == "$9.99" and pro["price_monthly"] == "$49.99"
     assert home["purchasable"] and pro["purchasable"]
     assert "theft_check" not in home["features"] and "guide_me" not in home["features"]
@@ -115,8 +118,34 @@ def test_new_account_gets_three_day_pro_trial(env) -> None:
         assert ask(client).status_code == 200
 
 
-def test_app_locks_when_trial_ends(env, make_image) -> None:
-    client, _ = env
+def test_trial_ends_on_the_free_plan(env, make_image) -> None:
+    client, vision = env
+    set_tier(client, "locked")  # end the trial now
+    me = client.get("/api/billing/me").json()
+    assert me["state"] == "free" and me["plan"]["id"] == "free" and me["plan"]["price_monthly"] == "$0"
+    # The core loop still works: cameras in, ask where things are, see the history
+    vision.detections = [det("wallet", 0.5, 0.5)]
+    assert frame(client, make_image(), kind="station").status_code == 200
+    assert client.get("/api/memories").status_code == 200
+    assert ask(client).status_code == 200
+    # Everything else asks for a paid plan, naming the cheapest one that has it
+    for path in ("/api/features/room-3d", "/api/export"):
+        res = client.get(path)
+        assert res.status_code == 402 and res.json()["error"] == "upgrade_required", path
+        assert res.json()["required_tier"] == "home"
+    assert client.put("/api/alerts/rules/wallet").status_code == 402
+    assert client.get("/api/features/theft-check").json()["required_tier"] == "pro"
+    # Free is offered on the plan page next to the paid plans
+    assert [p["id"] for p in client.get("/api/billing/plans").json()] == ["free", "home", "pro"]
+
+
+def test_app_locks_when_trial_ends_without_free_plan(tmp_path, make_image) -> None:
+    client, _ = build(tmp_path, free_tier_enabled=False)
+    with client:
+        _locked_checks(client, make_image)
+
+
+def _locked_checks(client, make_image) -> None:
     set_tier(client, "locked")
     blocked = client.get("/api/memories")
     assert blocked.status_code == 402 and blocked.json()["error"] == "plan_required"
@@ -125,7 +154,7 @@ def test_app_locks_when_trial_ends(env, make_image) -> None:
     # Picking a plan, the account and health still work
     me = client.get("/api/billing/me").json()
     assert me["state"] == "locked" and me["plan"] is None
-    assert client.get("/api/billing/plans").status_code == 200
+    assert [p["id"] for p in client.get("/api/billing/plans").json()] == ["home", "pro"]
     assert client.get("/api/health").status_code == 200
 
 
@@ -155,8 +184,8 @@ def test_pro_unlocks_theft_and_guide(env) -> None:
 def test_trial_length_is_configurable(tmp_path) -> None:
     client, _ = build(tmp_path, trial_days=0)
     with client:
-        assert client.get("/api/billing/me").json()["state"] == "locked"
-        assert client.get("/api/memories").status_code == 402
+        assert client.get("/api/billing/me").json()["state"] == "free"
+        assert client.get("/api/features/room-3d").status_code == 402
 
 
 def test_nothing_locks_when_billing_is_off(tmp_path) -> None:
@@ -186,7 +215,7 @@ def test_webhook_activates_and_deactivates_membership(env) -> None:
     webhook(client, {"type": "membership.updated", "data": membership(status="expired")}, msg_id="msg_2")
     assert client.get("/api/billing/me").json()["state"] == "trial"  # back to the (still running) trial
     set_tier(client, "locked")
-    assert client.get("/api/billing/me").json()["state"] == "locked"
+    assert client.get("/api/billing/me").json()["state"] == "free"
 
 
 def test_upgrade_keeps_highest_tier(env) -> None:
@@ -308,10 +337,10 @@ def test_payment_succeeded_unlocks_the_plan(env) -> None:
     assert res.json()["result"] == "membership active"
     me = client.get("/api/billing/me").json()
     assert me["state"] == "active" and me["plan"]["id"] == "pro"
-    # The membership's own events then keep it in sync (cancel -> locked again).
+    # The membership's own events then keep it in sync (cancel -> back to Free).
     webhook(client, {"type": "membership.updated", "data": membership(status="canceled", plan="plan_pro_m", id="mem_789")},
             msg_id="msg_2")
-    assert client.get("/api/billing/me").json()["state"] == "locked"
+    assert client.get("/api/billing/me").json()["state"] == "free"
 
 
 def test_payment_without_membership_is_ignored(env) -> None:

@@ -127,8 +127,12 @@ class Settings(BaseSettings):
     # see everything unlocked.
     billing_enforced: bool = True
     # New accounts get this many days of full (Business) access without a card;
-    # after that the app locks until they pick Home or Business.
+    # after that they drop to the Free plan (or, with the Free plan off, the app
+    # locks) until they pick Home or Business.
     trial_days: float = Field(default=3, ge=0)
+    # A free-forever plan with a smaller feature set for accounts whose trial has
+    # ended without a paid plan. Off = the old behavior: the app locks instead.
+    free_tier_enabled: bool = True
     # Display prices only; Whop charges whatever the plan is set to.
     tier_home_price_monthly: str = "$9.99"
     tier_pro_price_monthly: str = "$49.99"

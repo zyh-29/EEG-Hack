@@ -2,6 +2,7 @@ import { cn } from "@/lib/cn";
 import type { TierId } from "@/types";
 
 const STYLES: Record<TierId, string> = {
+  free: "bg-fill text-muted",
   trial: "bg-success/12 text-success",
   home: "bg-accent/12 text-accent",
   pro: "bg-warning/12 text-warning",

@@ -21,7 +21,7 @@ const PlanContext = createContext<PlanValue>({
 
 export const usePlan = () => useContext(PlanContext);
 
-const TIER_NAMES = { trial: "Free trial", home: "Home", pro: "Business" } as const;
+const TIER_NAMES = { free: "Free", trial: "Free trial", home: "Home", pro: "Business" } as const;
 
 /**
  * Current membership (trial, plan, or locked) for the sidebar badge and the
