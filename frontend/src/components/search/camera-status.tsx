@@ -1,5 +1,6 @@
 "use client";
 
+import { cameraName } from "@/lib/place";
 import { useCallback, useState } from "react";
 import { Cctv, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -11,7 +12,7 @@ import type { SightingCamera } from "@/types";
 export function CameraStatus({ camera }: { camera: SightingCamera }) {
   const [open, setOpen] = useState(false);
   const close = useCallback(() => setOpen(false), []);
-  const name = camera.name ?? camera.device_id;
+  const name = cameraName(camera);
 
   const status =
     camera.still_in_view === true

@@ -24,7 +24,7 @@ const NOTES: Partial<Record<Shelf["state"], string>> = {
   blocked: "Someone is in front of the shelf. Showing the last level.",
   view_changed: "The camera no longer sees this shelf. Point it back, or delete the shelf and add it again.",
   offline: "Camera offline. Showing the last level.",
-  unavailable: "The recognition model isn't available, so levels aren't updated.",
+  unavailable: "Measuring stock is off, so this level isn’t updated.",
 };
 
 export function ShelfCard({
@@ -69,7 +69,7 @@ export function ShelfCard({
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-base font-semibold">{shelf.product}</h2>
           <p className="mt-0.5 truncate text-xs text-subtle">
-            {shelf.camera_name ?? shelf.device_id}
+            {shelf.camera_name ?? "Unnamed camera"}
             {shelf.checked_at && now > 0 && ` · checked ${formatRelative(shelf.checked_at, now)}`}
           </p>
         </div>

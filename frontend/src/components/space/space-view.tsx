@@ -13,6 +13,7 @@ import { api } from "@/services/api";
 import { cn } from "@/lib/cn";
 import { titleCase } from "@/lib/format";
 import { pauseReason, rigCameras, rigReady, savedHeight, stepText } from "@/lib/space/rig";
+import { cameraName } from "@/lib/place";
 import { CAMERA_COLORS, defaultLayers, SpaceScene, type SurfaceStyle, type Viewpoint } from "@/lib/space/scene";
 import { useAppMode } from "@/hooks/use-app-mode";
 import { shelfColor, shelfStatus } from "@/lib/space/shelves";
@@ -32,10 +33,9 @@ const MODES: { value: Mode; label: string }[] = [
 
 const STYLES: { value: SurfaceStyle; label: string }[] = [
   { value: "model", label: "Model" },
-  { value: "scan", label: "Raw scan" },
+  { value: "scan", label: "Scan" },
 ];
 
-const cameraName = (c: SpaceCamera) => c.name ?? c.location_name ?? c.device_id;
 const MOVED = 0.25; // m; smaller shifts are the model settling
 const WELL_SCANNED = 0.9; // the scan hint goes away from here on
 
@@ -136,6 +136,7 @@ export function SpaceView() {
 
   const picked = state?.objects.find((o) => o.id === selected) ?? null;
   const empty = !state?.objects.length && !placed.length;
+  const hasModel = !empty || !!state?.layout; // the view controls have something to act on
 
   return (
     <div className="always-dark fixed inset-x-0 top-0 bottom-[var(--tabbar)] overflow-hidden bg-bg md:left-[var(--sidebar)]">
@@ -172,26 +173,33 @@ export function SpaceView() {
             value={mode}
             onChange={(m) => m !== mode && setAsking(m)}
           />
-          <Segmented className="shrink-0 bg-bar! ring-1 ring-border backdrop-blur-xl" label="Show" options={STYLES} value={style} onChange={setStyle} />
-          <Segmented
-            className="shrink-0 bg-bar! ring-1 ring-border backdrop-blur-xl"
-            label="Viewpoint"
-            options={[
-              { value: "orbit", label: "Orbit" },
-              { value: "top", label: "Top" },
-              ...placed.map((c) => ({ value: c.device_id, label: cameraName(c), icon: <Eye className="size-3" /> })),
-            ]}
-            value={activeView}
-            onChange={setViewpoint}
-          />
-          <Button
-            size="sm"
-            className="bg-bar! px-2.5! ring-1 ring-border backdrop-blur-xl"
-            aria-label="Rebuild the model"
-            title="Throw this model away and rebuild it from what the cameras see now"
-            icon={<RotateCcw className="size-4" />}
-            onClick={() => void reset().catch(() => undefined)}
-          />
+          {hasModel && (
+            <>
+              <Segmented className="shrink-0 bg-bar! ring-1 ring-border backdrop-blur-xl" label="Show" options={STYLES} value={style} onChange={setStyle} />
+              <Segmented
+                className="shrink-0 bg-bar! ring-1 ring-border backdrop-blur-xl"
+                label="Viewpoint"
+                options={[
+                  { value: "orbit", label: "Orbit" },
+                  { value: "top", label: "Top" },
+                  ...placed.map((c) => ({ value: c.device_id, label: cameraName(c), icon: <Eye className="size-3" /> })),
+                ]}
+                value={activeView}
+                onChange={setViewpoint}
+              />
+              <Button
+                size="sm"
+                className="bg-bar! px-2.5! ring-1 ring-border backdrop-blur-xl"
+                aria-label="Rebuild the model"
+                title="Throw this model away and rebuild it from what the cameras see now"
+                icon={<RotateCcw className="size-4" />}
+                onClick={() => {
+                  if (window.confirm("Rebuild the 3D model? This one is thrown away, and things the cameras can’t see now are forgotten in 3D. Your memories are kept."))
+                    void reset().catch(() => undefined);
+                }}
+              />
+            </>
+          )}
           <Button
             size="sm"
             className="bg-bar! px-2.5! ring-1 ring-border backdrop-blur-xl"
@@ -419,7 +427,7 @@ function Finding({
   onShow: () => void;
   onClose: () => void;
 }) {
-  const online = !camera || state?.cameras.some((c) => c.device_id === camera);
+  const online = state?.status !== "no_cameras" && (!camera || !!state?.cameras.some((c) => c.device_id === camera));
   const text = target
     ? target.visible
       ? `Your ${name}: ${standsOn(target).toLowerCase() || "in view now"}`
@@ -436,6 +444,11 @@ function Finding({
     >
       <Search className="size-3.5 shrink-0 text-accent" />
       <span className="min-w-0 flex-1">{text}</span>
+      {!target && !online && (
+        <Link href={`/search?q=${encodeURIComponent(name)}`} className="shrink-0 rounded px-1.5 py-1 text-accent hover:bg-white/10">
+          See the picture
+        </Link>
+      )}
       {target && (
         <button type="button" onClick={onShow} className="shrink-0 rounded px-1.5 py-1 text-accent hover:bg-white/10">
           Show

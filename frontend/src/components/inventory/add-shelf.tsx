@@ -1,5 +1,6 @@
 "use client";
 
+import { cameraName } from "@/lib/place";
 import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { api } from "@/services/api";
@@ -87,7 +88,7 @@ export function AddShelf({ shelves, onClose, onAdded }: { shelves: Shelf[]; onCl
                     setZone(null);
                   }}
                 >
-                  {c.name ?? c.device_id}
+                  {cameraName(c)}
                 </Button>
               ))}
             </div>

@@ -1,3 +1,4 @@
+import { describePlace } from "@/lib/place";
 import type { ChangeEvent, Frame } from "@/types";
 
 export interface FrameChanges {
@@ -21,7 +22,9 @@ export function frameChanges(frame: Frame): FrameChanges {
 }
 
 export function changeSummary(change: ChangeEvent): string {
-  if (change.kind === "moved") return `${change.previous_location ?? "?"} \u2192 ${change.location ?? "?"}`;
-  if (change.kind === "disappeared") return `was ${change.previous_location ?? "in view"}`;
-  return change.location ?? "";
+  const now = describePlace(change.location);
+  const before = describePlace(change.previous_location);
+  if (change.kind === "moved") return `${before ?? "?"} \u2192 ${now ?? "?"}`;
+  if (change.kind === "disappeared") return `Was: ${before ?? "in view"}`;
+  return now ?? "";
 }

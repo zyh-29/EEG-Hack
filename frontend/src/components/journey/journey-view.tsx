@@ -22,11 +22,19 @@ export function JourneyView() {
   const id = useSearchParams().get("item");
   if (!id) {
     return (
-      <EmptyState
-        icon={<Route className="size-4" />}
-        title="No item chosen"
-        description="Search for an item, then choose See its journey."
-      />
+      <div className="mx-auto max-w-3xl">
+        <PageHeader back={{ href: "/", label: "Home" }} title="Journey" />
+        <EmptyState
+          icon={<Route className="size-4" />}
+          title="No item chosen"
+          description="Search for an item, then choose See its journey."
+          action={
+            <Link href="/search" className="text-sm text-accent">
+              Search for an item
+            </Link>
+          }
+        />
+      </div>
     );
   }
   return <Journey key={id} id={id} />;

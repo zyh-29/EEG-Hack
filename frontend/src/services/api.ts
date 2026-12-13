@@ -160,10 +160,14 @@ export const api = {
   stats: () => request<Stats>("/api/stats"),
 
   /** device: a camera's device_id, "manual", or undefined for everything. */
-  listMemories: (limit = 20, offset = 0, device?: string) =>
+  listMemories: (limit = 20, offset = 0, device?: string, objectId?: string) =>
     request<MemoryPage>(
-      `/api/memories?limit=${limit}&offset=${offset}${device ? `&device=${encodeURIComponent(device)}` : ""}`,
+      `/api/memories?limit=${limit}&offset=${offset}${device ? `&device=${encodeURIComponent(device)}` : ""}${objectId ? `&object_id=${objectId}` : ""}`,
     ),
+  /** "Yes, that's it": the sighting is no longer a guess. */
+  confirmSighting: (observationId: string) => request<void>(`/api/observations/${observationId}/confirm`, { method: "POST" }),
+  /** "That's not it": forget the sighting, keep the picture. */
+  removeSighting: (observationId: string) => request<void>(`/api/observations/${observationId}`, { method: "DELETE" }),
   memorySources: () => request<MemorySource[]>("/api/memories/sources"),
 
   // Alerts (an item moved or disappeared)

@@ -154,10 +154,10 @@ class MemoryService:
 
     # --- memories (frames) ----------------------------------------------
     def get_recent_memories(
-        self, user_id: str, limit: int, offset: int, device: str | None = None
+        self, user_id: str, limit: int, offset: int, device: str | None = None, object_id: str | None = None
     ) -> MemoryPage:
-        frames = self.repos.frames.list(user_id, limit, offset, device)
-        total = self.repos.frames.count(user_id, device)
+        frames = self.repos.frames.list(user_id, limit, offset, device, object_id)
+        total = self.repos.frames.count(user_id, device, object_id)
         return MemoryPage(
             items=self._frames_out(user_id, frames), total=total, limit=limit, offset=offset
         )
@@ -241,7 +241,23 @@ class MemoryService:
             self.repos.observations.set_object(user_id, observation_id, target["id"])
             self.repos.objects.touch(user_id, target["id"])
             self.repos.objects.delete_orphans(user_id)
+        self.repos.observations.confirm(user_id, observation_id)  # the user said what it is
         return obs
+
+    def confirm_observation(self, user_id: str, observation_id: str) -> None:
+        """The user says the detector was right about this sighting."""
+        self._require_observation(user_id, observation_id)
+        self.repos.observations.confirm(user_id, observation_id)
+
+    def remove_observation(self, user_id: str, observation_id: str) -> None:
+        """The user says this sighting is wrong. The picture is kept."""
+        self._require_observation(user_id, observation_id)
+        self.repos.observations.delete(user_id, observation_id)
+        self.repos.objects.delete_orphans(user_id)
+
+    def _require_observation(self, user_id: str, observation_id: str) -> None:
+        if not self.repos.observations.get(user_id, observation_id):
+            raise NotFoundError("Sighting not found.")
 
     # --- objects --------------------------------------------------------
     def list_objects(self, user_id: str) -> ObjectList:
