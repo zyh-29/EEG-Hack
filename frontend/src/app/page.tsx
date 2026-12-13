@@ -33,6 +33,7 @@ export default function HomePage() {
   const [selected, setSelected] = useState<Frame | null>(null);
   const [all, setAll] = useState(false);
   const { mode, businessType, businessName } = useAppMode();
+  const business = mode === "business";
   const kind = businessType === "warehouse" ? "warehouse" : "store";
   const heading = mode === "home" ? "Find your things" : (businessName ?? `Your ${kind}`);
   const blurb =
@@ -48,7 +49,7 @@ export default function HomePage() {
         api.listMemories(6),
         api.listObjects(),
         api.listCameras().catch(() => null),
-        api.inventory().catch(() => null),
+        business ? api.inventory().catch(() => null) : null,
       ]);
       setData({
         cameras: cameras?.cameras ?? [],
@@ -60,7 +61,7 @@ export default function HomePage() {
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not reach Recall");
     }
-  }, []);
+  }, [business]);
 
   useEffect(() => {
     const t = setTimeout(load, 0);
@@ -81,7 +82,7 @@ export default function HomePage() {
       <SearchBar size="lg" onSearch={(q) => router.push(`/search?q=${encodeURIComponent(q)}`)} />
 
       {error && <ErrorState message={error} onRetry={load} className="mt-6" />}
-      {data && <Status cameras={data.cameras} shelves={data.shelves} />}
+      {data && <Status cameras={data.cameras} shelves={business ? data.shelves : []} />}
 
       <section className="mt-10">
         <SectionTitle

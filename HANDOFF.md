@@ -15,29 +15,39 @@ Checked on the merged branch on 2026-12-12: `tsc`, lint and `next build` pass. I
 
 ## What the product is now
 
-Recall started as "find where things are" for homes. It now has two **modes**:
+Recall started as "find where things are" for homes. It now has two **account types** (`mode` in the code):
 
-- **Home:** the original app (search, memories, my items, 3D space).
+- **House** (`home` in the code): the original app (search, memories, my items, 3D space) and the house simulator.
 - **Business**, which is either:
   - **Store:** customer traffic, which aisle each item is in, a customer kiosk, and concealment alerts.
   - **Warehouse:** locate an item, current inventory, restock list.
 
 Real CCTV isn't part of the demo, so every business feature is shown in a **simulator**: a drawn building that runs in the browser, opens in 3D and has a 2D toggle.
 
-### Mode switch
-- `frontend/src/hooks/use-app-mode.ts`: `useAppMode()` returns `{ mode, businessType, businessName, setMode }`.
+### Account types
+| | House | Business |
+|---|---|---|
+| Only here | My items, house simulator | Inventory, restock status and stock alerts, shelves in 3D space, Theft check, store and warehouse simulators |
+| Featured plan | Home | Pro |
+
+Both have search, memories, cameras, 3D space and journeys.
+
+- `frontend/src/lib/access.ts` says which pages belong to one type, and `components/layout/account-gate.tsx` shows "X is for Business accounts" on the others. Add new type-specific pages there and in `navFor`.
+- This is only about keeping each app tidy: people choose their own type, and the backend doesn't check it.
+- The store kiosk is open to everyone, because a tablet showing it has no account type set.
+- `frontend/src/hooks/use-app-mode.ts`: `useAppMode()` returns `{ mode, ready, businessType, businessName, setMode }`. `ready` is false while prerendering, when `mode` is only a guess.
   - With no login it uses localStorage (`recall.mode`).
   - When signed in it uses Supabase `user_metadata`: `use: "home" | "business"`, `business_type`, `store_name`. The old `use: "store"` is read as business/store.
-- Sign-up and Account ask Home | Business, then Store | Warehouse (`components/auth/profile-fields.tsx`, `lib/profile.ts`).
+- Sign-up and Account ask House | Business, then Store | Warehouse (`components/auth/profile-fields.tsx`, `lib/profile.ts`).
 - Navigation changes with the mode: `navFor(mode, businessType)` in `components/layout/nav.ts`.
-- Demo switcher: `components/layout/mode-switcher.tsx`. It's on `/more`, and on `/account` when login is off.
+- Account type switcher: `components/layout/mode-switcher.tsx`. It's on `/more`, and on `/account` when login is off.
 
 ### Simulators (`/simulator`)
 Each sim keeps its logic in plain TypeScript, separate from drawing: seeded and deterministic, advanced with `tick(dt)`. A 2D canvas renderer and a three.js renderer both read that same state.
 
 | Route | Code | What it shows |
 |---|---|---|
-| `/simulator` | `app/simulator/page.tsx` | Start page with three cards |
+| `/simulator` | `app/simulator/page.tsx` | Business: cards for the store and warehouse, its own kind first. House: goes straight to `/simulator/home` |
 | `/simulator/store` | `components/simulator/store/` | "Demo Superstore": a Target-style big-box layout with no Target name, logo or colors. Departments, 8 cameras, shoppers, heatmap, aisle ranking, stock levels, "Find an item", concealment alarm, draw mode |
 | `/simulator/store/kiosk?at=<kiosk id>` | `store/kiosk.tsx`, `store/wayfinding.ts` | iPad-style customer search: department, aisle, stock, and the route plus turn-by-turn steps from that kiosk. `at` says which kiosk the tablet is (`kiosk-entrance`, `kiosk-electronics`, `kiosk-apparel`, `kiosk-back`); without it, the first one. Kiosks are part of the store layout: shown in 2D and 3D, tap one to open it, add or move them in draw mode |
 | `/simulator/warehouse` | `components/simulator/warehouse/` | E-commerce fulfillment center: receiving and shipping docks, pallet racks, forward-pick shelving, 50 products, pickers and forklifts, locate, restock list, restock orders that bring in trucks, draw mode |

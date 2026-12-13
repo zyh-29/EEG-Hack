@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Route } from "lucide-react";
 import { api } from "@/services/api";
+import { useAppMode } from "@/hooks/use-app-mode";
 import { cn } from "@/lib/cn";
 import { titleCase } from "@/lib/format";
 import { dayLabel, journeyDays, latestStop, onDay } from "@/lib/journey";
@@ -32,6 +33,7 @@ export function JourneyView() {
 }
 
 function Journey({ id }: { id: string }) {
+  const { mode } = useAppMode();
   const [journey, setJourney] = useState<ObjectJourney | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pickedDay, setPickedDay] = useState<string | null>(null);
@@ -130,9 +132,13 @@ function Journey({ id }: { id: string }) {
           </ol>
           {lookAlikes && (
             <p className="mt-4 text-xs leading-relaxed text-subtle">
-              Some pictures show more than one {journey.object.name}, and Recall can&apos;t tell them apart. Add yours
-              in <Link href="/items" className="text-muted underline hover:text-fg">My items</Link> under its own name
-              to follow just that one.
+              Some pictures show more than one {journey.object.name}, and Recall can&apos;t tell them apart.
+              {mode === "home" && (
+                <>
+                  {" "}Add yours in <Link href="/items" className="text-muted underline hover:text-fg">My items</Link> under
+                  its own name to follow just that one.
+                </>
+              )}
             </p>
           )}
         </>

@@ -100,7 +100,7 @@ Only changes are stored, so a quiet room uses almost no disk. Each camera is re-
 Recall watches store shelves through your cameras and tells you when a product runs low or runs out.
 
 1. Fix a camera in place so it sees the shelf, and start it (**Cameras**).
-2. Open **Inventory → Add shelf**, drag a box around one product's place, name it and choose when it counts as low (30% full by default).
+2. With a Business account (change it under **More → Account type**), open **Inventory → Add shelf**, drag a box around one product's place, name it and choose when it counts as low (30% full by default).
 3. Take two photos from that card, in any order: one with the shelf **full**, one with it **empty**.
 
 Each shelf then shows how full it is. Anything low or empty appears under **Restock now**, and every open Recall page shows an alert (a system notification if the tab is in the background).
