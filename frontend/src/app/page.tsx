@@ -88,7 +88,7 @@ export default function HomePage() {
           title="Recently seen"
           action={
             objects.length > SHOWN_OBJECTS && (
-              <button type="button" onClick={() => setAll((v) => !v)} className="text-sm text-accent">
+              <button type="button" onClick={() => setAll((v) => !v)} className="-my-2.5 py-2.5 text-sm text-accent">
                 {all ? "Show less" : "Show all"}
               </button>
             )
@@ -125,7 +125,7 @@ export default function HomePage() {
           <SectionTitle
             title="Latest memories"
             action={
-              <Link href="/memories" className="text-sm text-accent">
+              <Link href="/memories" className="-my-2.5 py-2.5 text-sm text-accent">
                 See all
               </Link>
             }
@@ -161,7 +161,7 @@ export default function HomePage() {
 function Status({ cameras, shelves }: { cameras: CameraInfo[]; shelves: Shelf[] }) {
   const online = cameras.filter((c) => c.online).length;
   const restock = shelves.filter((s) => s.status === "low" || s.status === "empty");
-  const row = "pressable flex min-h-14 flex-1 items-center gap-3 rounded-2xl bg-surface px-4 py-3 text-sm shadow-card";
+  const row = "pressable flex min-h-14 min-w-0 flex-1 items-center gap-3 rounded-2xl bg-surface px-4 py-3 text-sm shadow-card";
   return (
     <div className="mt-4 flex flex-col gap-3 sm:flex-row">
       <Link href="/cameras" className={row}>

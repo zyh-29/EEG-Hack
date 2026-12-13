@@ -104,6 +104,7 @@ export function StoreKiosk() {
   const [picked, setPicked] = useState<string | null>(null);
   const [touched, setTouched] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const mapRef = useRef<HTMLDivElement>(null);
 
   // Live stock (and layout edits) from the simulator running in another tab.
   useEffect(() => {
@@ -154,7 +155,7 @@ export function StoreKiosk() {
       className="fixed inset-0 z-[60] overflow-y-auto bg-bg"
       onPointerDown={() => setTouched((n) => n + 1)}
     >
-      <div className="mx-auto flex min-h-full max-w-6xl flex-col px-5 pt-[max(env(safe-area-inset-top),1.25rem)] pb-[max(env(safe-area-inset-bottom),1.5rem)] sm:px-10">
+      <div className="mx-auto flex min-h-full max-w-6xl flex-col px-4 pt-[max(env(safe-area-inset-top),1.25rem)] pb-[max(env(safe-area-inset-bottom),1.5rem)] sm:px-10">
         <div className="flex items-center justify-between">
           <Link href="/simulator/store" className="inline-flex min-h-10 items-center text-sm text-subtle">
             <ChevronLeft className="size-4" /> Staff
@@ -162,24 +163,24 @@ export function StoreKiosk() {
           <p className="text-sm font-medium text-subtle">{layout.name} · Store guide</p>
         </div>
 
-        <h1 className="mt-6 text-center text-[2.5rem] leading-tight font-bold tracking-tight text-fg sm:text-5xl">
+        <h1 className="mt-4 text-center text-[1.75rem] leading-tight sm:mt-6 font-bold tracking-tight text-fg sm:text-5xl">
           What are you looking for?
         </h1>
         <form
-          className="mx-auto mt-6 w-full max-w-3xl"
+          className="mx-auto mt-4 w-full max-w-3xl sm:mt-6"
           onSubmit={(e) => {
             e.preventDefault();
             inputRef.current?.blur();
           }}
         >
-          <label className="flex min-h-18 items-center gap-3 rounded-3xl bg-surface px-6 shadow-card ring-2 ring-transparent focus-within:ring-accent">
-            <Search className="size-7 shrink-0 text-subtle" />
+          <label className="flex min-h-14 items-center gap-3 rounded-3xl bg-surface px-4 sm:min-h-18 sm:px-6 shadow-card ring-2 ring-transparent focus-within:ring-accent">
+            <Search className="size-6 shrink-0 text-subtle sm:size-7" />
             <input
               ref={inputRef}
               value={query}
               onChange={(e) => search(e.target.value)}
               placeholder="Try “milk”, “batteries” or “coffee”"
-              className="min-h-18 w-full bg-transparent text-2xl text-fg outline-none placeholder:text-subtle"
+              className="min-h-14 w-full min-w-0 bg-transparent sm:min-h-18 text-2xl text-fg outline-none placeholder:text-subtle"
               autoComplete="off"
               autoCorrect="off"
               spellCheck={false}
@@ -191,7 +192,7 @@ export function StoreKiosk() {
                 type="button"
                 onClick={() => search("")}
                 aria-label="Clear"
-                className="pressable flex size-12 shrink-0 items-center justify-center rounded-full bg-fill text-muted"
+                className="pressable flex size-10 shrink-0 items-center justify-center rounded-full bg-fill sm:size-12 text-muted"
               >
                 <X className="size-6" />
               </button>
@@ -201,19 +202,19 @@ export function StoreKiosk() {
 
         {!query.trim() ? (
           <>
-            <div className="mx-auto mt-6 flex max-w-3xl flex-wrap justify-center gap-3">
+            <div className="mx-auto mt-6 flex max-w-3xl flex-wrap justify-center gap-2 sm:gap-3">
               {SUGGESTIONS.map((s) => (
                 <button
                   key={s}
                   type="button"
                   onClick={() => search(s)}
-                  className="pressable min-h-14 rounded-full bg-surface px-6 text-lg font-medium text-fg shadow-card"
+                  className="pressable min-h-11 rounded-full bg-surface px-4 text-base sm:min-h-14 sm:px-6 sm:text-lg font-medium text-fg shadow-card"
                 >
                   {s}
                 </button>
               ))}
             </div>
-            <div className="mx-auto mt-8 w-full max-w-3xl rounded-3xl bg-surface p-4 shadow-card">
+            <div className="mx-auto mt-8 w-full max-w-3xl rounded-3xl bg-surface p-2 shadow-card sm:p-4">
               <MiniMap layout={layout} stock={stock} info={null} />
               <p className="mt-3 flex items-center justify-center gap-2 text-base text-subtle">
                 <span className="size-3 rounded-full bg-success" /> You are here, at the entrance
@@ -226,7 +227,7 @@ export function StoreKiosk() {
             <p className="mt-2 text-lg text-subtle">Check the spelling, or ask a team member at the tills.</p>
           </div>
         ) : (
-          <div className="mt-8 grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
+          <div className="mt-5 grid grid-cols-1 gap-4 sm:mt-8 sm:gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
             <ul className="space-y-3">
               {results.map(({ product }) => {
                 const p = products.get(product.id);
@@ -239,10 +240,11 @@ export function StoreKiosk() {
                       type="button"
                       onClick={() => {
                         setPicked(product.id);
+                        mapRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }); // above the list on phones
                         setTouched((x) => x + 1);
                       }}
                       className={cn(
-                        "pressable flex min-h-24 w-full items-center gap-4 rounded-3xl bg-surface p-5 text-left shadow-card ring-2",
+                        "pressable flex min-h-24 w-full items-center gap-x-4 gap-y-2 rounded-3xl bg-surface p-4 text-left max-sm:flex-wrap sm:p-5 shadow-card ring-2",
                         on ? "ring-accent" : "ring-transparent",
                       )}
                     >
@@ -251,12 +253,12 @@ export function StoreKiosk() {
                         <span className="text-2xl leading-tight font-bold">{p ? aisleCode(layout, p.aisle) : "?"}</span>
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-xl font-semibold text-fg">{product.name}</span>
-                        <span className="mt-0.5 block truncate text-base text-subtle">
+                        <span className="block text-lg leading-snug font-semibold sm:truncate sm:text-xl text-fg">{product.name}</span>
+                        <span className="mt-0.5 block text-sm text-subtle sm:truncate sm:text-base">
                           {p ? `${aislePlace(layout, p.aisle)} · ${aisleName(layout, p.aisle)} · shelf ${p.shelf.label}` : "Ask a team member"}
                         </span>
                       </span>
-                      <span className="flex shrink-0 flex-col items-end gap-1.5">
+                      <span className="flex shrink-0 items-center gap-3 max-sm:w-full max-sm:pl-18 sm:flex-col sm:items-end sm:gap-1.5">
                         <span className={cn("rounded-full px-3 py-1 text-sm font-semibold", st.tone)}>{st.text}</span>
                         {product.price > 0 && <span className="text-base text-subtle tabular-nums">${product.price.toFixed(2)}</span>}
                       </span>
@@ -266,7 +268,7 @@ export function StoreKiosk() {
               })}
             </ul>
             {info && (
-              <div className="rounded-3xl bg-surface p-4 shadow-card lg:sticky lg:top-6 lg:self-start">
+              <div ref={mapRef} className="scroll-mt-4 rounded-3xl bg-surface p-3 shadow-card max-lg:order-first sm:p-4 lg:sticky lg:top-6 lg:self-start">
                 <MiniMap layout={layout} stock={stock} info={info} />
                 <div className="mt-4 flex items-start gap-3 px-1">
                   <MapPin className="mt-1 size-6 shrink-0 text-danger" />

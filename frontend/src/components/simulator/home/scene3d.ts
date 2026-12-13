@@ -15,7 +15,9 @@ import {
   FURNITURE,
   PLAN_H,
   PLAN_W,
+  inRect,
   ROOMS,
+  ROOM_BY_ID,
   roomAt,
   type Camera as HouseCamera,
   type FloorId,
@@ -24,6 +26,7 @@ import {
 } from "./house";
 import { ITEMS, PEOPLE, formatClock, type Knowledge, type SimState } from "./sim";
 import type { Palette } from "./draw";
+import { ExtraViews, type Pose } from "../shared/extra-views";
 
 export type FloorView = "1" | "2" | "both";
 export type Preset = "dollhouse" | "top";
@@ -37,10 +40,24 @@ const WALL_OUT = 4.4;
 const WALL_T = 0.35;
 const CAM_H = WALL_OUT + 0.5;
 const M2FT = 3.281;
+/** The walls are cut down so you can look in from above. Seen through a house
+ * camera they're full height, with the camera up near the ceiling. */
+const CEILING = 8.5;
+const LENS_H = 7.2;
+const DOOR_H = 6.8;
 
 const elev = (floor: FloorId) => (floor === 2 ? ELEV2 : 0);
 const wx = (x: number) => x - PLAN_W / 2;
 const wz = (y: number) => y - PLAN_H / 2;
+
+/** Where a house camera's lens is, in world units. */
+function lensPos(c: HouseCamera): THREE.Vector3 {
+  // Clear of the wall, and of tall things right under it (the fridge).
+  const tall = FURNITURE.filter((f) => f.floor === c.floor && f.kind === "appliance");
+  let d = 0.3;
+  while (d < 4 && tall.some((f) => inRect(f.rect, c.x + Math.cos(c.dir) * d, c.y + Math.sin(c.dir) * d))) d += 0.1;
+  return new THREE.Vector3(wx(c.x + Math.cos(c.dir) * d), elev(c.floor) + LENS_H, wz(c.y + Math.sin(c.dir) * d));
+}
 
 const WATCHED = new Set(CAMERAS.flatMap((c) => c.rooms));
 
@@ -119,6 +136,11 @@ export class HouseScene {
   private scene = new THREE.Scene();
   private camera: THREE.PerspectiveCamera;
   private controls: OrbitControls;
+  /** More angles on the same house, next to the main view. */
+  readonly views: ExtraViews;
+  /** The standard view on show, until someone moves the camera. */
+  private framed: Preset | null = null;
+  private lensWalls: THREE.MeshStandardMaterial | null = null;
   private floors: Record<FloorId, THREE.Group> = { 1: new THREE.Group(), 2: new THREE.Group() };
   private cones: THREE.Object3D[] = [];
   private translucent: THREE.MeshStandardMaterial[] = [];
@@ -175,7 +197,19 @@ export class HouseScene {
     this.controls.maxDistance = 170;
     this.controls.maxPolarAngle = THREE.MathUtils.degToRad(84);
     this.controls.screenSpacePanning = true;
-    this.controls.addEventListener("start", () => (this.flight = null));
+    this.controls.addEventListener("start", () => {
+      this.flight = null;
+      this.framed = null;
+    });
+    this.views = new ExtraViews(this.renderer, this.scene, {
+      fov: 40,
+      near: 0.2,
+      far: 600,
+      minDistance: 6,
+      maxDistance: 170,
+      maxPolarAngle: THREE.MathUtils.degToRad(84),
+      pose: (angle, aspect) => this.pose(angle, aspect),
+    });
     this.controls.addEventListener("change", () => {
       const t = this.controls.target;
       t.x = THREE.MathUtils.clamp(t.x, -PLAN_W / 2 - 6, PLAN_W / 2 + 6);
@@ -241,6 +275,8 @@ export class HouseScene {
   setView(view: FloorView) {
     const changed = view !== this.view;
     this.view = view;
+    // Extra views aim at the old floor: drop them, and their panes add them again at once.
+    if (changed) this.views.dispose();
     // Follow the shown floor up or down, unless we're already flying to a search result.
     if (changed && !this.flight) {
       const dy = floorTargetY(view) - this.controls.target.y;
@@ -265,15 +301,55 @@ export class HouseScene {
 
   /** Move the camera to a standard view of what's shown. */
   preset(p: Preset, animate = true) {
+    const { pos, target } = this.standard(p, this.size.w / Math.max(1, this.size.h));
+    this.framed = p;
+    this.flyTo(target, pos, animate);
+  }
+
+  private standard(angle: string, aspect: number): Pose {
+    const both = this.view === "both";
     const target = new THREE.Vector3(0, floorTargetY(this.view), 0);
-    const aspect = this.size.w / Math.max(1, this.size.h);
-    const dist = (this.view === "both" ? 66 : 56) * Math.max(1, 1.2 / aspect);
-    const dir = p === "top" ? new THREE.Vector3(0, 1, 0.0001) : this.view === "both" ? new THREE.Vector3(0.3, 0.78, 1) : new THREE.Vector3(0.32, 0.95, 0.75);
-    this.flyTo(target, target.clone().add(dir.normalize().multiplyScalar(dist)), animate);
+    const dir = {
+      top: [0, 1, 0.0001],
+      front: [0, 0.42, 1],
+      back: [0, 0.42, -1],
+      left: [-1, 0.42, 0],
+      right: [1, 0.42, 0],
+    }[angle] ?? (both ? [0.3, 0.78, 1] : [0.32, 0.95, 0.75]);
+    // Level views have the near wall closer to the camera: stand further back.
+    const level = angle !== "top" && angle !== "dollhouse";
+    const dist = (both ? 72 : 56) * (level ? 1.2 : 1) * Math.max(1, 1.45 / aspect);
+    return { target, pos: target.clone().add(new THREE.Vector3(...dir).normalize().multiplyScalar(dist)) };
+  }
+
+  /** Where an extra view stands. */
+  private pose(angle: string, aspect: number): Pose | null {
+    const [kind, id] = angle.split(":");
+    if (kind === "cam") {
+      const c = CAMERAS.find((x) => x.id === id);
+      if (!c) return null;
+      const pos = lensPos(c);
+      const target = pos.clone().add(new THREE.Vector3(Math.cos(c.dir), -0.42, Math.sin(c.dir)));
+      // The plan's field of view is side to side; the 3D camera wants top to bottom.
+      const fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(c.fov / 2) / aspect));
+      return { pos, target, fov: Math.min(fov, 90), locked: true };
+    }
+    if (kind === "person") {
+      const f = this.people.find((x) => x.id === id);
+      // On a hidden floor: show the house until they're back.
+      if (!f?.root.visible) return { ...this.standard("dollhouse", aspect), locked: true };
+      const target = f.root.position.clone();
+      target.y += 2.5;
+      // From above and outside the room, and under the upper floor when they're downstairs.
+      const back = Math.max(1, 1 / aspect);
+      return { target, pos: target.clone().add(new THREE.Vector3(0, 12.5, 14 * Math.min(back, 1.8))), locked: true };
+    }
+    return this.standard(angle, aspect);
   }
 
   /** Frame Recall's last-known spot for a searched item. */
   focus(k: Knowledge) {
+    this.framed = null;
     const target = this.knownPoint(k);
     const offset = this.camera.position.clone().sub(this.controls.target);
     // Keep the user's viewing direction, but look down enough to see past walls.
@@ -308,6 +384,7 @@ export class HouseScene {
     this.updateItems(sim, o);
     this.updatePin(sim, o);
     this.updateHover();
+    this.views.render();
     this.renderer.render(this.scene, this.camera);
     this.placeLabels();
   }
@@ -322,6 +399,7 @@ export class HouseScene {
     this.ro.disconnect();
     this.io.disconnect();
     this.controls.dispose();
+    this.views.dispose();
     disposeTree(this.scene);
     this.unitBox.dispose();
     for (const m of this.mats.values()) m.dispose();
@@ -387,6 +465,8 @@ export class HouseScene {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    // New shape (full screen, split view, turned phone): fit the house in again.
+    if (this.framed) this.preset(this.framed, false);
   }
 
   private flyTo(target: THREE.Vector3, pos: THREE.Vector3, animate: boolean) {
@@ -424,7 +504,7 @@ export class HouseScene {
   private placeLabels() {
     const { w, h } = this.size;
     for (const l of this.labels) {
-      let show = l.show && (l.floor === 0 || this.floorShown(l.floor)) && !(l.single && this.view === "both");
+      let show = l.show && (l.floor === 0 || this.floorShown(l.floor)) && !(l.single && (this.view === "both" || w < 320));
       if (show) {
         this.tmp.copy(l.pos).project(this.camera);
         show = this.tmp.z < 1 && Math.abs(this.tmp.x) < 1.1 && Math.abs(this.tmp.y) < 1.1;
@@ -580,8 +660,56 @@ export class HouseScene {
       list.forEach((x) => x.dispose());
     }
 
+    this.buildLensWalls(floor, g);
+
     for (const f of FURNITURE.filter((k) => k.floor === floor)) g.add(this.furniture(f));
     if (floor === 2) g.traverse((o) => (o.castShadow = false));
+  }
+
+  /**
+   * The rest of the walls, the ceiling, and closed doors to rooms no camera
+   * watches. Drawn only when looking through a house camera, so its picture shows
+   * what it would really see and never a bedroom or bathroom over a cut-down wall.
+   */
+  private buildLensWalls(floor: FloorId, g: THREE.Group) {
+    const parts: THREE.BufferGeometry[] = [];
+    const wall = (horizontal: boolean, at: number, a: number, b: number, y0: number, y1: number) => {
+      const len = b - a + WALL_T;
+      const geo = new THREE.BoxGeometry(horizontal ? len : WALL_T, y1 - y0, horizontal ? WALL_T : len);
+      const mid = (a + b) / 2;
+      parts.push(geo.translate(horizontal ? wx(mid) : wx(at), (y0 + y1) / 2, horizontal ? wz(at) : wz(mid)));
+    };
+    for (const s of wallSegments(floor)) wall(s.horizontal, s.at, s.a, s.b, s.exterior ? WALL_OUT : WALL_IN, CEILING);
+    const open = (id: string) => WATCHED.has(id) || !!ROOM_BY_ID[id]?.id.startsWith("stairs");
+    for (const d of DOORS.filter((x) => x.floor === floor)) {
+      const h = d.wall === "h";
+      const mid = h ? d.x : d.y;
+      wall(h, h ? d.y : d.x, mid - d.width / 2, mid + d.width / 2, open(d.a) && open(d.b) ? DOOR_H : 0, CEILING);
+    }
+    for (const r of ROOMS.filter((x) => x.floor === floor && !x.id.startsWith("stairs")).flatMap((x) => x.rects)) {
+      const slab = (y: number) => parts.push(new THREE.BoxGeometry(r.w, 0.1, r.h).translate(wx(r.x + r.w / 2), y, wz(r.y + r.h / 2)));
+      slab(CEILING + 0.05);
+      if (floor === 2) slab(-SLAB - 0.1); // the upper floor's boards can be see-through
+    }
+    if (!this.lensWalls) {
+      const m = this.themedStd("wall", { roughness: 0.85 });
+      const lenses = CAMERAS.map(lensPos);
+      m.onBeforeCompile = (shader) => {
+        shader.uniforms.lenses = { value: lenses };
+        shader.vertexShader = shader.vertexShader
+          .replace("void main() {", `uniform vec3 lenses[${lenses.length}];\nvoid main() {`)
+          .replace(
+            "#include <project_vertex>",
+            `#include <project_vertex>
+            bool throughLens = false;
+            for (int i = 0; i < ${lenses.length}; i++) if (distance(cameraPosition, lenses[i]) < 0.05) throughLens = true;
+            if (!throughLens) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);`,
+          );
+      };
+      this.lensWalls = m;
+    }
+    g.add(new THREE.Mesh(mergeGeometries(parts), this.lensWalls));
+    parts.forEach((x) => x.dispose());
   }
 
   private buildStairs() {

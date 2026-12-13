@@ -145,9 +145,9 @@ function ItemCard({
   };
 
   return (
-    <Card className="space-y-3 p-4">
+    <Card className="min-w-0 space-y-3 p-4">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="truncate text-base font-semibold">{titleCase(item.name)}</h2>
+        <h2 className="min-w-0 truncate text-base font-semibold">{titleCase(item.name)}</h2>
         <Badge tone={n >= GOOD_SAMPLE_COUNT ? "success" : n > 0 ? "warning" : "neutral"}>
           {n} photo{n === 1 ? "" : "s"}
         </Badge>
@@ -177,10 +177,12 @@ function ItemCard({
               <button
                 type="button"
                 onClick={() => void removeSample(s.id)}
-                className="absolute top-1 right-1 rounded-full bg-black/60 p-1 text-white transition focus:opacity-100 md:opacity-0 md:group-hover:opacity-100"
+                className="absolute top-0 right-0 pt-1 pr-1 pb-3 pl-3 text-white transition focus:opacity-100 md:pointer-fine:opacity-0 md:group-hover:opacity-100"
                 aria-label="Remove photo"
               >
-                <X className="size-3" />
+                <span className="block rounded-full bg-black/60 p-1">
+                  <X className="size-3" />
+                </span>
               </button>
             </div>
           ))}

@@ -152,7 +152,7 @@ function CameraCard({
           {c.online ? (c.person_present ? "Person in view" : "Watching") : "Offline"}
         </span>
         {c.online && (
-          <span className="absolute inset-0 flex items-center justify-center bg-black/0 opacity-0 transition group-hover:bg-black/40 group-hover:opacity-100 group-focus-visible:bg-black/40 group-focus-visible:opacity-100">
+          <span className="absolute inset-0 flex items-center justify-center bg-black/0 opacity-0 transition group-hover:bg-black/40 group-hover:opacity-100 group-focus-visible:bg-black/40 group-focus-visible:opacity-100 pointer-coarse:items-end pointer-coarse:justify-end pointer-coarse:bg-transparent! pointer-coarse:p-3 pointer-coarse:opacity-100">
             <span className="flex items-center gap-2 rounded-full bg-white px-3 py-1.5 text-xs font-medium text-black">
               <Play className="size-3.5 fill-current" /> Watch live
             </span>
@@ -172,14 +172,16 @@ function CameraCard({
 
         <div className="flex flex-wrap gap-1.5">
           {[...new Set(c.scene.map((o) => o.name))].map((name) => (
-            <Badge key={name}>{name}</Badge>
+            <Badge key={name} className="max-w-full">
+              <span className="-my-1 truncate py-1">{name}</span>
+            </Badge>
           ))}
           {!c.scene.length && <span className="text-xs text-subtle">Nothing recognized in view</span>}
         </div>
         {c.analysis_error && <p className="text-xs text-warning">{c.analysis_error}</p>}
 
         <details className="group/details border-t border-border pt-3 text-xs text-subtle">
-          <summary className="flex min-h-6 list-none items-center gap-1 text-accent [&::-webkit-details-marker]:hidden">
+          <summary className="-my-2 flex min-h-10 list-none items-center gap-1 text-accent [&::-webkit-details-marker]:hidden">
             Details <ChevronRight className="size-3.5 transition-transform group-open/details:rotate-90" />
           </summary>
           <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 [&>dd]:text-right [&>dd]:break-all [&>dd]:text-muted">
@@ -242,7 +244,7 @@ function AddCamera({ empty }: { empty: boolean }) {
       <Card className="p-5 sm:p-6">
         <JoinCode />
         <details className="group/cctv mt-5 border-t border-border pt-4 text-sm">
-          <summary className="flex list-none items-center gap-1 text-accent [&::-webkit-details-marker]:hidden">
+          <summary className="-my-2 flex min-h-10 list-none items-center gap-1 text-accent [&::-webkit-details-marker]:hidden">
             Use a security camera instead <ChevronRight className="size-4 transition-transform group-open/cctv:rotate-90" />
           </summary>
           <p className="mt-3 text-subtle">

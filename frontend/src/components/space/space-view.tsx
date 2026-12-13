@@ -125,7 +125,7 @@ export function SpaceView() {
   const empty = !state?.objects.length && !placed.length;
 
   return (
-    <div className="always-dark fixed inset-x-0 top-0 bottom-[var(--tabbar)] overflow-hidden bg-bg md:left-60">
+    <div className="always-dark fixed inset-x-0 top-0 bottom-[var(--tabbar)] overflow-hidden bg-bg md:left-[var(--sidebar)]">
       <div ref={host} className="absolute inset-0" role="img" aria-label="3D model of the surroundings seen by your cameras" />
 
       <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-wrap items-start justify-between gap-x-4 gap-y-3 bg-linear-to-b from-bg/90 to-transparent px-4 pt-[max(env(safe-area-inset-top),1.25rem)] pb-8 md:px-6">
@@ -193,7 +193,7 @@ export function SpaceView() {
 
       {((error && !state) || state?.status === "error" || unsupported) && (
         <ErrorState
-          className="absolute inset-x-4 top-44 mx-auto max-w-lg bg-surface md:top-28"
+          className="absolute inset-x-4 top-44 mx-auto max-w-lg bg-surface lg:top-28"
           message={unsupported ? "This browser can't show 3D graphics (WebGL is off)." : (error ?? state?.message ?? "Something went wrong")}
         />
       )}
@@ -202,7 +202,7 @@ export function SpaceView() {
 
       {state && state.cameras.length > 0 && (
         <>
-          <aside className="absolute bottom-6 left-6 w-64 space-y-4 rounded-2xl bg-bar p-4 ring-1 ring-border backdrop-blur-xl max-md:hidden">
+          <aside className="absolute bottom-6 left-6 w-64 space-y-4 rounded-2xl bg-bar p-4 ring-1 ring-border backdrop-blur-xl max-md:hidden short:hidden">
             <Contents
               state={state}
               names={names}
@@ -216,7 +216,7 @@ export function SpaceView() {
           </aside>
           {!picked && (
             <Button
-              className="absolute bottom-5 left-1/2 -translate-x-1/2 bg-bar! ring-1 ring-border backdrop-blur-xl md:hidden"
+              className="absolute bottom-5 left-1/2 -translate-x-1/2 bg-bar! ring-1 ring-border backdrop-blur-xl md:not-short:hidden"
               icon={<List className="size-5" />}
               onClick={() => setListing(true)}
             >
@@ -249,7 +249,7 @@ export function SpaceView() {
         >
           <div className="mb-2 flex items-center justify-between">
             <h2 className="text-base font-semibold">Advanced</h2>
-            <button type="button" onClick={() => setAdvanced(false)} aria-label="Close advanced" className="rounded-full p-1.5 text-muted hover:bg-white/10 hover:text-fg">
+            <button type="button" onClick={() => setAdvanced(false)} aria-label="Close advanced" className="-my-1.5 -mr-1.5 rounded-full p-2.5 text-muted hover:bg-white/10 hover:text-fg">
               <X className="size-4" />
             </button>
           </div>
@@ -644,8 +644,8 @@ function Details({ object: o, names, onClose }: { object: SpaceObject; names: Ma
   return (
     <div className="animate-fade-in absolute inset-x-4 bottom-4 rounded-2xl bg-bar p-4 text-xs ring-1 ring-border backdrop-blur-xl md:left-auto md:right-6 md:bottom-6 md:w-72">
       <div className="flex items-start justify-between gap-2">
-        <p className="text-base font-semibold">{titleCase(o.name)}</p>
-        <button type="button" onClick={onClose} aria-label="Close details" className="rounded p-1 text-muted hover:bg-white/10 hover:text-fg">
+        <p className="min-w-0 text-base font-semibold wrap-break-word">{titleCase(o.name)}</p>
+        <button type="button" onClick={onClose} aria-label="Close details" className="-my-2 -mr-2 rounded-full p-2.5 text-muted hover:bg-white/10 hover:text-fg">
           <X className="size-3.5" />
         </button>
       </div>

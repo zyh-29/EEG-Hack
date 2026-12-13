@@ -64,7 +64,7 @@ export function ShelfCard({
   const note = NOTES[shelf.state];
 
   return (
-    <Card className="space-y-4 p-5">
+    <Card className="min-w-0 space-y-4 p-5">
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-base font-semibold">{shelf.product}</h2>

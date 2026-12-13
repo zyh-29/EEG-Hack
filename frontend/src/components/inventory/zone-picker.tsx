@@ -33,7 +33,7 @@ export function ZonePicker({
   return (
     <div className="space-y-2">
       <div
-        className="relative cursor-crosshair touch-none overflow-hidden rounded-xl bg-fill select-none"
+        className="relative cursor-crosshair touch-none overflow-hidden rounded-xl bg-fill select-none short:mx-auto short:w-fit"
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture(e.pointerId);
           start.current = at(e);
@@ -62,7 +62,7 @@ export function ZonePicker({
             alt="Current camera view"
             draggable={false}
             onError={() => setFailed(true)}
-            className="block min-h-40 w-full"
+            className="block min-h-40 w-full short:max-h-[55dvh] short:w-auto"
           />
         )}
         {others.map((o) => (

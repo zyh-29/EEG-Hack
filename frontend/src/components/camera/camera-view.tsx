@@ -27,7 +27,7 @@ export function CameraView({
   const [aspect, setAspect] = useState(16 / 9);
   return (
     <div
-      className="relative overflow-hidden rounded-xl bg-fill"
+      className={`relative overflow-hidden rounded-xl bg-fill ${status === "active" ? "" : "max-sm:aspect-auto! max-sm:h-56"}`}
       style={{ aspectRatio: aspect }}
     >
       {/* Always mounted so the stream can attach before it becomes visible. */}

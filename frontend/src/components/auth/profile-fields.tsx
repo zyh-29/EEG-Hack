@@ -62,7 +62,7 @@ export function Segmented<T extends string>({
           <label
             key={o.value}
             className={cn(
-              "flex min-h-9 cursor-pointer items-center rounded-full px-4 text-xs font-medium has-focus-visible:ring-2 has-focus-visible:ring-accent",
+              "flex min-h-9 cursor-pointer items-center rounded-full px-4 text-xs font-medium max-[360px]:px-2.5 has-focus-visible:ring-2 has-focus-visible:ring-accent",
               value === o.value ? "bg-selected text-fg shadow-sm" : "text-muted",
             )}
           >

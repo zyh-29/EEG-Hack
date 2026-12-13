@@ -179,7 +179,7 @@ export default function StationPage() {
       </div>
 
       {/* Top bar */}
-      <div className="absolute inset-x-0 top-0 flex items-center gap-3 bg-gradient-to-b from-black/75 to-transparent px-5 pt-[max(env(safe-area-inset-top),16px)] pb-10">
+      <div className="absolute inset-x-0 top-0 flex items-center gap-3 bg-gradient-to-b from-black/75 to-transparent pr-[max(env(safe-area-inset-right),1.25rem)] pl-[max(env(safe-area-inset-left),1.25rem)] pt-[max(env(safe-area-inset-top),16px)] pb-10">
         <StatusDot tone={status.tone} pulse={status.tone === "success"} />
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-semibold">{identity.name || "This phone"}</p>
@@ -196,7 +196,7 @@ export default function StationPage() {
       </div>
 
       {/* Bottom bar */}
-      <div className="absolute inset-x-0 bottom-0 space-y-5 bg-gradient-to-t from-black/85 to-transparent px-5 pt-14 pb-[max(env(safe-area-inset-bottom),20px)]">
+      <div className="absolute inset-x-0 bottom-0 space-y-5 bg-gradient-to-t from-black/85 to-transparent pr-[max(env(safe-area-inset-right),1.25rem)] pl-[max(env(safe-area-inset-left),1.25rem)] pt-14 pb-[max(env(safe-area-inset-bottom),20px)]">
         <div className="space-y-2.5 text-center">
           <div className="flex flex-wrap justify-center gap-1.5 text-xs">
             {[...new Set(watch.scene.map((o) => o.name))].map((name) => (
@@ -346,11 +346,11 @@ function Setup({
         </div>
 
         <details className="group/advanced rounded-2xl bg-surface px-5 py-4 shadow-card">
-          <summary className="flex list-none items-center text-sm [&::-webkit-details-marker]:hidden">
+          <summary className="-my-3 flex min-h-11 list-none items-center text-sm [&::-webkit-details-marker]:hidden">
             <span className="flex-1">Advanced</span>
             <ChevronRight className="size-4 text-subtle transition-transform group-open/advanced:rotate-90" />
           </summary>
-          <div className="mt-4 space-y-4">
+          <div className="mt-6 space-y-4">
             <Input
               id="camera-environment"
               label="Environment ID"

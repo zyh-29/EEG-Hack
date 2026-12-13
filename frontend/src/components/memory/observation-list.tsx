@@ -31,7 +31,7 @@ export function ObservationList({
               } ${o.id === selectedId ? "bg-fill" : ""}`}
             >
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm text-fg">{o.object_name ?? "Unknown object"}</span>
+                <span className="min-w-0 text-sm text-fg wrap-break-word">{o.object_name ?? "Unknown object"}</span>
                 {o.source !== "vision" && <SourceBadge source={o.source} />}
                 <span className="ml-auto text-[12px] text-subtle">{formatConfidence(o.confidence)}</span>
               </div>
@@ -39,7 +39,7 @@ export function ObservationList({
                 <span >{formatFull(o.observed_at)}</span>
                 {o.location_description && (
                   <span className="flex items-center gap-1">
-                    <MapPin className="size-3" />
+                    <MapPin className="size-3 shrink-0" />
                     {o.location_description}
                   </span>
                 )}

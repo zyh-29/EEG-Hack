@@ -49,7 +49,7 @@ export function FixLabel({ observation, onFixed }: { observation: Observation; o
   return (
     <form onSubmit={submit} className="space-y-2 rounded-xl bg-fill p-4">
       <p className="flex items-center gap-1.5 text-xs text-muted">
-        <Tag className="size-3.5" />
+        <Tag className="size-3.5 shrink-0" />
         Wrong label? This &ldquo;{observation.object_name}&rdquo; is actually my…
       </p>
       <div className="flex gap-2">

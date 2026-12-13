@@ -7,6 +7,7 @@
  */
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { ExtraViews, type Pose } from "../shared/extra-views";
 import type { ConcealmentEvent, Shopper, StoreSim } from "./engine";
 import type { Shelf, StoreLayout } from "./layout";
 import { aisleLabelSpots, drawFloor, paintHeat, sectionRect, type Theme } from "./render";
@@ -26,6 +27,8 @@ export interface Frame3D {
   focus: ConcealmentEvent | null;
   selected: string | null;
   found: { shelfId: string; section: number; route: { x: number; y: number }[] | null } | null;
+  /** An extra view follows the flagged shopper, so the main one stays put on a new alert. */
+  flaggedInPane: boolean;
 }
 
 const SHELF_H = 3.4;
@@ -33,6 +36,8 @@ const LEVELS = [0.35, 1.35, 2.35];
 const WALL_H = 4.6;
 const FRONT_H = 1.4;
 const CAM_H = 5.4;
+/** Just under the camera housing. */
+const CCTV_Y = CAM_H - 0.35;
 const PERSON_H = 3.3;
 const MAX_SHOPPERS = 96;
 
@@ -114,6 +119,15 @@ export class StoreScene3D {
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(42, 1, 0.5, 600);
   private controls: OrbitControls;
+  /** The other angles shown next to the main view. */
+  readonly extra: ExtraViews;
+  /** Preset the main view still stands on; framed again when the view changes shape. */
+  private framed: "overview" | "iso" | null = null;
+  private current: Frame3D | null = null;
+  /** The flagged shopper an extra view would follow: the open alert's person, if still in the store. */
+  flaggedId: number | null = null;
+  /** Who each following view is on, and how far it still has to pan. */
+  private follows = new Map<string, { id: number; lag: THREE.Vector3; target: THREE.Vector3; at: number }>();
   private observer: ResizeObserver;
   private labels: HTMLDivElement;
   private labelPool: HTMLDivElement[] = [];
@@ -290,7 +304,22 @@ export class StoreScene3D {
     this.controls.zoomToCursor = true;
     this.controls.addEventListener("start", () => {
       this.fly = null;
+      this.framed = null;
     });
+
+    this.extra = new ExtraViews(this.renderer, this.scene, {
+      fov: this.camera.fov,
+      near: this.camera.near,
+      far: this.camera.far,
+      minDistance: this.controls.minDistance,
+      maxDistance: this.controls.maxDistance,
+      maxPolarAngle: this.controls.maxPolarAngle,
+      pose: (angle, aspect) => this.anglePose(angle, aspect),
+    });
+    // A CCTV view looks out through its own cone: leave the cones out of it.
+    this.scene.onBeforeRender = (_r, _s, camera) => {
+      this.conesGroup.visible = !!this.current?.cones && (camera === this.camera || camera.position.y !== CCTV_Y);
+    };
 
     this.renderer.domElement.addEventListener("pointerdown", this.onDown);
     this.renderer.domElement.addEventListener("pointerup", this.onUp);
@@ -303,6 +332,7 @@ export class StoreScene3D {
     this.observer.disconnect();
     this.renderer.domElement.removeEventListener("pointerdown", this.onDown);
     this.renderer.domElement.removeEventListener("pointerup", this.onUp);
+    this.extra.dispose();
     this.controls.dispose();
     disposeTree(this.scene);
     this.heatTex.dispose();
@@ -323,6 +353,7 @@ export class StoreScene3D {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    if (this.framed) this.preset(this.framed, null, new Set());
   };
 
   /* ---------------- Camera ---------------- */
@@ -330,7 +361,6 @@ export class StoreScene3D {
   preset(p: Preset, sim: StoreSim | null, flagged: Set<number>): void {
     const L = this.layout;
     if (!L) return;
-    const c = new THREE.Vector3(L.w / 2, 0, L.h / 2);
     if (p === "follow") {
       const list = sim?.shoppers ?? [];
       if (list.length === 0) return;
@@ -344,17 +374,87 @@ export class StoreScene3D {
       return;
     }
     this.followId = null;
+    this.framed = p;
+    const pose = this.wholeStore(L, p, this.camera.aspect > 0 ? this.camera.aspect : 1.6);
+    this.flyTo(() => pose);
+  }
+
+  /** Far enough back to fit the whole floor. */
+  private wholeStore(L: StoreLayout, from: "overview" | "iso" | "back", aspect: number): Pose {
+    const c = new THREE.Vector3(L.w / 2, 0, L.h / 2);
     const tan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
-    const aspect = this.camera.aspect > 0 ? this.camera.aspect : 1.6;
     const d = Math.max(L.w / 2 / (tan * aspect), L.h / 2 / tan) * 1.1;
     const pos =
-      p === "overview"
+      from === "overview"
         ? new THREE.Vector3(c.x, d * Math.sin(1.1), c.z + d * Math.cos(1.1))
-        : new THREE.Vector3(c.x - d * 0.42, d * 0.5, c.z + d * 0.5);
-    this.flyTo(() => ({ pos, target: c }));
+        : from === "iso"
+          ? new THREE.Vector3(c.x - d * 0.42, d * 0.5, c.z + d * 0.5)
+          : new THREE.Vector3(c.x + d * 0.42, d * 0.5, c.z - d * 0.5);
+    return { pos, target: c };
+  }
+
+  /** Where an extra view stands for one of the angles from angleOptions(). */
+  private anglePose(angle: string, aspect: number): Pose | null {
+    const L = this.layout;
+    if (!L) return null;
+    if (angle.startsWith("cam:")) {
+      const cam = L.cameras.find((c) => c.id === angle.slice(4));
+      if (!cam) return this.wholeStore(L, "overview", aspect);
+      const a = THREE.MathUtils.degToRad(cam.angle);
+      const dir = new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
+      // The layout's fov is the width of the view; three.js wants the height.
+      const half = Math.atan(Math.tan(THREE.MathUtils.degToRad(Math.min(cam.fov, 150) / 2)) / aspect);
+      return {
+        pos: new THREE.Vector3(cam.x, CCTV_Y, cam.y).addScaledVector(dir, 0.7),
+        target: new THREE.Vector3(cam.x, 0, cam.y).addScaledVector(dir, Math.max(3, cam.range * 0.6)),
+        fov: THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(half) * 2, 25, 95),
+        locked: true,
+      };
+    }
+    if (angle === "follow" || angle === "flagged") {
+      const followed = this.follows.get(angle);
+      const list = this.current?.sim?.shoppers ?? [];
+      const flagged = angle === "flagged" ? list.find((x) => x.id === this.flaggedId) : undefined;
+      const s = flagged ?? list.find((x) => x.id === followed?.id) ?? list[0];
+      if (!s) {
+        this.follows.delete(angle);
+        return { ...this.wholeStore(L, "overview", aspect), locked: true };
+      }
+      const target = this.glide(angle, s);
+      return { pos: target.clone().add(new THREE.Vector3(0, 13, 11)), target, locked: true };
+    }
+    if (angle === "front") {
+      const spots = [...L.counters.map((r) => ({ x: r.x, w: r.w, z: r.y + r.h / 2 })), ...L.doors.map((d) => ({ x: d.x, w: d.w, z: L.h }))];
+      if (spots.length === 0) return this.wholeStore(L, "overview", aspect);
+      const x0 = Math.min(...spots.map((r) => r.x));
+      const x1 = Math.max(...spots.map((r) => r.x + r.w));
+      const z = spots.reduce((n, r) => n + r.z, 0) / spots.length;
+      const d = Math.max(16, ((x1 - x0) / 2 / (Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * aspect)) * 1.1);
+      const target = new THREE.Vector3((x0 + x1) / 2, 0, z);
+      return { pos: target.clone().add(new THREE.Vector3(0, d * 0.6, d * 0.8)), target };
+    }
+    return this.wholeStore(L, angle === "iso" || angle === "back" ? angle : "overview", aspect);
+  }
+
+  /** Keeps up with a person; when the person changes, pans over instead of jumping. */
+  private glide(angle: string, s: Shopper): THREE.Vector3 {
+    const now = this.current?.now ?? 0;
+    const person = new THREE.Vector3(s.x + s.ox, 1.2, s.y + s.oy);
+    let f = this.follows.get(angle);
+    if (!f || now - f.at > 1000) {
+      f = { id: s.id, lag: new THREE.Vector3(), target: person.clone(), at: now };
+      this.follows.set(angle, f);
+    } else if (f.id !== s.id) {
+      f.id = s.id;
+      f.lag.copy(f.target).sub(person);
+    }
+    f.lag.multiplyScalar(Math.exp(-Math.max(0, now - f.at) / 350));
+    f.at = now;
+    return f.target.copy(person).add(f.lag).clone();
   }
 
   private startFollow(id: number, sim: StoreSim | null) {
+    this.framed = null;
     this.followId = id;
     this.flyTo(() => {
       const s = sim?.shoppers.find((x) => x.id === id);
@@ -886,13 +986,14 @@ export class StoreScene3D {
       }
       const col = flagged ? f.theme.danger : f.theme.success;
       el.style.display = "block";
+      el.style.zIndex = flagged ? "1" : "0";
       el.style.width = `${bw}px`;
       el.style.height = `${bh}px`;
       el.style.border = `${flagged ? 2 : 1.5}px solid ${col}`;
       el.style.transform = `translate(${cx - bw / 2}px, ${ty - 4}px)`;
       const tab = el.firstChild as HTMLSpanElement;
       tab.style.background = col;
-      const text = flagged ? `person #${s.id} · concealment` : `person #${s.id}`;
+      const text = flagged ? `person #${s.id} · flagged` : `person #${s.id}`;
       if (tab.textContent !== text) tab.textContent = text;
       used++;
     }
@@ -949,6 +1050,7 @@ export class StoreScene3D {
   }
 
   frame(f: Frame3D): void {
+    this.current = f;
     this.resize();
     if (f.layout !== this.layout || f.theme !== this.theme) {
       // The dash texture lives on the route meshes; detach them before the rebuild.
@@ -970,12 +1072,14 @@ export class StoreScene3D {
     const focusId = f.focus?.id ?? null;
     if (focusId !== this.lastFocus) {
       this.lastFocus = focusId;
-      if (f.focus) {
+      // Another view is already on the flagged person: leave this one where it is.
+      if (f.focus && !f.flaggedInPane) {
         const ev = f.focus;
         if (sim?.shoppers.some((s) => s.id === ev.shopperId)) this.startFollow(ev.shopperId, sim);
         else {
           const target = new THREE.Vector3(ev.x, 1.5, ev.y);
           this.followId = null;
+          this.framed = null;
           this.flyTo(() => ({ pos: target.clone().add(new THREE.Vector3(0, 20, 18)), target }));
         }
       }
@@ -983,6 +1087,9 @@ export class StoreScene3D {
 
     this.updateStock(sim);
     const shoppers = sim?.shoppers ?? [];
+    const inStore = (id?: number) => shoppers.some((s) => s.id === id && f.flagged.has(s.id));
+    const focused = f.focus?.shopperId;
+    this.flaggedId = inStore(focused) ? focused! : ([...f.flagged].reverse().find(inStore) ?? null);
     this.updateShoppers(shoppers, f);
 
     // Heat map.
@@ -992,7 +1099,6 @@ export class StoreScene3D {
       this.heatTex.needsUpdate = true;
       this.heatAt = f.now;
     }
-    this.conesGroup.visible = f.cones;
 
     // Alert rings on flagged shoppers.
     const pulse = (t * 1.5) % 1;
@@ -1038,6 +1144,7 @@ export class StoreScene3D {
     this.updateRoute(f);
 
     this.updateCamera(f.now, f.dt, sim);
+    this.extra.render();
     this.renderer.render(this.scene, this.camera);
     this.updateLabels(shoppers, f);
   }

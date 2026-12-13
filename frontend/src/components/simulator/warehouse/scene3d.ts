@@ -8,7 +8,8 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { BAY_W, DOCKS, FLOOR_H, FLOOR_W, PACK_Y, SKUS } from "./catalog";
+import { ExtraViews, type Pose } from "../shared/extra-views";
+import { BAY_W, DOCKS, FLOOR_H, FLOOR_W, PACK_Y, SKUS, type Camera } from "./catalog";
 import {
   buildCameraMount,
   buildForklift,
@@ -30,6 +31,17 @@ import { darkQuery, type DarkQuery } from "@/lib/theme";
 
 export type Preset = "overview" | "iso";
 
+/** Angles for the extra views besides the cameras, which are "cam:<id>". */
+export const ANGLES = [
+  { value: "overview", label: "Overview" },
+  { value: "iso", label: "Isometric" },
+  { value: "corner", label: "Opposite corner" },
+  { value: "receiving", label: "Receiving docks" },
+  { value: "shipping", label: "Shipping docks" },
+  { value: "forklift", label: "Follow a forklift" },
+  { value: "person", label: "Follow a picker" },
+];
+
 export interface Overlay3D {
   selectedSku: number | null;
   route: Pt[] | null;
@@ -48,6 +60,42 @@ const P_HEIGHT = 2.4;
 const WALL_H = 3.4;
 const DOOR_H = 2.9;
 const CAM_H = 5.6;
+
+const FOV = 40;
+const MAX_DISTANCE = 170;
+const MAX_POLAR = Math.PI * 0.47;
+
+/** A standing view of the whole floor; steps back when the picture is tall and narrow. */
+function floorPose(angle: "overview" | "iso" | "corner", aspect: number): Pose {
+  const target = new THREE.Vector3(angle === "overview" ? 0 : angle === "iso" ? 1 : -1, 0, 1);
+  const pos =
+    angle === "overview" ? new THREE.Vector3(0, 54, 22) : angle === "iso" ? new THREE.Vector3(-30, 38, 41) : new THREE.Vector3(30, 38, -39);
+  pos.sub(target).multiplyScalar(Math.max(1, 1.4 / aspect)).clampLength(0, MAX_DISTANCE).add(target);
+  return { pos, target };
+}
+
+/** From inside the building, facing a row of dock doors. */
+function dockPose(kind: "in" | "out", aspect: number): Pose {
+  const docks = DOCKS.filter((d) => d.kind === kind);
+  const x0 = Math.min(...docks.map((d) => d.x));
+  const x1 = Math.max(...docks.map((d) => d.x + d.width));
+  const inward = kind === "in" ? 1 : -1;
+  const target = new THREE.Vector3(wx((x0 + x1) / 2), 1, wz(kind === "in" ? 0 : FLOOR_H));
+  const halfTan = Math.tan(THREE.MathUtils.degToRad(FOV / 2)) * Math.min(aspect, 1.8);
+  const dist = Math.max(16, ((x1 - x0) / 2 + 2) / halfTan);
+  return { target, pos: target.clone().add(new THREE.Vector3(0, 0.62, 0.78 * inward).multiplyScalar(dist)) };
+}
+
+/** What a ceiling camera sees. Its lens angle is across the picture; three.js wants it up and down. */
+function cameraPose(c: Camera, aspect: number): Pose {
+  const a = THREE.MathUtils.degToRad(c.angle);
+  const dir = new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
+  // Just in front of and under its own housing.
+  const pos = new THREE.Vector3(wx(c.x + 0.5), CAM_H - 0.35, wz(c.y + 0.5)).addScaledVector(dir, 0.7);
+  const target = new THREE.Vector3(wx(c.x + 0.5), 0.6, wz(c.y + 0.5)).addScaledVector(dir, Math.max(3, c.range * 0.6));
+  const fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(c.fov / 2)) / aspect));
+  return { pos, target, fov: THREE.MathUtils.clamp(fov, 20, 100), locked: true };
+}
 
 const STATUS_COLOR = { ok: 0x5bb174, low: 0xf0a020, out: 0xe5484d } as const;
 
@@ -162,9 +210,16 @@ interface TruckSlot {
 }
 
 export class Warehouse3D {
+  /** More angles on the same floor, shown next to the main view. */
+  readonly views: ExtraViews;
+  /** The standard view the main camera is still on, or null once someone moved it. */
+  private standing: Preset | null = null;
+  private chase: Record<Agent["kind"], { id: number; heading: number; idle: number } | null> = { person: null, forklift: null };
+  private sim: SimState | null = null;
+
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
-  private camera = new THREE.PerspectiveCamera(40, 1, 0.5, 400);
+  private camera = new THREE.PerspectiveCamera(FOV, 1, 0.5, 400);
   private controls: OrbitControls;
   private labelHost: HTMLDivElement;
   private labels: Labels;
@@ -240,11 +295,20 @@ export class Warehouse3D {
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.1;
     this.controls.minDistance = 4;
-    this.controls.maxDistance = 85;
-    this.controls.maxPolarAngle = Math.PI * 0.47;
+    this.controls.maxDistance = MAX_DISTANCE;
+    this.controls.maxPolarAngle = MAX_POLAR;
     this.controls.screenSpacePanning = false;
     this.controls.addEventListener("start", this.onStart);
     this.preset("iso", true);
+    this.views = new ExtraViews(this.renderer, this.scene, {
+      fov: FOV,
+      near: 0.3,
+      far: 400,
+      minDistance: 4,
+      maxDistance: MAX_DISTANCE,
+      maxPolarAngle: MAX_POLAR,
+      pose: this.pose,
+    });
 
     // Trucks: one per dock, shown when a truck is there.
     DOCKS.forEach((d, i) => {
@@ -270,6 +334,7 @@ export class Warehouse3D {
   }
 
   dispose() {
+    this.views.dispose();
     this.observer.disconnect();
     this.io?.disconnect();
     this.mq.removeEventListener("change", this.onScheme);
@@ -293,12 +358,13 @@ export class Warehouse3D {
   /* ---------- Camera ---------- */
 
   private onStart = () => {
+    this.standing = null;
     this.flight = null;
   };
 
   preset(p: Preset, instant = false) {
-    const target = new THREE.Vector3(p === "overview" ? 0 : 1, 0, p === "overview" ? 1 : 1);
-    const pos = p === "overview" ? new THREE.Vector3(0, 54, 22) : new THREE.Vector3(-30, 38, 41);
+    const { pos, target } = floorPose(p, this.camera.aspect);
+    this.standing = p;
     if (instant) {
       this.camera.position.copy(pos);
       this.controls.target.copy(target);
@@ -320,7 +386,51 @@ export class Warehouse3D {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    // A new shape (full screen, more views): keep the whole floor in the picture.
+    if (this.standing) this.preset(this.standing, true);
   };
+
+  private pose = (angle: string, aspect: number): Pose | null => {
+    if (angle === "overview" || angle === "iso" || angle === "corner") return floorPose(angle, aspect);
+    if (angle === "receiving") return dockPose("in", aspect);
+    if (angle === "shipping") return dockPose("out", aspect);
+    if (angle === "forklift" || angle === "person") {
+      const c = this.chase[angle];
+      const v = c && this.agents.get(c.id);
+      if (!c || !v) return null;
+      // Behind and above, high enough to look over the racks in between.
+      const back = angle === "forklift" ? 8 : 6.5;
+      const target = new THREE.Vector3(wx(v.x), 1.1, wz(v.y));
+      const pos = target.clone().add(new THREE.Vector3(-Math.cos(c.heading) * back, angle === "forklift" ? 7 : 6, -Math.sin(c.heading) * back));
+      // Stay inside: the walls would hide them otherwise.
+      pos.x = THREE.MathUtils.clamp(pos.x, wx(0.8), wx(FLOOR_W - 0.8));
+      pos.z = THREE.MathUtils.clamp(pos.z, wz(0.8), wz(FLOOR_H - 0.8));
+      return { pos, target, fov: 48, locked: true };
+    }
+    const cam = this.sim?.layout.cameras.find((c) => `cam:${c.id}` === angle);
+    return cam ? cameraPose(cam, aspect) : null;
+  };
+
+  /** Who the "follow" angles follow: someone with work, until they've been idle a while. */
+  private updateChase(s: SimState, dt: number) {
+    for (const kind of ["person", "forklift"] as const) {
+      const all = s.agents.filter((a) => a.kind === kind);
+      let c = this.chase[kind];
+      let agent = all.find((a) => a.id === c?.id);
+      if (c) c.idle = agent?.task ? 0 : c.idle + dt;
+      if (!agent || (c && c.idle > 6)) {
+        agent = all.find((a) => a.task) ?? agent ?? all[0];
+        if (!agent) {
+          this.chase[kind] = null;
+          continue;
+        }
+        if (agent.id !== c?.id) this.chase[kind] = c = { id: agent.id, heading: agent.heading, idle: 0 };
+      }
+      if (!c) continue;
+      const turn = agent.heading - c.heading;
+      c.heading += Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-dt * 2));
+    }
+  }
 
   private onScheme = () => {
     this.themeDirty = true;
@@ -349,6 +459,7 @@ export class Warehouse3D {
   frame(s: SimState, ov: Overlay3D, dt: number) {
     if (!this.width || !this.height || !this.onScreen) return;
     this.time += dt;
+    this.sim = s;
     if (this.themeDirty || !this.builtFor || this.builtFor.sim !== s || this.builtFor.layout !== s.layout) {
       this.rebuild(s);
       this.contentClock = 1;
@@ -365,6 +476,8 @@ export class Warehouse3D {
     this.updateTrucks(s, dt);
     this.updateAgents(s, ov, dt);
     this.updateLocate(s, ov);
+    this.updateChase(s, dt);
+    this.views.render();
     this.renderer.render(this.scene, this.camera);
     this.placeLabels(s);
     this.labels.end();
@@ -928,6 +1041,7 @@ export class Warehouse3D {
       }
       const target = new THREE.Vector3(slot.cx, cy, slot.cz);
       const pos = new THREE.Vector3(slot.cx + dx * 8 - dz * 3, cy + 12, slot.cz + dz * 8 + dx * 3);
+      this.standing = null;
       this.flight = { pos, target };
     }
   }

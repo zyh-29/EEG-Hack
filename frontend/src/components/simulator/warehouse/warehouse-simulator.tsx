@@ -18,18 +18,26 @@ import {
   RotateCw,
   Trash2,
   Warehouse,
+  X,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Segmented } from "@/components/ui/segmented";
 import { Spinner } from "@/components/ui/spinner";
-import { WarehouseEngine, type Snapshot, type Tool } from "./engine";
+import { AngleCountPicker, AngleGrid, type AngleCount, type AngleOption } from "../shared/angles";
+import { FitBox, FullscreenButton, SimFrame } from "../shared/sim-frame";
+import { useFullscreen } from "../shared/use-fullscreen";
+import { WarehouseEngine, type ItemView, type Snapshot, type Tool } from "./engine";
 import { ActivityPanel, InventoryPanel, LocatePanel, needsRestock, RestockPanel } from "./panels";
+import { WORLD_H, WORLD_W } from "./render";
+import { ANGLES } from "./scene3d";
 import { formatClock } from "./sim";
 
 type Tab = "locate" | "restock" | "inventory" | "activity";
 const SPEEDS = [1, 5, 20, 60];
+/** Extra views to start with: a person at work, the trucks, the whole floor. */
+const FALLBACK_ANGLES = ["person", "receiving", "overview"];
 
 export function WarehouseSimulator() {
   const [engine] = useState(() => new WarehouseEngine());
@@ -37,6 +45,9 @@ export function WarehouseSimulator() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const host3dRef = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<Tab>("locate");
+  const { full, enter, exit } = useFullscreen();
+  const [count, setCount] = useState<AngleCount>("1");
+  const [angles, setAngles] = useState(FALLBACK_ANGLES);
 
   useEffect(() => engine.start(), [engine]);
   useEffect(() => {
@@ -63,133 +74,189 @@ export function WarehouseSimulator() {
   }, [drawing, engine]);
 
   const restockCount = snap ? needsRestock(snap.items).length : 0;
+  const angleOptions: AngleOption[] = [
+    ...ANGLES,
+    ...(snap?.cameraList ?? []).map((c) => ({ value: `cam:${c.id}`, label: `Camera ${c.n}`, group: "Cameras" })),
+  ];
+  // A camera deleted in Draw mode leaves its view on a standard angle.
+  const shownAngles = angles.map((a, i) => (angleOptions.some((o) => o.value === a) ? a : FALLBACK_ANGLES[i]));
+  const selected = snap?.selectedSku != null ? snap.items[snap.selectedSku] : null;
 
-  return (
-    <div className="space-y-4">
-      {/* Controls */}
-      <Card className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3">
+  const toolbar = (
+    <Card className="flex flex-wrap items-center gap-x-3 gap-y-2.5 px-3 py-2.5 sm:px-4 [&_button]:min-h-9">
+      {/* Phones: one row that scrolls sideways, so the floor isn't pushed off the screen. */}
+      <div className={cn(full ? "contents" : "flex max-w-full items-center gap-3 overflow-x-auto no-scrollbar *:shrink-0 sm:contents")}>
+      <Segmented
+        label="Mode"
+        value={snap?.mode ?? "run"}
+        onChange={(m) => engine.setMode(m)}
+        options={[
+          { value: "run", label: "Run", icon: <Play className="size-3.5" /> },
+          { value: "draw", label: "Draw", icon: <Pencil className="size-3.5" /> },
+        ]}
+      />
+      {!drawing && (
+        <>
+          <Button
+            size="sm"
+            variant={snap?.paused ? "primary" : "secondary"}
+            icon={snap?.paused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
+            onClick={() => engine.setPaused(!snap?.paused)}
+            disabled={!snap}
+          >
+            {snap?.paused ? "Resume" : "Pause"}
+          </Button>
+          <Segmented
+            label="Speed"
+            value={String(snap?.speed ?? 5)}
+            onChange={(v) => engine.setSpeed(Number(v))}
+            options={SPEEDS.map((x) => ({ value: String(x), label: `${x}×` }))}
+          />
+        </>
+      )}
+      {!drawing && snap?.webgl !== false && (
         <Segmented
-          label="Mode"
-          value={snap?.mode ?? "run"}
-          onChange={(m) => engine.setMode(m)}
+          label="View"
+          value={snap?.view ?? "3d"}
+          onChange={(v) => engine.setView(v)}
           options={[
-            { value: "run", label: "Run", icon: <Play className="size-3.5" /> },
-            { value: "draw", label: "Draw", icon: <Pencil className="size-3.5" /> },
+            { value: "3d", label: "3D", icon: <Box className="size-3.5" /> },
+            { value: "2d", label: "2D", icon: <MapIcon className="size-3.5" /> },
           ]}
         />
-        {!drawing && (
-          <>
-            <Button
-              size="sm"
-              variant={snap?.paused ? "primary" : "secondary"}
-              icon={snap?.paused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
-              onClick={() => engine.setPaused(!snap?.paused)}
-              disabled={!snap}
-            >
-              {snap?.paused ? "Resume" : "Pause"}
-            </Button>
-            <Segmented
-              label="Speed"
-              value={String(snap?.speed ?? 5)}
-              onChange={(v) => engine.setSpeed(Number(v))}
-              options={SPEEDS.map((x) => ({ value: String(x), label: `${x}×` }))}
-            />
-          </>
-        )}
-        {!drawing && snap?.webgl !== false && (
-          <Segmented
-            label="View"
-            value={snap?.view ?? "3d"}
-            onChange={(v) => engine.setView(v)}
-            options={[
-              { value: "3d", label: "3D", icon: <Box className="size-3.5" /> },
-              { value: "2d", label: "2D", icon: <MapIcon className="size-3.5" /> },
-            ]}
-          />
-        )}
-        <div className="ml-auto flex items-center gap-4 text-xs">
-          <span className="text-subtle">
-            Sim time <span className="font-mono text-sm font-semibold text-fg tabular-nums">{snap ? formatClock(snap.t) : "--:--:--"}</span>
-          </span>
-        </div>
-      </Card>
+      )}
+      <span className="text-xs whitespace-nowrap text-subtle">
+        Sim time <span className="font-mono text-sm font-semibold text-fg tabular-nums">{snap ? formatClock(snap.t) : "--:--:--"}</span>
+      </span>
+      </div>
+      {show3d && snap?.webgl !== false && <AngleCountPicker value={count} onChange={setCount} />}
+      {full && !drawing && snap && <Layers snap={snap} engine={engine} />}
+      {!full && <FullscreenButton onClick={enter} className="sm:ml-auto" />}
+    </Card>
+  );
 
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]">
-        <div className="space-y-4">
-          {drawing && snap && <DrawBar snap={snap} engine={engine} />}
-
-          <Card className="overflow-hidden p-2 sm:p-3">
-            <div className={cn("relative aspect-[4/3] max-h-[78vh] min-h-72 w-full overflow-hidden rounded-xl", !show3d && "hidden")}>
-              <div ref={host3dRef} className="absolute inset-0" aria-label="3D model of the simulated warehouse" role="img" />
-              {snap && (
-                <div className="absolute top-2 left-2 flex gap-1">
-                  <ViewButton onClick={() => engine.preset("overview")}>Overview</ViewButton>
-                  <ViewButton onClick={() => engine.preset("iso")}>Isometric</ViewButton>
-                </div>
-              )}
-              <p className="pointer-events-none absolute right-2 bottom-2 hidden rounded-full bg-surface/80 px-2 py-1 text-[11px] text-subtle sm:block">
+  const stage = (
+    <div className={cn(full ? "flex h-full flex-col gap-2" : "space-y-3")}>
+      {drawing && snap && <DrawBar snap={snap} engine={engine} compact={full} />}
+      <Card className={cn("overflow-hidden", full ? "relative min-h-0 flex-1 p-1" : "p-2 sm:p-3")}>
+        <div
+          className={cn(
+            "relative w-full overflow-hidden rounded-xl",
+            full ? "h-full" : "aspect-[4/3] max-h-[55svh] min-h-72 md:max-h-[78vh]",
+            !full && count !== "1" && "aspect-auto h-[55svh] md:h-[70vh]",
+            !show3d && "hidden",
+          )}
+        >
+          <AngleGrid
+            count={count}
+            options={angleOptions}
+            angles={shownAngles}
+            onAngle={(i, v) => setAngles(shownAngles.map((a, j) => (j === i ? v : a)))}
+            views={engine.extraViews}
+          >
+            <div ref={host3dRef} className="absolute inset-0" aria-label="3D model of the simulated warehouse" role="img" />
+            {snap && (
+              <div className="absolute top-2 left-2 flex flex-wrap gap-1">
+                <ViewButton onClick={() => engine.preset("overview")}>Overview</ViewButton>
+                <ViewButton onClick={() => engine.preset("iso")}>Isometric</ViewButton>
+              </div>
+            )}
+            {count === "1" && (
+              <p className="pointer-events-none absolute right-2 bottom-2 hidden rounded-full bg-surface/80 px-2 py-1 text-[11px] text-subtle lg:block">
                 Drag to orbit · pinch or scroll to zoom · right-drag or two fingers to pan · tap a rack
               </p>
-              {!snap && (
-                <div className="absolute inset-0 flex items-center justify-center">
-                  <Spinner className="size-5" />
-                </div>
-              )}
-            </div>
-            <div className={cn("relative", show3d && "hidden")}>
-              <canvas
-                ref={canvasRef}
-                className={cn("block w-full", drawing ? "cursor-crosshair touch-none" : "cursor-pointer")}
-                aria-label="Top-down map of the simulated warehouse"
-                role="img"
-              />
-              {!snap && (
-                <div className="absolute inset-0 flex min-h-64 items-center justify-center">
-                  <Spinner className="size-5" />
-                </div>
-              )}
-            </div>
-            {snap && <Legend snap={snap} engine={engine} />}
-          </Card>
-
-          {snap && <Stats snap={snap} />}
-        </div>
-
-        <Card className="overflow-hidden lg:sticky lg:top-6">
-          <div className="border-b border-border p-3">
-            <Segmented
-              label="Panel"
-              value={tab}
-              onChange={setTab}
-              options={[
-                { value: "locate", label: "Locate" },
-                { value: "restock", label: restockCount ? `Restock ${restockCount}` : "Restock" },
-                { value: "inventory", label: "Inventory" },
-                { value: "activity", label: "Activity" },
-              ]}
-            />
-          </div>
-          {!snap ? (
-            <div className="flex justify-center py-12">
+            )}
+          </AngleGrid>
+          {!snap && (
+            <div className="absolute inset-0 flex items-center justify-center">
               <Spinner className="size-5" />
             </div>
-          ) : tab === "locate" ? (
-            <LocatePanel snap={snap} engine={engine} />
-          ) : tab === "restock" ? (
-            <RestockPanel snap={snap} engine={engine} />
-          ) : tab === "inventory" ? (
-            <InventoryPanel
-              snap={snap}
-              onPick={(sku) => {
-                engine.selectSku(sku);
-                setTab("locate");
-              }}
-            />
-          ) : (
-            <ActivityPanel snap={snap} />
           )}
-        </Card>
+        </div>
+        <FitBox full={full} ratio={WORLD_W / WORLD_H} className={cn(show3d && "hidden")}>
+          <canvas
+            ref={canvasRef}
+            className={cn("block w-full", drawing ? "cursor-crosshair touch-none" : "cursor-pointer")}
+            aria-label="Top-down map of the simulated warehouse"
+            role="img"
+          />
+          {!snap && (
+            <div className="absolute inset-0 flex min-h-64 items-center justify-center">
+              <Spinner className="size-5" />
+            </div>
+          )}
+        </FitBox>
+        {full && !drawing && selected && <PickedItem item={selected} onClear={() => engine.selectSku(null)} />}
+        {!full && snap && <Legend snap={snap} engine={engine} />}
+      </Card>
+    </div>
+  );
+
+  const panel = (
+    <Card className={cn("overflow-hidden", !full && "lg:sticky lg:top-6")}>
+      <div className="border-b border-border p-2 sm:p-3 [&_button]:min-h-9 [&_button]:px-2.5">
+        <Segmented
+          label="Panel"
+          value={tab}
+          onChange={setTab}
+          options={[
+            { value: "locate", label: "Locate" },
+            { value: "restock", label: restockCount ? `Restock ${restockCount}` : "Restock" },
+            { value: "inventory", label: "Inventory" },
+            { value: "activity", label: "Activity" },
+          ]}
+        />
       </div>
+      {!snap ? (
+        <div className="flex justify-center py-12">
+          <Spinner className="size-5" />
+        </div>
+      ) : tab === "locate" ? (
+        <LocatePanel snap={snap} engine={engine} />
+      ) : tab === "restock" ? (
+        <RestockPanel snap={snap} engine={engine} />
+      ) : tab === "inventory" ? (
+        <InventoryPanel
+          snap={snap}
+          onPick={(sku) => {
+            engine.selectSku(sku);
+            setTab("locate");
+          }}
+        />
+      ) : (
+        <ActivityPanel snap={snap} />
+      )}
+    </Card>
+  );
+
+  return (
+    <SimFrame
+      full={full}
+      onExit={exit}
+      title="Warehouse simulator"
+      toolbar={toolbar}
+      stage={stage}
+      below={snap && <Stats snap={snap} />}
+      panel={panel}
+      panelLabel="Item finder"
+    />
+  );
+}
+
+/** What was tapped or found, while the side panel may be closed in full screen. */
+function PickedItem({ item, onClear }: { item: ItemView; onClear: () => void }) {
+  return (
+    <div className="absolute bottom-3 left-3 z-20 flex max-w-[calc(100%-1.5rem)] items-center gap-3 rounded-2xl bg-elevated/95 py-1.5 pr-1.5 pl-4 shadow-lg ring-1 ring-border backdrop-blur">
+      <div className="min-w-0">
+        <p className="truncate text-sm font-semibold text-fg">{item.name}</p>
+        <p className="truncate text-xs text-subtle">
+          <span className="font-mono text-accent">{item.bin ?? "No bin"}</span> · {item.qty} {item.unit}
+          {item.status !== "ok" && <span className={item.status === "out" ? "text-danger" : "text-warning"}> · {item.status === "out" ? "out" : "low"}</span>}
+        </p>
+      </div>
+      <button type="button" onClick={onClear} aria-label="Clear" className="pressable flex size-10 shrink-0 items-center justify-center rounded-full text-subtle hover:bg-fill">
+        <X className="size-4" />
+      </button>
     </div>
   );
 }
@@ -235,30 +302,39 @@ function Legend({ snap, engine }: { snap: Snapshot; engine: WarehouseEngine }) {
         <span className="size-3 rounded-[3px] border-[1.5px] border-success" />
         Detected by a camera
       </span>
-      <span className="ml-auto flex gap-1">
-        <button
-          type="button"
-          onClick={() => engine.setShowCones(!snap.showCones)}
-          className={cn("pressable inline-flex items-center gap-1 rounded-full px-2.5 py-1", snap.showCones ? "bg-accent/12 text-accent" : "bg-fill")}
-          aria-pressed={snap.showCones}
-        >
-          <Cctv className="size-3.5" /> Camera views
-        </button>
-        <button
-          type="button"
-          onClick={() => engine.setShowHidden(!snap.showHidden)}
-          className={cn("pressable inline-flex items-center gap-1 rounded-full px-2.5 py-1", snap.showHidden ? "bg-accent/12 text-accent" : "bg-fill")}
-          aria-pressed={snap.showHidden}
-          title="People and forklifts no camera can see are drawn faded"
-        >
-          {snap.showHidden ? <Eye className="size-3.5" /> : <EyeOff className="size-3.5" />} Unseen crew
-        </button>
+      <span className="sm:ml-auto">
+        <Layers snap={snap} engine={engine} />
       </span>
     </div>
   );
 }
 
-function DrawBar({ snap, engine }: { snap: Snapshot; engine: WarehouseEngine }) {
+/** What to draw over the floor. */
+function Layers({ snap, engine }: { snap: Snapshot; engine: WarehouseEngine }) {
+  return (
+    <span className="flex shrink-0 flex-wrap gap-1.5">
+      <button
+        type="button"
+        onClick={() => engine.setShowCones(!snap.showCones)}
+        className={cn("pressable inline-flex items-center gap-1 min-h-9 rounded-full px-3 text-xs whitespace-nowrap", snap.showCones ? "bg-accent/12 text-accent" : "bg-fill")}
+        aria-pressed={snap.showCones}
+      >
+        <Cctv className="size-3.5" /> Camera views
+      </button>
+      <button
+        type="button"
+        onClick={() => engine.setShowHidden(!snap.showHidden)}
+        className={cn("pressable inline-flex items-center gap-1 min-h-9 rounded-full px-3 text-xs whitespace-nowrap", snap.showHidden ? "bg-accent/12 text-accent" : "bg-fill")}
+        aria-pressed={snap.showHidden}
+        title="People and forklifts no camera can see are drawn faded"
+      >
+        {snap.showHidden ? <Eye className="size-3.5" /> : <EyeOff className="size-3.5" />} Unseen crew
+      </button>
+    </span>
+  );
+}
+
+function DrawBar({ snap, engine, compact }: { snap: Snapshot; engine: WarehouseEngine; compact: boolean }) {
   const info = snap.selectionInfo;
   const hint =
     snap.tool === "rack" || snap.tool === "shelf"
@@ -271,8 +347,14 @@ function DrawBar({ snap, engine }: { snap: Snapshot; engine: WarehouseEngine }) 
             ? "Drag the rack to move it. It snaps to the 1 m grid."
             : "Tap a rack or camera to edit it. The sim is paused while you draw.";
   return (
-    <Card className="space-y-3 px-4 py-3">
-      <div className="flex flex-wrap items-center gap-3">
+    <Card
+      className={cn(
+        "[&_button]:min-h-9 [&_select]:h-9",
+        // Full screen: one row that scrolls sideways, to leave the floor plan the height.
+        compact ? "flex shrink-0 items-center gap-2 overflow-x-auto p-2 no-scrollbar *:shrink-0" : "space-y-3 px-3 py-3 sm:px-4",
+      )}
+    >
+      <div className={cn("flex items-center gap-3", !compact && "flex-wrap")}>
         <Segmented<Tool>
           label="Tool"
           value={snap.tool}
@@ -290,7 +372,7 @@ function DrawBar({ snap, engine }: { snap: Snapshot; engine: WarehouseEngine }) 
       </div>
 
       {info && (
-        <div className="flex flex-wrap items-center gap-2 rounded-xl bg-fill/60 px-3 py-2 text-xs">
+        <div className={cn("flex items-center gap-2 rounded-xl bg-fill/60 px-3 text-xs", compact ? "py-1 whitespace-nowrap" : "flex-wrap py-2")}>
           {info.kind === "rack" ? (
             <>
               <span className="mr-1 font-semibold text-fg">
@@ -323,7 +405,7 @@ function DrawBar({ snap, engine }: { snap: Snapshot; engine: WarehouseEngine }) 
                   onChange={(e) => engine.setCameraField("fov", Number(e.target.value))}
                   className="h-8 rounded-lg bg-fill px-2 text-fg"
                 >
-                  {[40, 60, 70, 90, 110].map((v) => (
+                  {withValue([40, 60, 70, 90, 110], info.fov).map((v) => (
                     <option key={v} value={v}>
                       {v}°
                     </option>
@@ -337,7 +419,7 @@ function DrawBar({ snap, engine }: { snap: Snapshot; engine: WarehouseEngine }) 
                   onChange={(e) => engine.setCameraField("range", Number(e.target.value))}
                   className="h-8 rounded-lg bg-fill px-2 text-fg"
                 >
-                  {[6, 9, 12, 16, 20, 25].map((v) => (
+                  {withValue([6, 9, 12, 16, 20, 25], info.range).map((v) => (
                     <option key={v} value={v}>
                       {v} m
                     </option>
@@ -360,7 +442,7 @@ function DrawBar({ snap, engine }: { snap: Snapshot; engine: WarehouseEngine }) 
 
 function ViewButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
   return (
-    <button type="button" onClick={onClick} className="pressable rounded-full bg-surface/90 px-3 py-1.5 text-xs font-medium text-fg shadow-sm backdrop-blur">
+    <button type="button" onClick={onClick} className="pressable min-h-9 rounded-full bg-surface/90 px-3 text-xs font-medium text-fg shadow-sm backdrop-blur">
       {children}
     </button>
   );
@@ -368,8 +450,13 @@ function ViewButton({ onClick, children }: { onClick: () => void; children: Reac
 
 function IconButton({ label, onClick, children }: { label: string; onClick: () => void; children: ReactNode }) {
   return (
-    <button type="button" aria-label={label} title={label} onClick={onClick} className="pressable flex size-8 items-center justify-center rounded-full bg-surface text-fg shadow-sm">
+    <button type="button" aria-label={label} title={label} onClick={onClick} className="pressable flex size-9 items-center justify-center rounded-full bg-surface text-fg shadow-sm">
       {children}
     </button>
   );
+}
+
+/** The usual choices plus the current one, so the menu never shows a wrong value. */
+function withValue(choices: number[], value: number): number[] {
+  return choices.includes(value) ? choices : [...choices, value].sort((a, b) => a - b);
 }

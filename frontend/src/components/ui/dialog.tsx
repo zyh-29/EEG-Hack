@@ -52,7 +52,7 @@ export function Dialog({
                 type="button"
                 onClick={onClose}
                 aria-label="Close"
-                className="pressable flex size-8 items-center justify-center rounded-full bg-fill text-muted hover:text-fg"
+                className="pressable relative flex size-8 before:absolute before:-inset-2 items-center justify-center rounded-full bg-fill text-muted hover:text-fg"
               >
                 <X className="size-4" strokeWidth={2.5} />
               </button>

@@ -46,7 +46,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
                   <Sidebar />
                   <div className="flex min-w-0 flex-1 flex-col">
                     <ModeBanner />
-                    <main className="mx-auto w-full max-w-6xl flex-1 px-4 pt-[max(env(safe-area-inset-top),1.5rem)] pb-[calc(var(--tabbar)+2rem)] sm:px-8 md:pt-10">
+                    <main className="mx-auto w-full max-w-6xl flex-1 pt-[max(env(safe-area-inset-top),1.5rem)] pr-[max(env(safe-area-inset-right),1rem)] pb-[calc(var(--tabbar)+2rem)] pl-[max(env(safe-area-inset-left),1rem)] sm:pr-[max(env(safe-area-inset-right),2rem)] sm:pl-[max(env(safe-area-inset-left),2rem)] md:pt-10 md:pl-8">
                       <PlanGate>{children}</PlanGate>
                     </main>
                   </div>

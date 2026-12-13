@@ -96,7 +96,7 @@ export function Sidebar() {
   const { mode, businessType } = useAppMode();
   const nav = navFor(mode, businessType);
   return (
-    <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col border-r border-border bg-bar px-3 py-5 md:flex">
+    <aside className="sticky top-0 hidden h-dvh w-[var(--sidebar)] shrink-0 flex-col overflow-y-auto overscroll-contain border-r border-border bg-bar py-5 pr-3 pl-[calc(env(safe-area-inset-left)+0.75rem)] md:flex">
       <Link href="/" className="mb-6 rounded-lg px-3">
         <Logo />
       </Link>
@@ -105,7 +105,7 @@ export function Sidebar() {
         <Group items={nav.library} />
         <Group items={nav.account} />
       </nav>
-      <div className="mt-auto space-y-2">
+      <div className="mt-auto space-y-2 pt-6">
         <PlanSummary />
         <Account />
         <Connection />

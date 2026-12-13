@@ -62,7 +62,7 @@ export function LiveViewer({ camera, onClose }: { camera: ViewerCamera; onClose:
       role="dialog"
       aria-modal="true"
       aria-label={`Live view: ${camera.name ?? camera.device_id}`}
-      className="always-dark fixed inset-0 z-50 flex flex-col bg-black/95 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+      className="always-dark fixed inset-0 z-50 flex flex-col bg-black/95 pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]"
       onClick={onClose}
     >
       <div className="flex items-center gap-3 px-4 py-3 sm:px-6" onClick={(e) => e.stopPropagation()}>
@@ -84,7 +84,7 @@ export function LiveViewer({ camera, onClose }: { camera: ViewerCamera; onClose:
         <button
           type="button"
           onClick={onClose}
-          className="rounded-md p-2 text-muted hover:bg-white/10 hover:text-white"
+          className="-mr-2 rounded-full p-3 text-muted hover:bg-white/10 hover:text-white"
           aria-label="Close live view"
         >
           <X className="size-5" />

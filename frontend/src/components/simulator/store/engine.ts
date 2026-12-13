@@ -2,7 +2,7 @@
  * Store simulation. Pure TypeScript, no DOM: the same seed and the same
  * sequence of tick() calls always give the same result.
  */
-import type { Camera, Product, Shelf, StoreLayout } from "./layout";
+import { aislePlace, type Camera, type Product, type Shelf, type StoreLayout } from "./layout";
 
 export interface Cell {
   x: number;
@@ -367,6 +367,19 @@ export interface Shopper {
   seenBy: string | null;
   seenWhileConcealing: string | null;
   done: boolean;
+  /** What the cameras saw this person do, oldest first. */
+  trail: Sighting[];
+  /** Camera (or none) last written to the trail, and a change still too short to write down. */
+  trailCam: string | null;
+  trailChange: { cam: string | null; since: number } | null;
+}
+
+/** One thing a camera saw. "lost" is the gap when no camera has the person. */
+export interface Sighting {
+  kind: "view" | "take" | "bag" | "exitward" | "passed" | "left" | "lost";
+  time: number;
+  text: string;
+  cameraName: string | null;
 }
 
 export interface ConcealmentEvent {
@@ -381,6 +394,8 @@ export interface ConcealmentEvent {
   y: number;
   cameraId: string;
   cameraName: string;
+  /** What cameras saw, before and since; the sim keeps adding while the person is in the store. */
+  trail: Sighting[];
 }
 
 export interface RestockEvent {
@@ -551,6 +566,9 @@ export class StoreSim {
       seenBy: null,
       seenWhileConcealing: null,
       done: false,
+      trail: [],
+      trailCam: null,
+      trailChange: null,
     };
   }
 
@@ -694,6 +712,41 @@ export class StoreSim {
       }
     } else {
       s.done = true;
+      const unpaid = s.concealed.map((id) => this.products.get(id)?.product.name ?? "the item");
+      this.note(s, "left", unpaid.length > 0 ? `Left through the exit without paying for ${unpaid.join(", ")}` : "Left through the exit");
+      if (!s.seenBy && s.trail[s.trail.length - 1]?.kind !== "lost")
+        s.trail.push({ kind: "lost", time: s.trailChange?.since ?? this.time, text: "Out of camera view", cameraName: null });
+    }
+  }
+
+  /** Write down something the person just did, if a camera has them in view. */
+  private note(s: Shopper, kind: Sighting["kind"], text: string): void {
+    const cam = s.seenBy ? this.layout.cameras.find((c) => c.id === s.seenBy) : null;
+    if (cam) s.trail.push({ kind, time: this.time, text, cameraName: cam.name });
+  }
+
+  /** Coming into and out of camera view, and where a flagged person goes next. */
+  private watch(s: Shopper): void {
+    if (s.seenBy === s.trailCam) s.trailChange = null;
+    else if (s.trailChange?.cam !== s.seenBy) s.trailChange = { cam: s.seenBy, since: this.time };
+    else if (this.time - s.trailChange.since >= 1) {
+      // Held for a second, so not just a step across the edge of a view.
+      const cam = this.layout.cameras.find((c) => c.id === s.seenBy);
+      const time = s.trailChange.since;
+      if (cam) s.trail.push({ kind: "view", time, text: s.aisle >= 0 ? `Seen at ${aislePlace(this.layout, s.aisle)}` : "Seen", cameraName: cam.name });
+      else s.trail.push({ kind: "lost", time, text: "Out of camera view", cameraName: null });
+      s.trailCam = s.seenBy;
+      s.trailChange = null;
+    }
+    if (s.concealed.length === 0 || !s.seenBy || s.action !== "walk") return;
+    const has = (kind: Sighting["kind"]) => s.trail.some((n) => n.kind === kind);
+    const tills = Math.max(0, ...this.layout.counters.map((c) => c.y + c.h));
+    if (tills > 0 && s.y > tills && s.lane < 0) {
+      if (!has("passed")) this.note(s, "passed", "Went past the checkouts without stopping to pay");
+    } else if (s.plan[0]?.kind === "exit" && !has("exitward")) {
+      // Only once they have walked a few steps, so there is a direction to see.
+      const bag = s.trail.findLast((n) => n.kind === "bag");
+      if (bag && this.time - bag.time > 1.5) this.note(s, "exitward", "Walking toward the front of the store");
     }
   }
 
@@ -714,6 +767,8 @@ export class StoreSim {
         s.action = "conceal";
         s.wait = 1.8;
         s.seenWhileConcealing = null;
+        const taken = this.products.get(t.productId)!;
+        this.note(s, "take", `Picked up ${taken.product.name} from shelf ${taken.shelf.label}`);
         return;
       }
       const n = this.stock.get(t.productId) ?? 0;
@@ -722,6 +777,9 @@ export class StoreSim {
       const cam = s.seenWhileConcealing ? this.layout.cameras.find((c) => c.id === s.seenWhileConcealing) : null;
       if (cam) {
         const info = this.products.get(t.productId)!;
+        s.trail.push({ kind: "bag", time: this.time, text: `Put ${info.product.name} in their backpack, not in a basket`, cameraName: cam.name });
+        // Start the account where this camera picked the person up.
+        s.trail = s.trail.slice(Math.max(0, s.trail.findLastIndex((n) => n.kind === "view")));
         this.pending.push({
           type: "concealment",
           id: this.nextEvent++,
@@ -734,6 +792,7 @@ export class StoreSim {
           y: s.y,
           cameraId: cam.id,
           cameraName: cam.name,
+          trail: s.trail,
         });
       }
       s.plan.shift();
@@ -797,6 +856,7 @@ export class StoreSim {
     }
     s.seenBy = coveringCamera(this.layout.cameras, s.x + s.ox, s.y + s.oy)?.id ?? null;
     if (s.action === "conceal" && s.seenBy && !s.seenWhileConcealing) s.seenWhileConcealing = s.seenBy;
+    this.watch(s);
   }
 
   aisleStats(): AisleStat[] {

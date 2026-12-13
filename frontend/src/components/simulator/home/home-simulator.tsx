@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Camera, EyeOff, Pause, Play, Shuffle } from "lucide-react";
+import { Camera, EyeOff, Pause, Play, Shuffle, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
@@ -26,6 +26,10 @@ import { drawFloor, readPalette, viewTransform, type Palette } from "./draw";
 import { House3D } from "./house-3d";
 import type { HouseScene } from "./scene3d";
 import { darkQuery } from "@/lib/theme";
+import { AngleCountPicker, AngleGrid, type AngleCount } from "../shared/angles";
+import { FitBox, FullscreenButton, SimFrame } from "../shared/sim-frame";
+import { useFullscreen } from "../shared/use-fullscreen";
+import { angleOptions, DEFAULT_ANGLES, FALLBACK_ANGLES } from "./angles";
 
 type View = "1" | "2" | "both";
 type Mode = "3d" | "2d";
@@ -59,6 +63,8 @@ function snapshot(sim: SimState): UiSnapshot {
 const cameraName = (id: string) => CAMERAS.find((c) => c.id === id)?.name ?? "Camera";
 const personName = (id: string | null) => PEOPLE.find((p) => p.id === id)?.name ?? "someone";
 const ASPECT = 58 / 32;
+/** Finger-sized choices. */
+const SEG = "shrink-0 [&_button]:min-h-9";
 
 interface Result {
   query: string;
@@ -74,6 +80,10 @@ export function HomeSimulator() {
   const [speed, setSpeed] = useState<Speed>("10");
   const [paused, setPaused] = useState(false);
   const [showTruth, setShowTruth] = useState(true);
+  const [cones, setCones] = useState(true);
+  const { full, enter, exit } = useFullscreen();
+  const [count, setCount] = useState<AngleCount>("1");
+  const [angles, setAngles] = useState(DEFAULT_ANGLES);
   const [result, setResult] = useState<Result | null>(null);
   const [hideChoice, setHideChoice] = useState("keys");
   const [barKey, setBarKey] = useState(0);
@@ -199,6 +209,7 @@ export function HomeSimulator() {
     [sim, mode],
   );
 
+  const getViews = useCallback(() => sceneRef.current?.views ?? null, []);
   const pickFromView = useCallback((id: string) => showItem(id, ITEM_BY_ID[id].name), [showItem]);
 
   const search = (query: string) => {
@@ -237,61 +248,95 @@ export function HomeSimulator() {
   };
 
   const floors: FloorId[] = view === "both" ? [1, 2] : [Number(view) as FloorId];
+  const options = angleOptions(view);
+  const shownAngles = angles.map((a, i) => (options.some((o) => o.value === a) ? a : FALLBACK_ANGLES[i]));
   const hideState = ui.hide;
   const hideItemName = hideState ? ITEM_BY_ID[hideState.itemId].name.toLowerCase() : "";
 
-  return (
-    <div className="space-y-6">
-      {/* Controls */}
-      <Card className="flex flex-wrap items-center gap-3 p-3 sm:p-4">
-        <div className="flex items-center gap-3">
-          <Button
-            size="sm"
-            variant="secondary"
-            aria-label={paused ? "Play" : "Pause"}
-            onClick={() => setPaused((p) => !p)}
-            icon={paused ? <Play className="size-4" /> : <Pause className="size-4" />}
-            className="px-3"
-          />
-          <div>
-            <div className="font-mono text-xl font-semibold tabular-nums text-fg">{formatClock(ui.t)}</div>
-            <div className="text-[12px] text-subtle">{paused ? "Paused" : `House time, ${speed}x`}</div>
-          </div>
-        </div>
-        <Segmented<Speed>
-          label="Speed"
-          value={speed}
-          onChange={setSpeed}
-          options={[
-            { value: "1", label: "1x" },
-            { value: "10", label: "10x" },
-            { value: "60", label: "60x" },
-          ]}
-          className="w-40"
-        />
-        <div className="ml-auto flex flex-wrap items-center gap-2">
-          <select
-            value={hideChoice}
-            onChange={(e) => setHideChoice(e.target.value)}
-            aria-label="Thing to hide"
-            className="h-9 rounded-full bg-fill px-3 text-xs text-fg focus:outline-none"
-          >
-            {ITEMS.map((i) => (
-              <option key={i.id} value={i.id}>
-                {i.name}
-              </option>
-            ))}
-          </select>
-          <Button size="sm" variant="primary" icon={<Shuffle className="size-4" />} onClick={hide}>
-            Hide my {ITEM_BY_ID[hideChoice].name.toLowerCase()}
-          </Button>
-        </div>
-      </Card>
+  const viewControls = (
+    <>
+      <Segmented<Mode>
+        label="View"
+        value={mode}
+        onChange={setMode}
+        options={[
+          { value: "3d", label: "3D" },
+          { value: "2d", label: "2D" },
+        ]}
+        className={SEG}
+      />
+      {mode === "3d" && <AngleCountPicker value={count} onChange={setCount} />}
+      <Segmented<View>
+        label="Floor"
+        value={view}
+        onChange={setView}
+        options={[
+          { value: "both", label: "Both floors" },
+          { value: "1", label: "Floor 1" },
+          { value: "2", label: "Floor 2" },
+        ]}
+        className={SEG}
+      />
+      <Check label="True spots" title="Show where things really are" checked={showTruth} onChange={setShowTruth} />
+      {mode === "3d" && <Check label="View cones" title="Show what each camera covers" checked={cones} onChange={setCones} />}
+    </>
+  );
 
+  const toolbar = (
+    <Card className={cn("flex flex-wrap items-center", full ? "gap-2 p-1.5" : "gap-3 p-3 sm:p-4")}>
+      <div className="flex shrink-0 items-center gap-3">
+        <Button
+          size="sm"
+          variant="secondary"
+          aria-label={paused ? "Play" : "Pause"}
+          onClick={() => setPaused((p) => !p)}
+          icon={paused ? <Play className="size-4" /> : <Pause className="size-4" />}
+          className="px-3"
+        />
+        <div>
+          <div className={cn("font-mono font-semibold whitespace-nowrap tabular-nums text-fg", full ? "text-sm" : "text-xl")}>{formatClock(ui.t)}</div>
+          {!full && <div className="text-[12px] text-subtle">{paused ? "Paused" : `House time, ${speed}x`}</div>}
+        </div>
+      </div>
+      <Segmented<Speed>
+        label="Speed"
+        value={speed}
+        onChange={setSpeed}
+        options={[
+          { value: "1", label: "1x" },
+          { value: "10", label: "10x" },
+          { value: "60", label: "60x" },
+        ]}
+        className={SEG}
+      />
+      {full && <div className="flex shrink-0 items-center gap-2 max-md:portrait:hidden [&_button]:min-h-9">{viewControls}</div>}
+      <div className={cn("flex items-center gap-2", full ? "shrink-0" : "w-full min-w-0 sm:ml-auto sm:w-auto")}>
+        <select
+          value={hideChoice}
+          onChange={(e) => setHideChoice(e.target.value)}
+          aria-label="Thing to hide"
+          className="h-9 min-w-0 flex-1 rounded-full bg-fill px-3 text-xs text-fg focus:outline-none"
+        >
+          {ITEMS.map((i) => (
+            <option key={i.id} value={i.id}>
+              {i.name}
+            </option>
+          ))}
+        </select>
+        <Button size="sm" variant="primary" icon={<Shuffle className="size-4" />} onClick={hide}>
+          Hide it
+        </Button>
+      </div>
+    </Card>
+  );
+
+  const stage = (
+    <div className={cn(full ? "flex h-full flex-col gap-2" : "space-y-3")}>
       {hideState && (
         <div
           className={cn(
-            "flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3 text-sm animate-fade-in",
+            "flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-2xl px-4 text-sm animate-fade-in",
+            full ? "py-1.5" : "py-3",
             hideState.done ? "bg-success/12 text-success" : "bg-warning/12 text-warning",
           )}
         >
@@ -315,57 +360,50 @@ export function HomeSimulator() {
         </div>
       )}
 
-      <SearchBar key={barKey} size="lg" onSearch={search} />
+      <div className="shrink-0">
+        <SearchBar key={barKey} size={full ? "md" : "lg"} onSearch={search} />
+      </div>
+      {/* On a phone the full answer is below the house; in full screen it may be closed. */}
+      {result && !full && <QuickAnswer result={result} ui={ui} onClose={() => setResult(null)} className="lg:hidden" />}
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
-        {/* Floor plan */}
-        <div className="min-w-0 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <Segmented<Mode>
-                label="View"
-                value={mode}
-                onChange={setMode}
-                options={[
-                  { value: "3d", label: "3D" },
-                  { value: "2d", label: "2D" },
-                ]}
-                className="w-28"
-              />
-              <Segmented<View>
-                label="Floor"
-                value={view}
-                onChange={setView}
-                options={
-                  mode === "3d"
-                    ? [
-                        { value: "both", label: "Both floors" },
-                        { value: "1", label: "Floor 1" },
-                        { value: "2", label: "Floor 2" },
-                      ]
-                    : [
-                        { value: "1", label: "Floor 1" },
-                        { value: "2", label: "Floor 2" },
-                        { value: "both", label: "Both" },
-                      ]
-                }
-                className="w-72 max-w-full"
-              />
-            </div>
-            <label className="flex items-center gap-2 text-xs text-muted">
-              <input type="checkbox" checked={showTruth} onChange={(e) => setShowTruth(e.target.checked)} className="accent-[var(--accent)]" />
-              Show where things really are
-            </label>
-          </div>
-          {mode === "3d" ? (
-            <Card className="overflow-hidden p-2">
-              <House3D sceneRef={sceneRef} view={view} onPick={pickFromView} />
-            </Card>
-          ) : (
-            <div className={cn("grid gap-3", view === "both" && "xl:grid-cols-2")}>
-              {floors.map((floor) => (
-                <Card key={`${view}-${floor}`} className="overflow-hidden p-2">
-                  {view === "both" && <div className="px-2 pt-1 pb-2 text-xs font-medium text-muted">Floor {floor}</div>}
+      {/* Full screen: in the toolbar, except on an upright phone, which has height to spare. */}
+      <div className={cn("flex shrink-0 items-center gap-2 no-scrollbar [&_button]:min-h-9 max-sm:-mx-1 max-sm:overflow-x-auto max-sm:px-1 sm:flex-wrap", full && "md:hidden landscape:hidden")}>
+        {!full && <FullscreenButton onClick={enter} />}
+        {viewControls}
+      </div>
+
+      <div className={cn("relative", full && "min-h-0 flex-1")}>
+        {mode === "3d" ? (
+          <Card
+            className={cn(
+              "overflow-hidden",
+              full ? "h-full" : cn("p-1.5 md:h-[min(70vh,46rem)]", count === "1" ? "h-[min(55svh,26rem)]" : "h-[min(58svh,30rem)]"),
+            )}
+          >
+            <AngleGrid
+              count={count}
+              options={options}
+              angles={shownAngles}
+              onAngle={(i, v) => setAngles(shownAngles.map((a, j) => (j === i ? v : a)))}
+              views={getViews}
+            >
+              <House3D sceneRef={sceneRef} view={view} onPick={pickFromView} cones={cones} full={full} compact={count !== "1"} />
+            </AngleGrid>
+          </Card>
+        ) : (
+          <div
+            className={cn(
+              "grid gap-2",
+              full && "h-full",
+              view === "both" && (full ? "grid-rows-2 landscape:grid-cols-2 landscape:grid-rows-1" : "xl:grid-cols-2"),
+            )}
+          >
+            {floors.map((floor) => (
+              <Card key={`${view}-${floor}`} className={cn("relative min-h-0 overflow-hidden p-2", full && "p-1")}>
+                {view === "both" && (
+                  <div className={cn("text-xs font-medium text-muted", full ? "absolute top-1.5 left-3 z-10" : "px-2 pt-1 pb-2")}>Floor {floor}</div>
+                )}
+                <FitBox full={full} ratio={ASPECT}>
                   <canvas
                     ref={(el) => registerCanvas(`${floor}:${view}`, el)}
                     onClick={(e) => onCanvasClick(floor, e)}
@@ -373,10 +411,28 @@ export function HomeSimulator() {
                     style={{ aspectRatio: ASPECT }}
                     aria-label={`Floor ${floor} plan`}
                   />
-                </Card>
-              ))}
-            </div>
-          )}
+                </FitBox>
+              </Card>
+            ))}
+          </div>
+        )}
+        {result && full && (
+          <QuickAnswer result={result} ui={ui} onClose={() => setResult(null)} className="absolute inset-x-2 bottom-2 z-20 mx-auto max-w-md shadow-lg ring-1 ring-border" />
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <SimFrame
+      full={full}
+      onExit={exit}
+      title="Home simulator"
+      panelLabel="Answer and memories"
+      toolbar={toolbar}
+      stage={stage}
+      below={
+        <>
           <Legend mode={mode} />
           <Card>
             <CardHeader title="Who's where" />
@@ -388,21 +444,54 @@ export function HomeSimulator() {
                   <span className="truncate text-subtle">
                     {ROOM_BY_ID[p.room]?.name ?? "Outside"}, floor {p.floor}
                   </span>
-                  {p.visible ? <Camera className="ml-auto size-3.5 text-accent" /> : <EyeOff className="ml-auto size-3.5 text-subtle" />}
+                  {p.visible ? <Camera className="ml-auto size-3.5 shrink-0 text-accent" /> : <EyeOff className="ml-auto size-3.5 shrink-0 text-subtle" />}
                 </li>
               ))}
             </ul>
           </Card>
-        </div>
-
-        {/* Answer + memories */}
-        <div className="min-w-0 space-y-6">
+        </>
+      }
+      panel={
+        <div className={cn("min-w-0", full ? "space-y-2" : "space-y-4")}>
           {result && <Answer result={result} ui={ui} snapRef={snapRef} onPick={(id) => showItem(id, ITEM_BY_ID[id].name)} />}
           <MemoryFeed memory={ui.memory} onPick={(id) => showItem(id, ITEM_BY_ID[id].name)} />
           <Coverage />
         </div>
+      }
+    />
+  );
+}
+
+function Check({ label, title, checked, onChange }: { label: string; title: string; checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <label title={title} className="flex min-h-9 shrink-0 cursor-pointer items-center gap-2 rounded-full bg-fill px-3 text-xs whitespace-nowrap text-muted">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="accent-[var(--accent)]" />
+      {label}
+    </label>
+  );
+}
+
+/** The answer in two lines, next to the house. */
+function QuickAnswer({ result, ui, onClose, className }: { result: Result; ui: UiSnapshot; onClose: () => void; className?: string }) {
+  const item = result.itemId ? ITEM_BY_ID[result.itemId] : null;
+  const k = item ? ui.knowledge[item.id] : null;
+  const d = k ? describe(k) : null;
+  return (
+    <Card role="status" className={cn("flex items-start gap-2 py-3 pr-2 pl-4 animate-fade-in", className)}>
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-semibold text-fg">
+          {item ? `${item.name}: ${d ? d.title : "no camera has seen it today"}` : `No match for “${result.query}”`}
+        </p>
+        <p className="mt-0.5 text-xs text-muted">
+          {item
+            ? (d?.detail ?? "It's probably somewhere unwatched: a bedroom, a bathroom, the mudroom or the garage.")
+            : `Try ${ITEMS.slice(0, 5).map((i) => i.name.toLowerCase()).join(", ")}…`}
+        </p>
       </div>
-    </div>
+      <button type="button" onClick={onClose} aria-label="Close answer" className="pressable flex size-9 shrink-0 items-center justify-center rounded-full bg-fill text-muted">
+        <X className="size-4" />
+      </button>
+    </Card>
   );
 }
 
@@ -512,7 +601,7 @@ function Answer({
         <div className="flex flex-wrap items-center gap-2 border-t border-border px-5 py-3 text-xs text-subtle">
           Or did you mean
           {result.alternatives.map((id) => (
-            <button key={id} onClick={() => onPick(id)} className="rounded-full bg-fill px-2.5 py-1 text-fg pressable">
+            <button key={id} onClick={() => onPick(id)} className="min-h-9 rounded-full bg-fill px-3 text-fg pressable">
               {ITEM_BY_ID[id].name}
             </button>
           ))}

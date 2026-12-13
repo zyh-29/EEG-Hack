@@ -12,7 +12,7 @@ export default function SimulatorPage() {
     <>
       <PageHeader
         title="Simulator"
-        description="Try Recall's business features on a simulated building — no cameras needed. Everything runs in your browser."
+        description="Try Recall's business features on a simulated building — no cameras needed. Everything runs in your browser, full screen if you like, with up to four angles at once."
       />
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         <SimCard
@@ -21,7 +21,7 @@ export default function SimulatorPage() {
           title="Store simulator"
           description="A shop floor with shelves, shoppers and cameras. Watch stock levels drop, get restock alerts and review possible theft."
           extra={
-            <Link href="/simulator/store/kiosk" className="inline-flex items-center gap-1.5 text-xs text-accent hover:underline">
+            <Link href="/simulator/store/kiosk" className="inline-flex min-h-9 items-center gap-1.5 text-xs text-accent hover:underline">
               <Tablet className="size-3.5" /> Open the in-store kiosk at /simulator/store/kiosk
             </Link>
           }
@@ -36,7 +36,7 @@ export default function SimulatorPage() {
           href="/simulator/home"
           icon={<House className="size-6" />}
           title="Home simulator"
-          description="An average two-story house. Find where things were left."
+          description="An average two-story house. Find where things were left, and look through its cameras."
         />
       </div>
       <p className="mt-6 max-w-2xl text-xs text-subtle">

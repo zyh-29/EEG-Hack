@@ -59,6 +59,7 @@ import {
 } from "./render";
 import {
   AislesCard,
+  AccountNote,
   AlarmBanner,
   AlertLog,
   CameraEditor,
@@ -69,6 +70,9 @@ import {
   type Alert,
   type Stats,
 } from "./panels";
+import { AngleCountPicker, AngleGrid, type AngleCount, type AngleOption } from "../shared/angles";
+import { FitBox, FullscreenButton, SimFrame } from "../shared/sim-frame";
+import { useFullscreen } from "../shared/use-fullscreen";
 import { StoreScene3D, type Preset } from "./render3d";
 import { searchProducts } from "./search";
 import { Siren } from "./siren";
@@ -107,6 +111,7 @@ interface View {
   selected: string | null;
   flagged: Set<number>;
   focus: ConcealmentEvent | null;
+  flaggedInPane: boolean;
   found: { shelfId: string; section: number; route: { x: number; y: number }[] | null } | null;
 }
 
@@ -152,6 +157,27 @@ export function StoreSimulator() {
   const [foundId, setFoundId] = useState<string | null>(null);
   const [focusId, setFocusId] = useState<number | null>(null);
 
+  const { full, enter, exit } = useFullscreen();
+  const [angleCount, setAngleCount] = useState<AngleCount>("1");
+  const [angles, setAngles] = useState<string[]>(["flagged", "cam:c3", "iso"]);
+  /** Flagged shopper still in the store, or null. Only a camera detection flags anyone. */
+  const [flaggedId, setFlaggedId] = useState<number | null>(null);
+  const alarmOpen = alerts.some((a) => a.status === "active");
+  const angleOptions = useMemo<AngleOption[]>(
+    () => [
+      { value: "flagged", label: flaggedId !== null ? `Flagged shopper #${flaggedId}` : alarmOpen ? "Flagged shopper gone · following another" : "No one flagged · following a shopper" },
+      { value: "overview", label: "Overview" },
+      { value: "iso", label: "Isometric" },
+      { value: "back", label: "From the back" },
+      { value: "front", label: "Entrance and checkouts" },
+      { value: "follow", label: "Follow a shopper" },
+      ...layout.cameras.map((c) => ({ value: `cam:${c.id}`, label: `${c.name} camera`, group: "Cameras" })),
+    ],
+    [layout.cameras, flaggedId, alarmOpen],
+  );
+  // A camera that was deleted can't be looked through any more.
+  const shownAngles = angles.map((a) => (angleOptions.some((o) => o.value === a) ? a : layout.cameras[0] ? `cam:${layout.cameras[0].id}` : "overview"));
+
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const host3dRef = useRef<HTMLDivElement>(null);
@@ -192,6 +218,7 @@ export function StoreSimulator() {
   );
 
   const show3d = viewKind === "3d" && mode === "run" && !no3d;
+  const flaggedInPane = shownAngles.slice(0, Number(angleCount) - 1).includes("flagged");
   const viewRef = useRef<View>({
     layout,
     mode,
@@ -204,6 +231,7 @@ export function StoreSimulator() {
     selected,
     flagged,
     focus,
+    flaggedInPane: false,
     found: null,
   });
   useEffect(() => {
@@ -219,6 +247,7 @@ export function StoreSimulator() {
       selected,
       flagged,
       focus,
+      flaggedInPane,
       found,
     };
   });
@@ -253,7 +282,8 @@ export function StoreSimulator() {
       } catch {
         url = undefined;
       }
-      setAlerts((list) => [...list, { ev, aisleCode: aisleCode(layout, ev.aisle), place: aislePlace(layout, ev.aisle), status: "active", snapshot: url }]);
+      setAlerts((list) => [...list, { ev, aisleCode: aisleCode(layout, ev.aisle), place: aislePlace(layout, ev.aisle), status: "active", snapshot: url, trail: [...ev.trail] }]);
+      setNotice(null);
       setFocusId(null);
     };
   }, [layout]);
@@ -280,13 +310,12 @@ export function StoreSimulator() {
       sirenRef.current = null;
     };
   }, []);
-  const alarmOn = alerts.some((a) => a.status === "active");
   useEffect(() => {
     const siren = sirenRef.current;
     if (!siren) return;
-    if (alarmOn && !muted && soundReady) siren.start();
+    if (alarmOpen && !muted && soundReady) siren.start();
     else siren.stop();
-  }, [alarmOn, muted, soundReady]);
+  }, [alarmOpen, muted, soundReady]);
 
   // Numbers for the side panel, a few times a second; stock for the kiosk every couple of seconds.
   useEffect(() => {
@@ -294,7 +323,10 @@ export function StoreSimulator() {
     const t = setInterval(() => {
       const sim = simRef.current;
       if (!sim || document.hidden) return;
+      // The sim adds to an event's trail while the person is in the store.
+      setAlerts((list) => (list.some((a) => a.trail.length !== a.ev.trail.length) ? list.map((a) => (a.trail.length !== a.ev.trail.length ? { ...a, trail: [...a.ev.trail] } : a)) : list));
       const stock = sim.stockRecord();
+      setFlaggedId(sceneRef.current?.flaggedId ?? null);
       setStats({
         time: sim.time,
         inStore: sim.shoppers.length,
@@ -384,6 +416,7 @@ export function StoreSimulator() {
           detections: v.detections,
           flagged: v.flagged,
           focus: v.mode === "run" ? v.focus : null,
+          flaggedInPane: v.flaggedInPane,
           selected: v.selected,
           found: v.found,
         });
@@ -615,6 +648,7 @@ export function StoreSimulator() {
       }
       return;
     }
+    if (e.pointerType === "touch") return; // a finger has no hover; tapping shows the shelf
     const hit = hitTest(fx, fy);
     setHover(hit.shelfId || hit.cameraId ? { ...hit, px, py, boxW: e.currentTarget.clientWidth } : null);
   };
@@ -697,47 +731,49 @@ export function StoreSimulator() {
     </button>
   );
 
+  const noted = mode === "run" ? alerts.find((a) => a.status === "active" && a.ev === focus) : undefined;
+  // The note sits at the bottom of the view that follows the person (or of the only view).
+  const notePane = angleCount === "4" ? shownAngles.indexOf("flagged") + 1 : 3;
+
+  const viewControls = (
+    <>
+      {mode === "run" && !no3d && (
+        <Segmented
+          label="View"
+          value={viewKind}
+          onChange={setViewKind}
+          options={[
+            { value: "3d", label: "3D", icon: <Box className="size-3.5" /> },
+            { value: "2d", label: "2D", icon: <MapIcon className="size-3.5" /> },
+          ]}
+        />
+      )}
+      <Segmented
+        label="Mode"
+        value={mode}
+        onChange={(m) => {
+          setMode(m);
+          setSelected(null);
+          setHover(null);
+          setTool("select");
+        }}
+        options={[
+          { value: "run", label: "Simulate", icon: <Play className="size-3.5" /> },
+          { value: "draw", label: "Draw", icon: <PenLine className="size-3.5" /> },
+        ]}
+      />
+    </>
+  );
+
   return (
     <>
-      <AlarmBanner
-        alerts={alerts}
-        muted={muted}
-        soundBlocked={!soundReady}
-        onAck={(id) => setStatus(id, "acknowledged")}
-        onDismiss={(id) => setStatus(id, "dismissed")}
-        onToggleMute={() => setMuted((m) => !m)}
-      />
       <PageHeader
         title="Store simulator"
         description="Demo Superstore, a simulated big-box store running live in your browser: shoppers, CCTV coverage, aisle traffic, stock and concealment alerts. Nothing here is a real camera."
         back={{ href: "/simulator", label: "Simulator" }}
         actions={
-          <>
-            {mode === "run" && !no3d && (
-              <Segmented
-                label="View"
-                value={viewKind}
-                onChange={setViewKind}
-                options={[
-                  { value: "3d", label: "3D", icon: <Box className="size-3.5" /> },
-                  { value: "2d", label: "2D", icon: <MapIcon className="size-3.5" /> },
-                ]}
-              />
-            )}
-            <Segmented
-              label="Mode"
-              value={mode}
-              onChange={(m) => {
-                setMode(m);
-                setSelected(null);
-                setHover(null);
-                setTool("select");
-              }}
-              options={[
-                { value: "run", label: "Simulate", icon: <Play className="size-3.5" /> },
-                { value: "draw", label: "Draw", icon: <PenLine className="size-3.5" /> },
-              ]}
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            {viewControls}
             <Link
               href="/simulator/store/kiosk"
               target="_blank"
@@ -745,15 +781,30 @@ export function StoreSimulator() {
             >
               <Tablet className="size-3.5" /> Kiosk
             </Link>
-          </>
+          </div>
         }
       />
 
-      <div className="grid gap-5 2xl:grid-cols-[minmax(0,1fr)_20rem]">
-        <div className="min-w-0 space-y-3">
-          <Card className="p-3">
+      <SimFrame
+        banner={
+          <AlarmBanner
+            alerts={alerts}
+            muted={muted}
+            soundBlocked={!soundReady}
+            onAck={(id) => setStatus(id, "acknowledged")}
+            onDismiss={(id) => setStatus(id, "dismissed")}
+            onToggleMute={() => setMuted((m) => !m)}
+            inline={full}
+          />
+        }
+        full={full}
+        onExit={exit}
+        title="Store simulator"
+        gridClassName="grid-cols-1 gap-5 2xl:grid-cols-[minmax(0,1fr)_20rem]"
+        toolbar={
+          <Card className={full ? "p-1.5" : "p-3"}>
             {mode === "run" ? (
-              <div className="flex flex-wrap items-center gap-2">
+              <div className={cn("flex items-center gap-2", "[&>*]:shrink-0", full ? "flex-nowrap lg:flex-wrap" : "max-md:overflow-x-auto max-md:no-scrollbar md:flex-wrap")}>
                 <Button
                   size="sm"
                   variant={paused ? "primary" : "secondary"}
@@ -762,6 +813,8 @@ export function StoreSimulator() {
                 >
                   {paused ? "Play" : "Pause"}
                 </Button>
+                {full ? viewControls : <FullscreenButton onClick={enter} className="max-md:-order-2" />}
+                {show3d && <AngleCountPicker value={angleCount} onChange={setAngleCount} />}
                 <Segmented
                   label="Speed"
                   value={speed}
@@ -798,12 +851,13 @@ export function StoreSimulator() {
                 >
                   {muted ? <VolumeX className="size-4" /> : <Volume2 className="size-4" />}
                 </button>
-                <Button size="sm" variant="danger" icon={<ShieldAlert className="size-3.5" />} onClick={stage} className="ml-auto">
+                <Button size="sm" variant="danger" icon={<ShieldAlert className="size-3.5" />} onClick={stage} className="max-md:-order-1 md:ml-auto">
                   Stage a concealment
                 </Button>
               </div>
             ) : (
-              <div className="flex flex-wrap items-center gap-2">
+              <div className={cn("flex items-center gap-2", "[&>*]:shrink-0", full ? "flex-nowrap lg:flex-wrap" : "max-md:overflow-x-auto max-md:no-scrollbar md:flex-wrap")}>
+                {full ? viewControls : <FullscreenButton onClick={enter} className="max-md:-order-2" />}
                 <Segmented
                   label="Tool"
                   value={tool}
@@ -814,7 +868,7 @@ export function StoreSimulator() {
                     { value: "camera", label: "Add camera", icon: <Cctv className="size-3.5" /> },
                   ]}
                 />
-                <p className="text-xs text-subtle">
+                <p className={cn("text-xs text-subtle", !full && "max-md:order-1")}>
                   {tool === "shelf"
                     ? "Drag on the floor to draw a shelf."
                     : tool === "camera"
@@ -827,11 +881,13 @@ export function StoreSimulator() {
               </div>
             )}
           </Card>
-
+        }
+        stage={
+          <div className={cn(full ? "flex h-full flex-col gap-2" : "space-y-3")}>
           {notice && mode === "run" && (
             <p className="flex items-start justify-between gap-3 rounded-xl bg-accent/10 px-3 py-2 text-xs text-accent">
               {notice}
-              <button type="button" onClick={() => setNotice(null)} className="shrink-0 font-semibold">
+              <button type="button" onClick={() => setNotice(null)} className="-my-2 min-h-9 shrink-0 px-2 font-semibold">
                 OK
               </button>
             </p>
@@ -839,38 +895,61 @@ export function StoreSimulator() {
 
           <div
             className={cn(
-              "relative h-[min(64vh,680px)] min-h-[340px] w-full overflow-hidden rounded-2xl bg-surface shadow-card",
+              "relative w-full overflow-hidden rounded-2xl bg-surface shadow-card",
+              full ? "min-h-0 flex-1" : "h-[55svh] min-h-[300px] md:h-[min(64vh,680px)] md:min-h-[340px]",
               !show3d && "hidden",
             )}
           >
+            <AngleGrid
+              count={angleCount}
+              options={angleOptions}
+              angles={shownAngles}
+              onAngle={(i, v) => setAngles(shownAngles.map((a, n) => (n === i ? v : a)))}
+              views={() => sceneRef.current?.extra ?? null}
+            >
             <div ref={host3dRef} className="absolute inset-0" role="img" aria-label="3D view of the simulated store with shoppers and camera views" />
             <div className="absolute top-2 left-2 z-10 flex flex-wrap gap-1.5">
               {(
                 [
                   { p: "overview", label: "Overview", icon: <MapIcon className="size-3.5" /> },
                   { p: "iso", label: "Isometric", icon: <Mountain className="size-3.5" /> },
-                  { p: "follow", label: "Follow a shopper", icon: <Footprints className="size-3.5" /> },
+                  { p: "follow", label: flaggedId === null ? "Follow a shopper" : "Follow flagged shopper", icon: <Footprints className="size-3.5" /> },
                 ] as { p: Preset; label: string; icon: ReactNode }[]
               ).map((b) => (
                 <button
                   key={b.p}
                   type="button"
                   onClick={() => sceneRef.current?.preset(b.p, simRef.current, flagged)}
-                  className="pressable inline-flex min-h-8 items-center gap-1.5 rounded-full bg-elevated/90 px-3 text-xs font-medium text-fg shadow-sm ring-1 ring-border backdrop-blur"
+                  aria-label={b.label}
+                  className="pressable inline-flex min-h-9 items-center gap-1.5 rounded-full bg-elevated/90 px-3 text-xs font-medium text-fg shadow-sm ring-1 ring-border backdrop-blur"
                 >
                   {b.icon}
-                  {b.label}
+                  <span className={cn(b.p === "follow" && "max-sm:hidden", angleCount !== "1" && "max-lg:hidden")}>{b.label}</span>
                 </button>
               ))}
             </div>
-            <p className="pointer-events-none absolute bottom-2 left-3 z-10 text-[11px] text-subtle">
+            <p className={cn("pointer-events-none absolute bottom-2 left-3 z-10 text-[11px] text-subtle max-md:hidden", angleCount !== "1" && "hidden")}>
               Drag to turn · pinch or scroll to zoom · two fingers or right-drag to pan · tap a shelf for details
             </p>
+            </AngleGrid>
+            {noted && (
+              <div
+                className={cn(
+                  "pointer-events-none absolute z-10 p-2",
+                  notePane % 2 === 1 ? "right-0" : "left-0",
+                  notePane >= 2 ? "bottom-0" : "bottom-1/2",
+                  angleCount === "1" ? "w-full sm:w-96" : angleCount === "2" ? "w-full landscape:w-1/2 md:w-1/2" : "w-1/2",
+                )}
+              >
+                <AccountNote alert={noted} className="ml-auto max-w-96" />
+              </div>
+            )}
           </div>
-          <div ref={wrapRef} className={cn("relative w-full overflow-hidden rounded-2xl bg-surface shadow-card", show3d && "hidden")}>
+          <FitBox full={full} ratio={layout.w / layout.h} className={cn(full && "min-h-0 flex-1", show3d && "hidden")}>
+          <div ref={wrapRef} className="relative w-full overflow-hidden rounded-2xl bg-surface shadow-card">
             <canvas
               ref={canvasRef}
-              className={cn("block w-full touch-none", mode === "draw" && (tool === "select" ? "cursor-default" : "cursor-crosshair"))}
+              className={cn("block w-full", mode === "draw" && "touch-none", mode === "draw" && (tool === "select" ? "cursor-default" : "cursor-crosshair"))}
               onPointerDown={onPointerDown}
               onPointerMove={onPointerMove}
               onPointerUp={onPointerUp}
@@ -919,6 +998,25 @@ export function StoreSimulator() {
               </div>
             )}
           </div>
+          </FitBox>
+          {noted && !show3d && <AccountNote alert={noted} className="shrink-0" />}
+          {full && mode === "run" && selShelf && (
+            <div className="flex shrink-0 items-center gap-2 rounded-2xl bg-surface px-3 py-1 text-xs shadow-card">
+              <p className="min-w-0 flex-1 text-subtle max-sm:line-clamp-2 sm:truncate">
+                <span className="font-semibold text-fg">
+                  Shelf {selShelf.label} · {aislePlace(layout, selShelf.aisle)}
+                </span>{" "}
+                {selShelf.products.map((p) => `${p.name} ${(stats?.stock[p.id] ?? p.stock) || "out"}`).join(", ") || "Empty shelf"}
+              </p>
+              <button type="button" onClick={() => setSelected(null)} className="min-h-9 shrink-0 px-2 font-semibold text-accent">
+                Close
+              </button>
+            </div>
+          )}
+          </div>
+        }
+        below={
+          <>
           {heat && mode === "run" && (
             <div className="flex items-center gap-2 px-1 text-[12px] text-subtle">
               Less time
@@ -942,9 +1040,10 @@ export function StoreSimulator() {
               <span className="ml-1.5 size-2.5 rounded-sm bg-danger/60" /> out
             </li>
           </ul>
-        </div>
-
-        <aside className="grid min-w-0 content-start items-start gap-4 md:grid-cols-2 2xl:grid-cols-1">
+          </>
+        }
+        panel={
+        <aside className={cn("grid min-w-0 grid-cols-1 content-start items-start gap-4", !full && "md:grid-cols-2 2xl:grid-cols-1")}>
           {mode === "run" ? (
             <>
               <Card className="p-4">
@@ -972,7 +1071,7 @@ export function StoreSimulator() {
                               if (info) setSelected(info.shelf.id);
                             }}
                             className={cn(
-                              "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-fill",
+                              "flex w-full items-center justify-between gap-2 min-h-10 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-fill",
                               foundId === product.id && "bg-accent/10",
                             )}
                           >
@@ -992,7 +1091,7 @@ export function StoreSimulator() {
                     <span>Route from the entrance is on the map.</span>
                     <button
                       type="button"
-                      className="font-semibold text-accent"
+                      className="min-h-9 px-2 font-semibold text-accent"
                       onClick={() => {
                         setFoundId(null);
                         setQuery("");
@@ -1067,7 +1166,8 @@ export function StoreSimulator() {
             </Card>
           )}
         </aside>
-      </div>
+        }
+      />
     </>
   );
 }

@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/cn";
-import { clockLabel, type AisleStat, type ConcealmentEvent } from "./engine";
+import { clockLabel, type AisleStat, type ConcealmentEvent, type Sighting } from "./engine";
 import { aisleCode, aisleName, aislePlace, deptName, type Camera, type Shelf, type StoreLayout } from "./layout";
 
 export interface Alert {
@@ -18,6 +18,8 @@ export interface Alert {
   place: string;
   status: "active" | "acknowledged" | "dismissed";
   snapshot?: string;
+  /** Copy of the event's trail, refreshed as the sim adds to it. */
+  trail: Sighting[];
 }
 
 export interface Stats {
@@ -32,6 +34,39 @@ export interface Stats {
 
 /* ------------------------------------------------------------------ */
 
+/** The short version: what the person did, and the latest since then. */
+export function accountOf(a: Alert): { did: string; since: string | null } {
+  const bag = a.trail.findIndex((n) => n.kind === "bag");
+  const take = a.trail.find((n) => n.kind === "take");
+  const after = a.trail.slice(bag + 1);
+  const act = after.findLast((n) => n.kind !== "lost");
+  const last = after[after.length - 1];
+  const since = [
+    act && `${clockLabel(act.time)} ${act.text} (${act.cameraName} camera)`,
+    last?.kind === "lost" && `Out of camera view since ${clockLabel(last.time)}`,
+  ].filter(Boolean);
+  return {
+    did: take ? `${take.text}, then put it in their backpack` : `Put ${a.ev.productName} in their backpack`,
+    since: since.length > 0 ? since.join(". ") : null,
+  };
+}
+
+/** What the flagged person did, next to the picture of them. */
+export function AccountNote({ alert, className }: { alert: Alert; className?: string }) {
+  const { did, since } = accountOf(alert);
+  return (
+    <div className={cn("rounded-xl border-l-4 border-danger bg-elevated/90 px-2.5 py-1.5 text-[11px] leading-snug shadow-sm backdrop-blur sm:text-xs", className)}>
+      <p className="truncate font-semibold text-danger">
+        <span className="max-sm:hidden">Possible concealment · </span>Person #{alert.ev.shopperId}
+      </p>
+      <p className="line-clamp-2 text-fg [@media(max-height:500px)]:line-clamp-1">
+        {clockLabel(alert.ev.time)} {did}
+      </p>
+      {since && <p className="line-clamp-3 text-subtle [@media(max-height:500px)]:line-clamp-1">{since}</p>}
+    </div>
+  );
+}
+
 export function AlarmBanner({
   alerts,
   soundBlocked,
@@ -39,6 +74,7 @@ export function AlarmBanner({
   onAck,
   onDismiss,
   onToggleMute,
+  inline = false,
 }: {
   alerts: Alert[];
   soundBlocked: boolean;
@@ -46,6 +82,8 @@ export function AlarmBanner({
   onAck: (id: number) => void;
   onDismiss: (id: number) => void;
   onToggleMute: () => void;
+  /** A row in the layout instead of floating over the page (full screen). */
+  inline?: boolean;
 }) {
   const active = alerts.filter((a) => a.status === "active");
   const a = active[active.length - 1];
@@ -54,45 +92,52 @@ export function AlarmBanner({
     <div
       role="alert"
       aria-live="assertive"
-      className="sim-flash fixed inset-x-0 top-0 z-[70] border-b-4 border-white/70 px-4 pt-[max(env(safe-area-inset-top),0.75rem)] pb-3 text-white shadow-2xl sm:px-8"
+      className={cn(
+        "sim-flash px-3 pb-2 text-white sm:px-8 sm:pb-3 [@media(max-height:30rem)]:px-3 [@media(max-height:30rem)]:py-1.5",
+        inline
+          ? "shrink-0 rounded-2xl pt-2 sm:pt-3"
+          : "fixed inset-x-0 top-0 z-[70] border-b-4 border-white/70 pt-[max(env(safe-area-inset-top),0.5rem)] shadow-2xl sm:pt-[max(env(safe-area-inset-top),0.75rem)]",
+      )}
     >
       <style>{`
         @keyframes sim-flash { 0%, 49% { background: #d70015; } 50%, 100% { background: #7a000c; } }
         .sim-flash { background: #d70015; animation: sim-flash 0.9s steps(1, end) infinite; }
         @media (prefers-reduced-motion: reduce) { .sim-flash { animation: none; } }
       `}</style>
-      <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-5 gap-y-3">
-        <ShieldAlert className="size-9 shrink-0" />
-        <div className="min-w-0 flex-1">
-          <p className="text-xl leading-tight font-extrabold tracking-tight sm:text-2xl">
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-2 sm:gap-x-5 sm:gap-y-3 [@media(max-height:30rem)]:flex-nowrap">
+        <ShieldAlert className="size-7 shrink-0 sm:size-9" />
+        <div className="min-w-0 flex-1 basis-60">
+          <p className="text-base leading-tight font-extrabold tracking-tight sm:text-2xl [@media(max-height:30rem)]:text-base">
             Possible concealment — Aisle {a.aisleCode}, person #{a.ev.shopperId}
           </p>
-          <p className="mt-0.5 text-sm text-white/90">
-            {a.ev.productName} · {a.place} · seen by {a.ev.cameraName} camera at {clockLabel(a.ev.time)}
+          <p className="mt-0.5 text-xs text-white/90 sm:text-sm [@media(max-height:30rem)]:text-xs">
+            {accountOf(a).did} · {a.ev.cameraName} camera, {clockLabel(a.ev.time)}
+            {accountOf(a).since && <span className="max-sm:hidden [@media(max-height:30rem)]:hidden"> · Since: {accountOf(a).since}</span>}
             {active.length > 1 && ` · ${active.length - 1} more open`}
             {soundBlocked && !muted && " · tap anywhere to turn the siren on"}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={() => onAck(a.ev.id)}
-            className="pressable inline-flex min-h-12 items-center gap-2 rounded-full bg-white px-5 text-base font-bold text-[#b00012]"
+            className="pressable inline-flex min-h-11 items-center gap-1.5 rounded-full bg-white px-3 text-sm font-bold sm:min-h-12 sm:gap-2 sm:px-5 sm:text-base text-[#b00012]"
           >
             <Check className="size-5" /> Acknowledge
           </button>
           <button
             type="button"
             onClick={() => onDismiss(a.ev.id)}
-            className="pressable inline-flex min-h-12 items-center gap-2 rounded-full border-2 border-white/80 px-5 text-base font-semibold text-white"
+            className="pressable inline-flex min-h-11 items-center gap-1.5 rounded-full border-2 border-white/80 px-3 text-sm font-semibold text-white sm:min-h-12 sm:gap-2 sm:px-5 sm:text-base"
           >
-            <X className="size-5" /> Dismiss as false alarm
+            <X className="size-5" /> <span className="max-sm:hidden [@media(max-height:30rem)]:hidden">Dismiss as false alarm</span>
+            <span className="sm:hidden [@media(max-height:30rem)]:inline">False alarm</span>
           </button>
           <button
             type="button"
             onClick={onToggleMute}
             aria-label={muted ? "Unmute siren" : "Mute siren"}
-            className="pressable inline-flex size-12 items-center justify-center rounded-full bg-black/25 text-white"
+            className="pressable inline-flex size-11 items-center shrink-0 justify-center rounded-full bg-black/25 sm:size-12 text-white"
           >
             <BellOff className={cn("size-5", !muted && "opacity-60")} />
           </button>
@@ -258,8 +303,19 @@ export function AlertLog({
                 <p className="mt-0.5 text-xs text-subtle">
                   {clockLabel(a.ev.time)} · {a.ev.productName} · {a.place} · {a.ev.cameraName} camera
                 </p>
+                <ol className="mt-1.5 space-y-1 text-xs" aria-label="What the cameras saw">
+                  {a.trail.map((n, i) => (
+                    <li key={i} className="flex gap-2">
+                      <span className="shrink-0 text-subtle tabular-nums">{clockLabel(n.time)}</span>
+                      <span className={n.kind === "lost" ? "text-subtle italic" : "text-fg"}>
+                        {n.text}
+                        {n.cameraName && <span className="text-subtle"> · {n.cameraName} camera</span>}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
                 {a.status === "active" && (
-                  <div className="mt-2 flex gap-2">
+                  <div className="mt-2 flex flex-wrap gap-2">
                     <Button size="sm" variant="danger" onClick={() => onAck(a.ev.id)}>
                       Acknowledge
                     </Button>
@@ -342,7 +398,7 @@ export function ShelfCard({
         title={`Shelf ${shelf.label}`}
         description={`${aislePlace(layout, shelf.aisle)} · ${aisleName(layout, shelf.aisle)}`}
         action={
-          <button type="button" onClick={onClose} aria-label="Close" className="rounded-full p-1.5 text-subtle hover:bg-fill">
+          <button type="button" onClick={onClose} aria-label="Close" className="-mt-1 -mr-2 flex size-9 shrink-0 items-center justify-center rounded-full text-subtle hover:bg-fill">
             <X className="size-4" />
           </button>
         }
@@ -396,7 +452,7 @@ function Slider({ label, value, min, max, step = 1, unit, onChange }: { label: s
         step={step}
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="mt-1 w-full accent-[var(--accent)]"
+        className="h-9 w-full accent-[var(--accent)]"
       />
     </label>
   );
@@ -466,7 +522,7 @@ export function ShelfEditor({
                 type="button"
                 aria-label={`Remove ${p.name}`}
                 onClick={() => onRemoveProduct(p.id)}
-                className="rounded-full p-1 text-subtle hover:bg-fill hover:text-danger"
+                className="flex size-9 shrink-0 items-center justify-center rounded-full text-subtle hover:bg-fill hover:text-danger"
               >
                 <X className="size-3.5" />
               </button>

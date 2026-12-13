@@ -3,6 +3,9 @@
 /* dark: utilities follow the app's own light/dark choice, not the system setting. */
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
+/* A phone held sideways: wide enough for the desktop layout, but with little height. */
+@custom-variant short (@media (height < 32rem));
+
 /*
  * Recall design system. Light or dark, as picked in the sidebar (or More on phones);
  * <html data-theme> carries the choice, set before paint by lib/theme.ts.
@@ -105,6 +108,8 @@
 :root {
   /* Height of the phone tab bar, including the home indicator. Zero on larger screens. */
   --tabbar: calc(3.25rem + env(safe-area-inset-bottom));
+  /* Width of the sidebar on larger screens, clear of the notch on a phone held sideways. */
+  --sidebar: calc(15rem + env(safe-area-inset-left));
 }
 
 @media (width >= 48rem) {
@@ -142,8 +147,8 @@ summary {
   cursor: pointer;
 }
 
-/* iPhones zoom the page when a smaller field gets focus. */
-@media (width < 48rem) {
+/* iPhones zoom the page when a smaller field gets focus, also when held sideways. */
+@media (width < 48rem) or (pointer: coarse) {
   input,
   select,
   textarea {
