@@ -289,6 +289,8 @@ class WatchService:
         self.recognizer: ItemRecognizer | None = None  # set by the container when available
         # Membership plan (set by the container): whether "My items" recognition is on.
         self.billing: BillingService | None = None
+        from app.services.space.sync import FramePool
+        self.rig_pool = FramePool(settings)
         self._devices: dict[tuple[str, str], DeviceState] = {}
 
     def _state(self, user_id: str, device_id: str) -> DeviceState:
@@ -302,6 +304,7 @@ class WatchService:
                 if not idle:
                     raise ConfigurationError("Camera registry is busy. Retry shortly.")
                 oldest = min(idle, key=lambda k: self._devices[k].last_seen or datetime.min.replace(tzinfo=UTC))
+                self.rig_pool.forget(*oldest)
                 del self._devices[oldest]
         return self._devices.setdefault(key, DeviceState())
 
@@ -339,6 +342,7 @@ class WatchService:
 
     def forget(self, user_id: str, device_id: str) -> None:
         """Remove a camera from the list (its stored memories stay)."""
+        self.rig_pool.forget(user_id, device_id)
         self._devices.pop((user_id, device_id), None)
 
     async def forget_user(self, user_id: str) -> None:
@@ -578,6 +582,11 @@ class WatchService:
         self._publish(state, image)
         state.location_name = location_name or state.location_name
         state.name = camera_name or state.name
+        if source.rig_config and source.camera_role:
+            self.rig_pool.add(user_id, LiveImage(device_id, state.name, state.location_name,
+                                                state.frames_received, image, source))
+        else:
+            self.rig_pool.forget(user_id, device_id)
         if state.lock.locked():
             # Previous frame is still being analyzed; drop this one.
             return self._response(device_id, state, "busy", 0.0, message="Still analyzing previous frame")

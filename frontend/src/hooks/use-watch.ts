@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { clockFields, measureClock } from "@/lib/space/clock";
 import { api, ApiError } from "@/services/api";
 import type { CameraIdentity } from "@/lib/camera-identity";
 import type { useCamera } from "./use-camera";
@@ -75,6 +76,13 @@ export function useWatch({ capture, deviceId, locationName, cameraName, identity
     controller.current = run;
     const session = crypto.randomUUID();
     let sequence = 0;
+    let clock: Awaited<ReturnType<typeof measureClock>> = null;
+    if (kind === "station" && identity?.fixedRig) {
+      const probe = async () => { clock = await measureClock(run.signal); };
+      void probe();
+      const timer = setInterval(probe, 20000);
+      run.signal.addEventListener("abort", () => clearInterval(timer), {once:true});
+    }
     setLiveViewer(false);
     setLastContact(null);
     setRunning(true);
@@ -86,6 +94,7 @@ export function useWatch({ capture, deviceId, locationName, cameraName, identity
         let delay = INTERVAL_MS;
         try {
           const full = kind === "station" && identity?.fixedRig;
+          const timing = full ? clockFields(clock, started, Date.now()) : {};
           const frame = full ? await capture(0.94) : await capture(0.75, MAX_WIDTH);
           // Bind calibration to capture settings without sending the browser's raw hardware ID.
           const fingerprint = full ? await crypto.subtle.digest("SHA-256", new TextEncoder().encode(
@@ -93,6 +102,7 @@ export function useWatch({ capture, deviceId, locationName, cameraName, identity
           )) : null;
           if (run.signal.aborted) return;
           const res = await api.watchFrame(frame.blob, deviceId, location.current, name.current, {
+            ...timing,
             ...(fingerprint && { rig_config: Array.from(new Uint8Array(fingerprint), b => b.toString(16).padStart(2, "0")).join("") }),
             capture_session_id: session, frame_sequence: String(++sequence),
             captured_at: frame.capturedAt, frame_width: String(frame.width), frame_height: String(frame.height),
@@ -139,6 +149,11 @@ export function useWatch({ capture, deviceId, locationName, cameraName, identity
           delay = ERROR_BACKOFF_MS;
         }
         const elapsed = performance.now() - started;
+        // Aim at the next whole server second without queuing uploads.
+        if (clock && delay === INTERVAL_MS && clockFields(clock, performance.now(), Date.now()).clock_offset_ms) {
+          const wait = INTERVAL_MS - ((Date.now()+clock.offset) % INTERVAL_MS);
+          delay = elapsed + wait + (elapsed+wait < INTERVAL_MS/2 ? INTERVAL_MS : 0);
+        }
         await new Promise((r) => setTimeout(r, Math.max(0, delay - elapsed)));
       }
     };
@@ -155,11 +170,13 @@ export function useWatch({ capture, deviceId, locationName, cameraName, identity
     if (!running || !liveViewer) return;
     const live = new AbortController();
     let alive = true;
+    // Only shed preview load. Full resolution calibration and analysis stay unchanged.
+    let pressure = 0;
     const loop = async () => {
       while (alive) {
         const started = performance.now();
         try {
-          const frame = await capture(LIVE_QUALITY, LIVE_MAX_WIDTH);
+          const frame = await capture(pressure >= 3 ? 0.5 : LIVE_QUALITY, LIVE_MAX_WIDTH);
           if (!alive) return;
           const res = await api.watchLiveFrame(frame.blob, deviceId, live.signal);
           if (!alive) return;
@@ -173,7 +190,8 @@ export function useWatch({ capture, deviceId, locationName, cameraName, identity
           continue;
         }
         const elapsed = performance.now() - started;
-        await new Promise((r) => setTimeout(r, Math.max(0, LIVE_FRAME_MS - elapsed)));
+        pressure = Math.max(0, Math.min(6, pressure + (elapsed > 150 ? 1 : -1)));
+        await new Promise((r) => setTimeout(r, Math.max(0, (pressure >= 3 ? 250 : LIVE_FRAME_MS) - elapsed)));
       }
     };
     void loop();

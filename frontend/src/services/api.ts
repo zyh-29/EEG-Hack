@@ -265,6 +265,7 @@ export const api = {
   exportUrl: () => withToken(`${API_URL}/api/export`),
 
   /** kind: "browser" (Camera page) or "station" (phone-as-camera); informational. */
+  cameraClock: (signal: AbortSignal) => request<{server_ms: number}>("/api/watch/clock", {signal, cache: "no-store"}),
   watchFrame: (image: Blob, deviceId: string, locationName?: string, cameraName?: string,
     metadata?: CaptureMetadata, run?: AbortSignal, kind: "browser" | "station" = "browser") => {
     const form = new FormData();
@@ -297,11 +298,14 @@ export const api = {
     withToken(`${API_URL}/api/watch/cameras/${encodeURIComponent(deviceId)}/live?v=${encodeURIComponent(String(version))}`),
 
   // 3D space (polling the state keeps the model updating)
-  rig: (action: RigAction, environment_id: string, height_m: number, device_id?: string) =>
+  rig: (action: RigAction, environment_id: string, height_m: number, device_id?: string, revision?: number, sync_mode?: import("@/types").SyncMode) =>
     request<RigStatus>("/api/space/rig", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action, environment_id, height_m, device_id }),
+      body: JSON.stringify({ action, environment_id, height_m, device_id, revision, sync_mode }),
     }),
+  benchmark: <T,>(action: string, args: object = {}) => request<T>("/api/space/benchmark", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({action, ...args}),
+  }),
   spaceState: () => request<SpaceState>("/api/space"),
   spaceSurface: async (): Promise<{ version: number; data: ArrayBuffer }> => {
     const res = await authFetch("/api/space/surface");

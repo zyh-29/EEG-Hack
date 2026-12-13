@@ -23,6 +23,12 @@ DeviceQuery = Annotated[str, Query(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
 CameraKind = Annotated[str, Form(pattern=r"^(browser|station|stream)$")]
 
 
+@router.get("/clock")
+async def clock(user_id: UserId, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return {"server_ms": datetime.now(UTC).timestamp() * 1000}
+
+
 @router.post("/frame", response_model=WatchFrameResponse)
 async def watch_frame(
     user_id: UserId,
@@ -42,6 +48,9 @@ async def watch_frame(
     calibration_ref: Annotated[str | None, Form(max_length=120)] = None,
     screen_angle_deg: Annotated[int | None, Form(ge=-360, le=360)] = None,
     rig_config: Annotated[str | None, Form(pattern=r"^[a-f0-9]{64}$")] = None,
+    clock_offset_ms: Annotated[float | None, Form(ge=-86400000, le=86400000)] = None,
+    clock_uncertainty_ms: Annotated[float | None, Form(ge=0, le=60000)] = None,
+    clock_rtt_ms: Annotated[float | None, Form(ge=0, le=60000)] = None,
     camera_kind: CameraKind = "browser",
 ) -> WatchFrameResponse:
     """Send every frame here (about 1/s). Cheap unless the scene changed.
@@ -63,6 +72,7 @@ async def watch_frame(
         device_id=device_id, capture_session_id=capture_session_id, frame_sequence=frame_sequence,
         captured_at=captured_at.astimezone(UTC) if captured_at else None, received_at=received_at,
         frame_width=validated.width, frame_height=validated.height, screen_angle_deg=screen_angle_deg,
+        clock_offset_ms=clock_offset_ms, clock_uncertainty_ms=clock_uncertainty_ms, clock_rtt_ms=clock_rtt_ms,
         rig_config=rig_config, camera_role=camera_role, environment_id=environment_id, calibration_ref=calibration_ref,
     )
     return await watch.process(user_id, device_id, validated, location, name, source=source)

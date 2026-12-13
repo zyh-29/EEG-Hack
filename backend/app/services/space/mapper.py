@@ -68,6 +68,7 @@ class CameraImage:
     device_id: str
     image: Image.Image
     people: list[tuple[float, float, float, float]] = field(default_factory=list)  # x, y, w, h (0-1)
+    exclusions: list[tuple[float,float,float,float]] = field(default_factory=list)
 
 
 @dataclass

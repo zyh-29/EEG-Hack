@@ -6,8 +6,10 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Box, Eye, Link2, List, RotateCcw, Search, SlidersHorizontal, Smartphone, Unlink, X } from "lucide-react";
 import { RigDetails } from "./rig-details";
 import { CalibrationLink } from "./calibration-setup";
+import { Benchmark } from "./benchmark";
 import { Diagnostics } from "./diagnostics";
 import { useSpace } from "@/hooks/use-space";
+import { SyncChoice } from "./sync-mode";
 import { useRig } from "@/hooks/use-rig";
 import { api } from "@/services/api";
 import { cn } from "@/lib/cn";
@@ -274,6 +276,7 @@ export function SpaceView() {
               <X className="size-4" />
             </button>
           </div>
+          {state?.mode === "fixed" && <Benchmark state={state} />}
           <RigDetails state={state} />
           {state && <Diagnostics state={state} layers={layers} onChange={setLayers} />}
         </aside>
@@ -294,13 +297,14 @@ export function SpaceView() {
 /** Switching modes throws the current model away, so it is asked first. Fixed
  * mode can only start once all three cameras are calibrated. */
 function ModeDialog({ to, rig, onClose }: { to: Mode | null; rig: ReturnType<typeof useRig>; onClose: () => void }) {
+  const [sync, setSync] = useState<import("@/types").SyncMode>("best");
   const cameras = rigCameras(rig.status);
   const ready = rigReady(rig.status);
   const problem = rig.error ? pauseReason(rig.error, rig.status) : null;
   async function confirm() {
     const done =
       to === "fixed"
-        ? await rig.run("start", { height: savedHeight(rig.status) ?? 0 })
+        ? await rig.run("start", { sync, height: savedHeight(rig.status) ?? 0 })
         : await rig.run("handheld");
     if (done) onClose();
   }
@@ -327,6 +331,7 @@ function ModeDialog({ to, rig, onClose }: { to: Mode | null; rig: ReturnType<typ
                 <Spinner className="size-3" /> Checking the cameras…
               </p>
             )}
+            <SyncChoice value={sync} change={setSync} />
             {rig.status && !ready && <p>These cameras need calibrating first.</p>}
           </>
         ) : (
@@ -499,7 +504,7 @@ function StatusLine({ state, reconnecting }: { state: SpaceState | null; reconne
         <span
           className="text-subtle max-md:hidden"
           title={
-            state.mode === "fixed" ? "Measured camera poses. Depth anchored at the board only." : state.scale_source === "objects"
+            state.mode === "fixed" ? (state.scale_source === "landmarks" ? "Experimental background reference scale." : "Measured camera poses. Depth anchored at the board.") : state.scale_source === "objects"
               ? `Sizes are estimated from ${state.scale_references} sightings of things with a known size, like laptops and mugs.`
               : "Nothing with a known size is in view yet, so distances are a guess."
           }

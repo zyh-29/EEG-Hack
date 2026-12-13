@@ -7,7 +7,7 @@ import asyncio
 from fastapi import APIRouter, HTTPException, Response, status
 
 from app.api.deps import AppContainer, Space, UserId
-from app.schemas.space import RigCommand, SpaceState
+from app.schemas.space import ExperimentCommand, RigCommand, SpaceState
 
 router = APIRouter(prefix="/space", tags=["space"])
 
@@ -62,28 +62,93 @@ async def calibration(command: RigCommand, user_id: UserId, space: Space, contai
             space.switch_mode(user_id)
             return dict(environment=env, cameras=[], rounds=0)
         repo = container.repos.calibrations
-        draft = session.draft
-        if draft is None or draft.environment != env:
-            draft = session.draft = RigDraft(env, await asyncio.to_thread(repo.load, user_id, env))
+        revision, data = await asyncio.to_thread(repo.draft, user_id, env)
+        action = command.action
+        conflict = "Progress changed in another tab. Resume before editing."
+        if action not in ("status", "resume") and command.revision is not None and command.revision != revision:
+            raise HTTPException(409, conflict)
         live = space.watch.rig_images(user_id, env)
+        invalid = None
+        if data and action not in ("discard", "restart"):
+            try:
+                draft = RigDraft.restore(env, data)
+            except ValueError as exc:
+                invalid = str(exc)
+                if action not in ("status", "resume"):
+                    raise HTTPException(409, invalid) from exc
+                draft = RigDraft(env)
+        else:
+            draft = RigDraft(env, {} if action == "restart" else await asyncio.to_thread(repo.load, user_id, env))
+
+        async def persist(profiles=None):
+            nonlocal revision, data
+            data = {} if profiles or action == "discard" else draft.snapshot()
+            if not await asyncio.to_thread(repo.checkpoint, user_id, env, revision, data, profiles):
+                raise HTTPException(409, conflict)
+            revision += 1
+
         try:
-            if command.action == "start":
+            if action == "start":
                 if not space.enabled:
                     raise ValueError("Enable SPACE_3D and VISION_MODE=yolo_world to start reconstruction.")
-                space.switch_mode(user_id, env, draft.validated(live, command.height_m))
-            elif command.action in ("lens", "reset_lens"):
+                space.switch_mode(user_id, env, draft.validated(live, command.height_m), command.sync_mode)
+            elif action in ("lens", "reset_lens"):
                 camera = next((c for c in live if c.device_id == command.device_id), None)
                 if not camera:
                     raise ValueError("No recent fixed frame. Check Station, role and environment.")
-                await asyncio.to_thread(draft.lens, camera, command.action == "reset_lens")
-            elif command.action == "pose":
+                before = len(draft.samples.get(camera.device_id, (None, []))[1])
+                try:
+                    await asyncio.to_thread(draft.lens, camera, action == "reset_lens")
+                except ValueError:
+                    # A valid new view may still leave the joint fit underconstrained.
+                    if len(draft.samples.get(camera.device_id, (None, []))[1]) > before:
+                        await persist()
+                    raise
+                await persist()
+            elif action == "pose":
                 profiles = await asyncio.to_thread(draft.shared, live, command.height_m)
+                await persist(profiles)
                 if profiles:
-                    await asyncio.to_thread(repo.save, user_id, env, profiles)
                     draft.profiles = profiles
                     draft.pending = False
-            return draft.status(live)
+            elif action in ("discard", "restart", "save"):
+                await persist()
+            return dict(**draft.status(live), revision=revision, draft_id=data.get("session"),
+                        updated=data.get("updated"), draft_error=invalid, height=draft.height)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         except cv2.error as exc:
             raise HTTPException(422, "Unusable calibration image. Check focus and board visibility.") from exc
+
+
+@router.post("/benchmark")
+async def benchmark(command: ExperimentCommand, user_id: UserId, space: Space):
+    from app.services.space.benchmark import Experiment, measure, stamp
+    s = space._session(user_id)
+    if not s.environment:
+        raise HTTPException(409, "Start a calibrated fixed rig first.")
+    action = command.action
+    try:
+        distances = measure(s.map.profiles, command.truth)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if action == "measure":
+        return distances
+    if action == "reset":
+        s.experiment = None
+        return {}
+    if action == "start":
+        if s.experiment:
+            raise HTTPException(409, "Export or reset the current experiment first.")
+        if command.point and not command.item:
+            raise HTTPException(422, "Set an item name for position measurements.")
+        s.experiment = Experiment(s, space.settings, command.truth, command.item, command.point)
+    if not s.experiment:
+        raise HTTPException(409, "Start an experiment first.")
+    if action == "stop" and not s.experiment.end:
+        s.experiment.end = stamp()
+    if action in ("json", "csv"):
+        if not s.experiment.end:
+            raise HTTPException(409, "Stop the experiment before exporting.")
+        return {"content": await asyncio.to_thread(s.experiment.export, action)}
+    return s.experiment.summary()

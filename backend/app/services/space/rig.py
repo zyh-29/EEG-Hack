@@ -1,4 +1,5 @@
-"""One draft per active user, no images stored here. Save only a complete rig."""
+"""Numeric observations only. A validated rig stays usable after a discarded draft."""
+from datetime import UTC, datetime, timedelta
 from dataclasses import dataclass, field
 from uuid import uuid4
 
@@ -50,6 +51,33 @@ class RigDraft:
     poses: list = field(default_factory=list)
     height: float | None = None
     pending: bool = False
+    session_id: str = field(default_factory=lambda: uuid4().hex)
+    created: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+
+    def snapshot(self):
+        samples = {d: [cfg, [[xyz.tolist(), uv.tolist()] for xyz, uv in points]]
+                   for d, (cfg, points, _) in self.samples.items()}
+        poses = [{d: [at.isoformat(), mat.tolist(), float(err)]
+                  for d, (at, (mat, err)) in obs.items()} for obs in self.poses]
+        return dict(schema=1, board=BOARD, lens_board="8x5-46-34-4x4_50", session=self.session_id,
+                    created=self.created, updated=datetime.now(UTC).isoformat(), profiles=self.profiles,
+                    samples=samples, poses=poses, height=self.height, pending=self.pending,
+                    stage="board" if len(self.profiles) >= 3 else "lens")
+
+    @classmethod
+    def restore(cls, env, data):
+        if (data.get("schema") != 1 or data.get("board") != BOARD or
+                data.get("lens_board") != "8x5-46-34-4x4_50" or
+                datetime.now(UTC)-datetime.fromisoformat(data["updated"]) > timedelta(days=7)):
+            raise ValueError("Draft expired or incompatible. Discard it or restart calibration.")
+        draft = cls(env, data["profiles"], height=data["height"], pending=data["pending"],
+                    session_id=data["session"], created=data["created"])
+        for d, (cfg, points) in data["samples"].items():
+            views = [(np.float32(xyz), np.float32(uv)) for xyz, uv in points]
+            draft.samples[d] = cfg, views, [signature(*v, cfg["size"]) for v in views]
+        draft.poses = [{d: (datetime.fromisoformat(at), (np.array(mat), err))
+                        for d, (at, mat, err) in obs.items()} for obs in data["poses"]]
+        return draft
 
     def lens(self, c, reset=False):
         d = c.device_id
@@ -125,9 +153,10 @@ class RigDraft:
         for c in live:
             d = c.device_id
             p = self.profiles.get(d, {})
-            match = p.get("config") == config(c)
+            expected = self.samples[d][0] if d in self.samples else p.get("config")
+            match = expected == config(c)
             pose = p.get("pose") if match and not self.pending else None
             cameras.append(dict(device=d, role=c.source.camera_role, size=config(c)["size"],
                                 samples=len(self.samples[d][1]) if d in self.samples else 0,
-                                mismatch=bool(p and not match), lens=p.get("lens") if match else None, pose=pose))
+                                version=p.get("version"), mismatch=bool(expected and not match), lens=p.get("lens") if match else None, pose=pose))
         return dict(environment=self.environment, rounds=len(self.poses), cameras=cameras)

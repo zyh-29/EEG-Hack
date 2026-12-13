@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from app.schemas.inventory import ShelfState, StockStatus
 
 SpaceStatus = Literal["off", "loading", "no_cameras", "searching", "live", "error"]
-ScaleSource = Literal["objects", "assumed", "board"]
+ScaleSource = Literal["objects", "assumed", "board", "landmarks"]
 Vec3 = tuple[float, float, float]
 
 
@@ -57,6 +57,7 @@ class SpaceObject(BaseModel):
     yaw: float = Field(description="Radians around y; the front faces +z at 0")
     velocity: Vec3 = (0.0, 0.0, 0.0)
     confidence: float
+    spatial_score: float | None = Field(None, description="Heuristic multiview evidence for this round")
     visible: bool = Field(description="False: not in any camera's view now, shown where it was last seen")
     cameras: list[str] = Field(description="Cameras seeing it right now")
     seconds_since_seen: float = 0.0
@@ -122,6 +123,9 @@ class SpaceShelf(BaseModel):
 
 
 class SpaceState(BaseModel):
+    timing: dict | None = None
+    experiment: dict | None = None
+    distances: dict | None = None
     status: SpaceStatus
     message: str = ""
     map_version: int = 0
@@ -145,8 +149,18 @@ class SpaceState(BaseModel):
     coverage: SpaceCoverage | None = None
 
 
+class ExperimentCommand(BaseModel):
+    action: Literal["measure", "start", "stop", "reset", "json", "csv"]
+    truth: dict[Literal["AB", "AC", "BC"], float] = Field(default_factory=dict)
+    item: str | None = Field(default=None, min_length=1, max_length=100)
+    point: tuple[float, float, float] | None = None
+    model_config = {"allow_inf_nan": False}
+
+
 class RigCommand(BaseModel):
-    action: Literal["status", "lens", "reset_lens", "pose", "start", "handheld"]
+    sync_mode: Literal["best", "synchronized", "strict"] | None = None
+    revision: int | None = Field(default=None, ge=0)
+    action: Literal["resume", "save", "discard", "restart", "status", "lens", "reset_lens", "pose", "start", "handheld"]
     environment_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
     device_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
     height_m: float = Field(default=0, ge=0, le=2.5, allow_inf_nan=False)
