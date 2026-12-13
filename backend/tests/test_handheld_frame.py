@@ -259,3 +259,81 @@ def test_the_table_window_follows_where_the_size_comes_from():
     service.set_camera_height("u", "cam-a", 1.3)
     rebuild(service, s, space_map)
     assert s.scale_kind == "measured" and s.layout.table_heights == TABLE_HEIGHTS
+
+
+# --- the size from known objects ------------------------------------------------------
+def test_an_object_always_in_view_does_not_outvote_the_rest():
+    from app.services.space.geometry import scale_from_sizes
+
+    # A big 17-inch laptop (reads 25% small) seen 150 times; a mug, a keyboard and a
+    # bottle, each a handful of times, all measured at half size (true scale 2.0).
+    # Counted vote by vote, the laptop decided it: 2.5.
+    seen = [("laptop", 0.33 * 1.07 / 2.5, .9)] * 150
+    seen += [("mug", .06 * 1.07, .8)] * 4 + [("keyboard", .2 * 1.07, .8)] * 5 + [("water bottle", .115 * 1.07, .7)] * 3
+    scale, used = scale_from_sizes(seen)
+    assert scale == pytest.approx(2.0, rel=.05)
+    assert used == 162
+
+
+def test_a_kind_far_off_the_others_is_left_out():
+    from app.services.space.geometry import scale_from_sizes
+
+    # A box labelled "monitor", read as 4x too small, seen a lot.
+    seen = [("monitor", .58 * 1.07 / 8, .9)] * 20 + [("mug", .06 * 1.07, .8)] * 3 + [("keyboard", .2 * 1.07, .8)] * 3
+    seen += [("laptop", .165 * 1.07, .8)] * 3
+    assert scale_from_sizes(seen)[0] == pytest.approx(2.0, rel=.02)
+
+
+def test_two_kinds_of_objects_are_both_kept():
+    from app.services.space.geometry import scale_from_sizes
+
+    scale, used = scale_from_sizes([("mug", .06 * 1.07, .9)] * 3 + [("laptop", .165 * 1.07, .9)] * 3)
+    assert scale == pytest.approx(2.0, rel=.02) and used == 6
+
+
+def test_a_guessed_size_finds_a_wall_that_reads_a_little_short():
+    from app.services.space.layout import GUESSED_WALL_TOPS, find_walls
+
+    # A 2.6 m wall, 3 m long, with the size guessed 50% too small: it reads 1.3 m high.
+    z, y = np.meshgrid(np.arange(0, 3, .05), np.arange(0, 1.3, .05))
+    xz = np.c_[np.full(z.size, 2.0), z.ravel()]
+    n = np.tile([1.0, 0.0], (z.size, 1))
+    areas = np.full(z.size, .05 * .05)
+    assert find_walls(xz, y.ravel(), n, areas) == []
+    assert len(find_walls(xz, y.ravel(), n, areas, GUESSED_WALL_TOPS["assumed"])) == 1
+
+
+def test_the_wall_height_follows_where_the_size_comes_from():
+    from app.services.space.layout import GUESSED_WALL_TOPS, MIN_WALL_TOP
+
+    space_map = Rig({"cam-a": camera(height=1.3)})
+    service, s = fresh(space_map)
+    rebuild(service, s, space_map)
+    assert s.layout.wall_top == GUESSED_WALL_TOPS["assumed"]
+    service.set_camera_height("u", "cam-a", 1.3)
+    rebuild(service, s, space_map)
+    assert s.layout.wall_top == MIN_WALL_TOP
+
+
+# --- why a camera isn't placed ---------------------------------------------------------
+def picture(kind):
+    from PIL import Image
+
+    rng = np.random.default_rng(1)
+    if kind == "dark":
+        pixels = rng.integers(0, 30, (720, 1280))
+    elif kind == "blurry":
+        pixels = np.full((720, 1280), 128) + np.linspace(0, 40, 1280)[None, :]
+    else:  # an ordinary room: edges and texture
+        pixels = rng.integers(0, 256, (720, 1280))
+    return Image.fromarray(pixels.astype(np.uint8)).convert("RGB")
+
+
+def test_unplaced_cameras_are_told_what_to_fix():
+    from app.services.space.handheld_frame import unplaced_hint
+
+    assert "dark" in unplaced_hint(picture("dark"), None, .12, 2)
+    assert "blurry" in unplaced_hint(picture("blurry"), None, .12, 2)
+    assert "shares more" in unplaced_hint(picture("room"), .3, .12, 2)
+    assert "other cameras" in unplaced_hint(picture("room"), .05, .12, 2)
+    assert "already in the model" in unplaced_hint(picture("room"), None, .12, 0)

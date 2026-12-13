@@ -84,3 +84,28 @@ class SteadyUp:
 
 def _degrees(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.degrees(np.arccos(np.clip(a @ b, -1.0, 1.0))))
+
+
+# --- why a camera isn't in the model ---------------------------------------------------
+DARK = 35  # mean grey level (0-255) under which features are too faint to match
+BLURRY = 25.0  # variance of the Laplacian at network size, as the mapper's MIN_SHARPNESS
+CHECK_SIDE = 504  # px: judged at about the size the network sees
+
+
+def unplaced_hint(image, alignment_error: float | None, max_alignment: float, others: int) -> str:
+    """One line on why a camera couldn't be placed, and what to do about it.
+    `image` is its latest picture (PIL); `others`: how many other cameras send."""
+    gray = image.convert("L")
+    if max(gray.size) > CHECK_SIDE:
+        gray = gray.resize((round(gray.width * CHECK_SIDE / max(gray.size)), round(gray.height * CHECK_SIDE / max(gray.size))))
+    g = np.asarray(gray, np.float32)
+    if g.mean() < DARK:
+        return "Too dark to match. Add light, or point it at a lit part of the room."
+    lap = g[:-2, 1:-1] + g[2:, 1:-1] + g[1:-1, :-2] + g[1:-1, 2:] - 4 * g[1:-1, 1:-1]
+    if lap.var() < BLURRY:
+        return "Picture is blurry or plain. Hold it still, clean the lens, or show it more than a bare wall."
+    if alignment_error is not None and alignment_error > max_alignment:
+        return "Its view doesn't fit the model. Turn it so it shares more of the room with the others."
+    if others:
+        return "Not matched yet. Point it at something the other cameras also see."
+    return "Not matched yet. Point it back at the part already in the model."

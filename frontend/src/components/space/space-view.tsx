@@ -26,6 +26,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { Spinner } from "@/components/ui/spinner";
 import { EmptyState, ErrorState } from "@/components/ui/state";
 import { StatusDot, type DotTone } from "@/components/ui/status-dot";
+import { useRestoredHeights } from "@/hooks/use-camera-heights";
 import type { RigStatus, SpaceCamera, SpaceCoverage, SpaceObject, SpaceShelf, SpaceState, Vec3 } from "@/types";
 
 type Mode = "automatic" | "fixed";
@@ -78,6 +79,7 @@ export function SpaceView() {
 
   const onSurface = useCallback((data: ArrayBuffer) => scene.current?.setSurface(data), []);
   const { state: live, error, reset } = useSpace(onSurface);
+  useRestoredHeights(live);
   const { mode: account } = useAppMode();
   // Shelves belong to Inventory, which only a business has.
   const state = useMemo(() => (live && account === "home" ? { ...live, shelves: [] } : live), [live, account]);
@@ -599,8 +601,11 @@ function CameraList({ cameras, names }: { cameras: SpaceCamera[]; names: Map<str
               <p className="mt-0.5 flex items-start gap-1 pl-4 text-[12px] leading-snug text-subtle">
                 {!c.placed ? (
                   <>
-                    <Unlink className="mt-0.5 size-3 shrink-0" /> Not matched.{" "}
-                    {cameras.length > 1 ? "Point it at something the others see." : "Point it back at the mapped area."}
+                    <Unlink className="mt-0.5 size-3 shrink-0" />{" "}
+                    {c.hint ??
+                      (cameras.length > 1
+                        ? "Not matched. Point it at something the others see."
+                        : "Not matched. Point it back at the mapped area.")}
                   </>
                 ) : partners ? (
                   <>
