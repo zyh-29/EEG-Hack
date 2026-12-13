@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
-import { BellOff, Camera as CameraIcon, ExternalLink, Navigation, PackageX, ShieldAlert, Trash2, X } from "lucide-react";
+import { BellOff, Camera as CameraIcon, ExternalLink, Navigation, PackageX, RotateCcw, ShieldAlert, Trash2, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
@@ -42,6 +42,8 @@ export function AlarmBanner({
   onDismiss,
   onToggleMute,
   onDetails,
+  replayable = [],
+  onReplay,
   inline = false,
 }: {
   alerts: Alert[];
@@ -49,6 +51,9 @@ export function AlarmBanner({
   onAck: (id: number) => void;
   onDismiss: (id: number) => void;
   onToggleMute: () => void;
+  /** Alerts whose replay can be watched, and how to watch one. */
+  replayable?: number[];
+  onReplay?: (a: Alert) => void;
   /** Show what the cameras saw, in the alert log. */
   onDetails: () => void;
   /** A row in the layout instead of floating over the page (full screen). */
@@ -82,6 +87,18 @@ export function AlarmBanner({
           </span>
         </p>
         <div className="flex shrink-0 items-center gap-1.5">
+          {onReplay && replayable.includes(a.ev.id) && (
+            <button
+              type="button"
+              onClick={() => onReplay(a)}
+              aria-label="Watch the replay again"
+              title="Watch the replay again"
+              className="pressable inline-flex min-h-10 items-center gap-1.5 rounded-full bg-black/25 px-3 text-sm font-semibold"
+            >
+              <RotateCcw className="size-4" />
+              <span className="max-sm:hidden">Replay</span>
+            </button>
+          )}
           <button type="button" onClick={onDetails} className="pressable min-h-10 rounded-full bg-black/25 px-3.5 text-sm font-semibold">
             Details
           </button>
@@ -222,11 +239,16 @@ export function AlertLog({
   onAck,
   onDismiss,
   onFocus,
+  replayable = [],
+  onReplay,
 }: {
   alerts: Alert[];
   onAck: (id: number) => void;
   onDismiss: (id: number) => void;
   onFocus: (a: Alert) => void;
+  /** Alerts whose replay can be watched, and how to watch one. */
+  replayable?: number[];
+  onReplay?: (a: Alert) => void;
 }) {
   return (
     <Card>
@@ -277,14 +299,24 @@ export function AlertLog({
                     </li>
                   ))}
                 </ol>
-                {a.status === "active" && (
+                {(a.status === "active" || (onReplay && replayable.includes(a.ev.id))) && (
                   <div className="mt-2 flex flex-wrap gap-2">
-                    <Button size="sm" variant="danger" onClick={() => onAck(a.ev.id)}>
-                      Acknowledge
-                    </Button>
-                    <Button size="sm" onClick={() => onDismiss(a.ev.id)}>
-                      False alarm
-                    </Button>
+                    {a.status === "active" && (
+                      <>
+                        <Button size="sm" variant="danger" onClick={() => onAck(a.ev.id)}>
+                          Acknowledge
+                        </Button>
+                        <Button size="sm" onClick={() => onDismiss(a.ev.id)}>
+                          False alarm
+                        </Button>
+                      </>
+                    )}
+                    {onReplay && replayable.includes(a.ev.id) && (
+                      <Button size="sm" onClick={() => onReplay(a)}>
+                        <RotateCcw className="size-3.5" />
+                        Watch replay
+                      </Button>
+                    )}
                   </div>
                 )}
               </div>

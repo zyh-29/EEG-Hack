@@ -76,6 +76,10 @@ const CCTV_Y = CAM_H - 0.35;
 const PERSON_H = 3.6;
 const KIOSK_H = 3.2;
 const MAX_PEOPLE = 112;
+/** Incidents kept for watching again. */
+const MAX_CLIPS = 12;
+type Frame = { t: number; people: PersonIn[] };
+type Clip = { id: number; shopperId: number; cameraId: string; x: number; z: number; from: number; to: number; frames: Frame[] | null };
 
 const shelfHeight = (s: Shelf) => (s.kind === "fridge" ? FRIDGE_H : s.kind === "rack" ? RACK_H : SHELF_H);
 
@@ -237,7 +241,11 @@ export class StoreScene3D {
   /** A second crowd, drawn only in replay views. */
   private replayCrowd: Crowd;
   private replayRing: THREE.Mesh;
-  private replay: { shopperId: number; from: number; to: number; t0: number; ms: number; at: THREE.Vector3; cameraId: string; startedNow: boolean } | null = null;
+  private replay: { shopperId: number; from: number; to: number; t0: number; ms: number; at: THREE.Vector3; cameraId: string; startedNow: boolean; frames: Frame[] | null } | null = null;
+  /** Each incident's stretch of history, kept once it is over so it can be watched again. */
+  private clips = new Map<number, Clip>();
+  /** Incidents whose stretch is still being recorded. */
+  private recording: Clip[] = [];
   private ringOn: boolean[] = [];
   private markerOn = false;
   private people: PersonIn[] = [];
@@ -2012,18 +2020,44 @@ export class StoreScene3D {
     else if (last && time - last.t < 0.08) return;
     h.push({ t: time, people: people.map((p) => ({ ...p, look: p.look ? { ...p.look } : null })) });
     while (h.length > 2 && h[0].t < time - 45) h.shift();
+    // An incident's stretch is over: keep a copy of it (the frames themselves don't change).
+    this.recording = this.recording.filter((c) => {
+      if (time < c.to) return true;
+      c.frames = h.filter((x) => x.t >= c.from - 0.2 && x.t <= c.to + 0.2);
+      this.clips.set(c.id, c);
+      while (this.clips.size > MAX_CLIPS) this.clips.delete(this.clips.keys().next().value!);
+      return false;
+    });
   }
 
   /**
-   * Play an incident back quickly in the replay views: from a little before the
-   * person picked the item up until just after the camera flagged them.
+   * Play an incident back in the replay views at real-life speed, one second a
+   * second whatever the sim speed: from a little before the person picked the
+   * item up until just after the camera flagged them. Watching it again later
+   * plays the same stretch, kept when it was over.
    */
-  startReplay(ev: ConcealmentEvent, ms = 6000): void {
-    const took = [...ev.trail].reverse().find((x) => x.kind === "take" && x.time <= ev.time)?.time;
-    const first = this.history[0]?.t ?? ev.time;
-    const from = Math.max(first, Math.min(ev.time - 4, (took ?? ev.time - 6) - 2.5));
-    const to = ev.time + 1.5;
-    this.replay = { shopperId: ev.shopperId, from, to, t0: performance.now(), ms, at: new THREE.Vector3(ev.x, 0, ev.y), cameraId: ev.cameraId, startedNow: true };
+  startReplay(ev: ConcealmentEvent): void {
+    let clip = this.clips.get(ev.id) ?? this.recording.find((c) => c.id === ev.id);
+    if (!clip) {
+      const took = [...ev.trail].reverse().find((x) => x.kind === "take" && x.time <= ev.time)?.time;
+      const first = this.history[0]?.t ?? ev.time;
+      const from = Math.max(first, Math.min(ev.time - 4, (took ?? ev.time - 6) - 2.5));
+      clip = { id: ev.id, shopperId: ev.shopperId, cameraId: ev.cameraId, x: ev.x, z: ev.y, from, to: ev.time + 1.5, frames: null };
+      this.recording.push(clip);
+    }
+    const ms = Math.max(1000, (clip.to - clip.from) * 1000);
+    this.replay = { shopperId: clip.shopperId, from: clip.from, to: clip.to, t0: performance.now(), ms, at: new THREE.Vector3(clip.x, 0, clip.z), cameraId: clip.cameraId, startedNow: true, frames: clip.frames };
+  }
+
+  /** Whether this incident can be played (again). */
+  canReplay(id: number): boolean {
+    return this.clips.has(id) || this.recording.some((c) => c.id === id);
+  }
+
+  /** Seconds played and in all, while a replay plays. */
+  get replayClock(): { at: number; of: number } | null {
+    const r = this.replay;
+    return r ? { at: Math.min(r.ms, performance.now() - r.t0) / 1000, of: r.ms / 1000 } : null;
   }
 
   /** 0 to 1 while a replay plays; null when there is none. */
@@ -2041,7 +2075,7 @@ export class StoreScene3D {
     if (!r) return;
     const k = Math.min(1, (performance.now() - r.t0) / r.ms);
     // Up to "to", but never past what has been recorded.
-    const h = this.history;
+    const h = r.frames ?? this.history;
     const time = Math.min(r.from + (r.to - r.from) * k, h[h.length - 1]?.t ?? r.to);
     let i = h.findIndex((x) => x.t >= time);
     if (i < 0) i = h.length - 1;
