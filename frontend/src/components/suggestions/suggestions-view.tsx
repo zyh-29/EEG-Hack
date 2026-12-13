@@ -372,8 +372,10 @@ function BrowserGrid({ title, sources, live }: { title: string; sources: Suggest
     <section>
       <SectionTitle title={title} />
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {sources.map((s) => (
-          <Card key={`${s.kind}-${s.category}-${s.source}`} className="overflow-hidden">
+        {/* A failed list falls back to another of the same store, so store and category
+            repeat. Sources are only ever added at the end: the position tells them apart. */}
+        {sources.map((s, i) => (
+          <Card key={`${s.kind}-${s.category}-${i}`} className="overflow-hidden">
             <div className="flex items-center justify-between gap-2 px-4 py-2.5">
               <div className="min-w-0">
                 <p className="truncate text-sm font-medium text-fg">{s.source}</p>
