@@ -5,7 +5,7 @@
  */
 
 import * as THREE from "three";
-import { DOCKS, FLOOR_H, FLOOR_W, PACK_Y } from "./catalog";
+import { CHARGERS, DOCKS, FLOOR_H, FLOOR_W, PACK_Y } from "./catalog";
 import { Kit, std } from "./kit3d";
 import { addPalletLoad, DOCK_H } from "./models3d";
 import { wx, wz } from "./racks3d";
@@ -312,11 +312,12 @@ export function buildStations(dark: boolean): THREE.Group {
     // Outbound pallet waiting at the shipping staging line
     addPalletLoad(k, wood, card, wrap, wx(d.x + 0.7), 0, wz(29.4), 3, Math.PI / 2);
   }
-  // Forklift battery chargers on the left wall
-  for (const y of [25.8, 27.6, 29.4]) {
-    k.box(0.3, 0.9, 0.55, charger, wx(0.2), 1.25, wz(y));
-    k.box(0.02, 0.05, 0.08, ledG, wx(0.36), 1.5, wz(y));
-    k.rod({ x: wx(0.35), y: 0.9, z: wz(y) }, { x: wx(0.6), y: 0.05, z: wz(y + 0.4) }, 0.02, 0.02, screen, 5);
+  // Forklift battery chargers, one behind each parking spot (forklifts park facing north)
+  for (const x of CHARGERS) {
+    const y = 29.6;
+    k.box(0.55, 1.0, 0.3, charger, wx(x), 0.5, wz(y));
+    k.box(0.08, 0.05, 0.02, ledG, wx(x), 0.85, wz(y - 0.16));
+    k.rod({ x: wx(x + 0.15), y: 0.6, z: wz(y - 0.15) }, { x: wx(x + 0.3), y: 0.05, z: wz(y - 0.7) }, 0.02, 0.02, screen, 5);
   }
   // A parked pallet jack
   {
