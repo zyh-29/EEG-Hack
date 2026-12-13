@@ -20,7 +20,7 @@ function PlanSummary() {
   return (
     <Link href="/plan" className="flex items-center justify-between rounded-xl bg-fill px-3 py-2.5 text-xs text-muted">
       {status.plan ? <PlanBadge tier={status.plan.id} name={status.plan.name} /> : <span className="text-danger">Trial ended</span>}
-      <span>{status.state === "trial" ? "No card yet" : status.state === "locked" ? "Pick a plan" : "Active"}</span>
+      <span>{status.state === "trial" ? "No card yet" : status.state === "free" ? "Upgrade" : status.state === "locked" ? "Pick a plan" : "Active"}</span>
     </Link>
   );
 }

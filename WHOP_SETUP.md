@@ -1,26 +1,32 @@
 # Recall memberships on Whop
 
-Every user pays, after a free trial. Whop handles payment, renewals and
+Every account starts with a free trial of everything, then keeps a smaller Free
+plan unless it pays for Home or Business. Whop handles payment, renewals and
 cancellation; the backend listens to Whop webhooks and unlocks the app per plan.
 
-| | Free trial | Home | Business (for stores and warehouses) |
-|---|---|---|---|
-| Price | $0 for 3 days, no card | $9.99/mo | $49.99/mo |
-| Cameras, objects, questions, history | Unlimited | Unlimited | Unlimited |
-| Search by meaning, My items, alerts, Station, IP cameras | Yes | Yes | Yes |
-| 3D room, export, multiple rooms | Yes | Yes | Yes |
-| Theft detection | Yes | – | Yes |
-| Guide-me (path to the searched item, on camera and in the 3D room) | Yes | – | Yes |
+| | Free trial | Free | Home | Business (for stores and warehouses) |
+|---|---|---|---|---|
+| Price | $0 for 3 days, no card | $0 forever, no card | $9.99/mo | $49.99/mo |
+| Cameras (Station, webcams, IP), questions, history | Unlimited | Unlimited | Unlimited | Unlimited |
+| Search | By meaning | Keywords only | By meaning | By meaning |
+| My items, alerts | Yes | – | Yes | Yes |
+| 3D room, export, multiple rooms | Yes | – | Yes | Yes |
+| Theft detection | Yes | – | – | Yes |
+| Guide-me (path to the searched item, on camera and in the 3D room) | Yes | – | – | Yes |
 
 People are blurred on every plan. Monthly billing only.
 
 - A new account starts the trial on its first request (`TRIAL_DAYS`, default 3).
-- When the trial ends, every API call except `/api/billing`, `/api/account` and
-  `/api/health` returns 402 `plan_required`, and the frontend shows a lock screen
-  with "Pick a plan". The Plan, Account and Privacy pages stay open.
+- When the trial ends, the account drops to Free (`FREE_TIER_ENABLED`, default
+  true). Features outside Free answer 402 `upgrade_required` with
+  `required_tier: "home"` (or `"pro"`) and the app shows an upgrade banner.
+- With `FREE_TIER_ENABLED=false`, the old behavior applies: every API call except
+  `/api/billing`, `/api/account` and `/api/health` returns 402 `plan_required`,
+  and the frontend shows a lock screen with "Pick a plan".
 - Home users who open a Business feature get 402 `upgrade_required` with
   `required_tier: "pro"` and an upgrade banner.
-- If a membership is cancelled or stops renewing, the app locks again.
+- If a membership is cancelled or stops renewing, the account goes back to Free
+  (or locks, with the Free plan off).
 
 ## How it works
 
@@ -67,6 +73,7 @@ WHOP_API_BASE=https://sandbox-api.whop.com/api/v1
 WHOP_PLAN_HOME_MONTHLY=plan_...
 WHOP_PLAN_PRO_MONTHLY=plan_...
 TRIAL_DAYS=3
+FREE_TIER_ENABLED=true
 FRONTEND_URL=http://localhost:3000   # where Whop sends the buyer back
 ```
 
@@ -78,12 +85,14 @@ outside production).
 
 1. New account: the banner shows "Free trial, 3 days left"; everything works,
    including theft detection.
-2. Plan page → Demo → **End trial now**: the app locks with "Pick a plan".
-3. Choose Home → pay on Whop with the sandbox test card → back on Recall the app
-   unlocks; theft detection now asks for Business.
+2. Plan page → Demo → **End trial now**: the account is on Free. Cameras and
+   questions still work; the 3D room and alerts show an upgrade banner.
+3. Choose Home → pay on Whop with the sandbox test card → back on Recall the
+   Home features unlock; theft detection now asks for Business.
 4. Upgrade to Business the same way; open "Manage or cancel on Whop" to show the
    membership lives on Whop.
 
 **Who is it for:** people who lose everyday things (Home), and shops that want
 theft detection and guided item finding (Business). **How it makes money:** $9.99/mo
-Home and $49.99/mo Business memberships sold through Whop, after a no-card trial.
+Home and $49.99/mo Business memberships sold through Whop, after a no-card trial;
+the Free plan keeps people around until they need more.

@@ -1,7 +1,7 @@
 """Membership plans sold through Whop.
 
-  GET  /api/billing/plans      Home and Business (monthly) and what they include
-  GET  /api/billing/me         trial / active plan / locked, and the membership
+  GET  /api/billing/plans      Free (when on), Home and Business (monthly) and what they include
+  GET  /api/billing/me         trial / free / active plan / locked, and the membership
   POST /api/billing/checkout   Whop checkout link for a plan (card entered on Whop)
   POST /api/billing/sync       pull a membership from Whop right after paying
   POST /api/billing/webhook    Whop webhooks (membership.*, payment.succeeded)
@@ -31,7 +31,7 @@ router = APIRouter(tags=["billing"])
 
 
 class PlanOut(BaseModel):
-    id: Literal["trial", "home", "pro"]
+    id: Literal["free", "trial", "home", "pro"]
     level: int
     name: str
     tagline: str
@@ -51,7 +51,7 @@ class MembershipOut(BaseModel):
 
 
 class BillingStatus(BaseModel):
-    state: Literal["trial", "active", "locked"]
+    state: Literal["trial", "free", "active", "locked"]
     plan: PlanOut | None  # None when locked
     trial_days: float
     trial_ends_at: datetime
@@ -78,7 +78,8 @@ def plan_out(t: Tier, billing) -> PlanOut:
 
 @router.get("/billing/plans", response_model=list[PlanOut])
 async def plans(billing: Billing) -> list[PlanOut]:
-    return [plan_out(billing.tiers[t], billing) for t in PAID_TIERS]
+    shown = ("free", *PAID_TIERS) if billing.settings.free_tier_enabled else PAID_TIERS
+    return [plan_out(billing.tiers[t], billing) for t in shown]
 
 
 def _status(billing, user_id: str) -> BillingStatus:
@@ -155,7 +156,8 @@ async def webhook(request: Request, container: AppContainer) -> dict[str, str]:
 
 
 class DevTierRequest(BaseModel):
-    # trial = restart the free trial now, locked = end it now, home/pro = fake a paid plan
+    # trial = restart the free trial now, locked = end it now (-> Free plan, or
+    # locked when the Free plan is off), home/pro = fake a paid plan
     tier: Literal["trial", "locked", "home", "pro"]
 
 

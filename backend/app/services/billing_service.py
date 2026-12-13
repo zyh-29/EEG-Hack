@@ -2,8 +2,10 @@
 
 - New accounts get a free trial with Business features (TRIAL_DAYS, 3 by default),
   no card needed. The trial starts the first time the account is seen.
-- After the trial the app is locked (402 plan_required on every data endpoint)
-  until the user has a valid Whop membership for Home or Business.
+- After the trial the account drops to the Free plan (a smaller feature set)
+  until the user has a valid Whop membership for Home or Business. With
+  FREE_TIER_ENABLED=false it is locked instead (402 plan_required on every data
+  endpoint).
 - Memberships arrive through Whop webhooks (membership.activated / .updated,
   payment.succeeded), or on demand via `sync_membership` after checkout.
 - Checkout sessions carry `recall_user_id` in metadata; Whop copies it onto the
@@ -38,7 +40,7 @@ VALID_STATUSES = {"active", "trialing"}
 DEV_PREFIX = "dev:"
 ACCESS_CACHE_SECONDS = 5.0  # every request checks access; keep it cheap
 
-AccessState = Literal["trial", "active", "locked"]
+AccessState = Literal["trial", "free", "active", "locked"]
 
 
 @dataclass(frozen=True)
@@ -123,6 +125,8 @@ class BillingService:
             return Access("active", self.tiers[best["tier"]], started, ends, best)
         if datetime.now(UTC) < ends:
             return Access("trial", self.tiers["trial"], started, ends, None)
+        if self.settings.free_tier_enabled:
+            return Access("free", self.tiers["free"], started, ends, None)
         return Access("locked", None, started, ends, None)
 
     def require_access(self, user_id: str) -> None:

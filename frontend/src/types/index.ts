@@ -334,10 +334,10 @@ export interface CameraList {
 
 // --- Membership plans (Whop) -------------------------------------------------
 
-/** trial = the free Business-level trial every new account gets; home/pro = paid monthly plans. */
-export type TierId = "trial" | "home" | "pro";
-export type PaidTier = Exclude<TierId, "trial">;
-export type AccessState = "trial" | "active" | "locked";
+/** trial = the free Business-level trial every new account gets; free = the smaller plan after it; home/pro = paid monthly plans. */
+export type TierId = "free" | "trial" | "home" | "pro";
+export type PaidTier = Exclude<TierId, "trial" | "free">;
+export type AccessState = "trial" | "free" | "active" | "locked";
 
 export interface Plan {
   id: TierId;
@@ -352,7 +352,8 @@ export interface Plan {
 }
 
 export interface BillingStatus {
-  /** locked = the trial is over and no plan is active: the app is closed until one is picked. */
+  /** free = the trial is over and no paid plan is active, so the Free plan applies.
+   *  locked = the same, on a server with the Free plan turned off: the app is closed until a plan is picked. */
   state: AccessState;
   plan: Plan | null;
   trial_days: number;

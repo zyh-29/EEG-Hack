@@ -31,6 +31,11 @@ import type { BillingStatus, PaidTier, Plan } from "@/types";
 
 /** Headline and one-line pitch per plan. The plan list itself comes from the server. */
 const PITCH: Record<string, { headline: string; pitch: string; note: string; badge?: string }> = {
+  free: {
+    headline: "Find things, for free",
+    pitch: "Cameras, questions and your history. No card, no end date.",
+    note: "Search by meaning, alerts, My items, the 3D room and export come with Home.",
+  },
   home: {
     headline: "Never lose things at home",
     pitch: "Unlimited cameras, objects and questions.",
@@ -65,7 +70,7 @@ function iconFor(text: string): ReactNode {
 }
 
 /** "$49.99" -> small "$", then "49.99". */
-function Price({ value }: { value: string | null }) {
+function Price({ value, period = "/ month" }: { value: string | null; period?: string }) {
   const m = value?.match(/^(\D*)(.+)$/);
   return (
     <p className="flex items-baseline gap-1 text-fg">
@@ -77,7 +82,7 @@ function Price({ value }: { value: string | null }) {
       ) : (
         <span className="text-[2.5rem] leading-none font-semibold">{value ?? "—"}</span>
       )}
-      <span className="text-base text-subtle">/ month</span>
+      <span className="text-base text-subtle">{period}</span>
     </p>
   );
 }
@@ -113,6 +118,9 @@ function Heading({ status }: { status: BillingStatus }) {
       left === null
         ? `You're on the free trial until ${formatFull(status.trial_ends_at)}. No card needed until you pick a plan.`
         : `${timeLeft(left)} left in your free trial. No card needed until you pick a plan.`;
+  } else if (state === "free") {
+    title = "Upgrade your plan";
+    detail = "Your free trial has ended, so you're on Free. Everything you saved is still here.";
   } else if (state === "locked") {
     title = "Pick a plan to keep using Recall";
     detail = "Your free trial has ended. Everything you saved is still here.";
@@ -165,7 +173,8 @@ function Heading({ status }: { status: BillingStatus }) {
 function PlanCard({ plan, status, featured, highlight }: { plan: Plan; status: BillingStatus; featured: boolean; highlight: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const current = status.state === "active" && status.plan?.id === plan.id;
+  const current = (status.state === "active" || status.state === "free") && status.plan?.id === plan.id;
+  const isFree = plan.id === "free";
   const paidLevel = status.state === "active" ? (status.plan?.level ?? 0) : 0;
   const buyable = status.whop_configured && plan.purchasable;
   const pitch = PITCH[plan.id] ?? { headline: plan.name, pitch: plan.tagline, note: "" };
@@ -211,6 +220,11 @@ function PlanCard({ plan, status, featured, highlight }: { plan: Plan; status: B
           <Button className="w-full border border-border-strong bg-transparent" disabled>
             Your current plan
           </Button>
+        ) : isFree ? (
+          // Free can't be bought: it's where an account lands when the trial or a paid plan ends.
+          <Button className="w-full border border-border-strong bg-transparent" disabled>
+            {status.state === "trial" ? "Yours when the trial ends" : "Cancel your plan to switch"}
+          </Button>
         ) : plan.level < paidLevel && status.membership?.manage_url ? (
           <a href={status.membership.manage_url} target="_blank" rel="noreferrer" className="block">
             <Button className="w-full">Switch on Whop</Button>
@@ -223,7 +237,7 @@ function PlanCard({ plan, status, featured, highlight }: { plan: Plan; status: B
             onClick={buy}
             icon={featured ? <Sparkles className="size-4" /> : undefined}
           >
-            {status.state === "active" ? `Upgrade to ${plan.name}` : `Choose ${plan.name}`}
+            {status.state === "active" || status.state === "free" ? `Upgrade to ${plan.name}` : `Choose ${plan.name}`}
           </Button>
         ) : (
           <Button className="w-full" disabled>
@@ -234,7 +248,7 @@ function PlanCard({ plan, status, featured, highlight }: { plan: Plan; status: B
       </div>
 
       <div className="mt-6">
-        <Price value={plan.price_monthly} />
+        <Price value={plan.price_monthly} period={isFree ? "forever" : "/ month"} />
       </div>
 
       <ul className="mt-6 flex-1 space-y-3.5 text-sm">
@@ -387,7 +401,7 @@ export function PlanView() {
   const featuredId = mode === "business" ? "pro" : "home";
 
   return (
-    <div className="mx-auto max-w-4xl space-y-8 pt-2 md:pt-6">
+    <div className={cn("mx-auto space-y-8 pt-2 md:pt-6", plans.length > 2 ? "max-w-6xl" : "max-w-4xl")}>
       {waiting && (
         <div className="rounded-2xl bg-accent/10 px-4 py-3 text-center text-sm text-fg" role="status">
           Thanks! Waiting for Whop to confirm your payment. Your plan updates here automatically.
@@ -396,7 +410,7 @@ export function PlanView() {
 
       <Heading status={status} />
 
-      <div className="grid gap-4 md:grid-cols-2 md:gap-5">
+      <div className={cn("grid gap-4 md:gap-5", plans.length > 2 ? "md:grid-cols-3" : "md:grid-cols-2")}>
         {plans.map((p) => (
           <PlanCard key={p.id} plan={p} status={status} featured={p.id === featuredId} highlight={highlight === p.id} />
         ))}
