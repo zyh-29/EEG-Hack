@@ -389,7 +389,7 @@ export class SpaceScene {
       if (d.kind !== "furniture" || ON_FURNITURE.has(d.name) || (sitting && SEATS.has(d.name))) continue;
       blocks.push({ position: d.position, size: d.size, yaw: d.yaw, room: d.name === "table" ? SEAT_GAP : BODY });
     }
-    for (const t of this.room.tables) blocks.push({ position: t.position, size: t.size, yaw: t.yaw, room: SEAT_GAP });
+    for (const t of this.room.scannedTables) blocks.push({ position: t.position, size: t.size, yaw: t.yaw, room: SEAT_GAP });
     const p = e.root.position;
     for (let round = 0; round < 4; round++) {
       let inside = false;

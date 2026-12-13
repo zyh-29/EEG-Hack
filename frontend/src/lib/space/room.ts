@@ -57,7 +57,7 @@ export class Room {
   }
 
   /** Tabletops from the scan that no detected table accounts for (and stands under items). */
-  get tables(): SpaceLayout["tables"] {
+  get scannedTables(): SpaceLayout["tables"] {
     return this.layout?.tables ?? [];
   }
 
