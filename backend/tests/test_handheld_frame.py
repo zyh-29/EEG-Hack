@@ -138,3 +138,65 @@ def test_fixed_cameras_cannot_be_given_a_height():
     s.environment = "demo"
     with pytest.raises(ValueError):
         service.set_camera_height("u", "cam-a", 1.2)
+
+
+# --- several measured cameras, and the guess when nothing is measured ------------------
+class Rig(FakeMap):
+    """Several placed cameras; the room's floor faces up, as a scanned floor does."""
+
+    def __init__(self, cameras: dict[str, np.ndarray], units: float = UNITS):
+        room = full_room()
+        super().__init__(Surface(room.vertices, room.colors, room.triangles[:, ::-1]), next(iter(cameras.values())), units)
+        self.cameras = cameras
+        self.placements = {d: SimpleNamespace(view=SimpleNamespace(c2w=self._scaled(c))) for d, c in cameras.items()}
+        self.keyframes = [SimpleNamespace(device_id=d, view=SimpleNamespace(c2w=self._scaled(c))) for d, c in cameras.items()]
+
+    def _scaled(self, pose):
+        pose = pose.copy()
+        pose[:3, 3] /= self.units
+        return pose
+
+    def camera_poses(self):
+        return [self._scaled(c) for c in self.cameras.values()]
+
+
+def fresh(space_map):
+    service = SpaceService(None, None, None, None)  # type: ignore[arg-type]
+    service._sessions["u"] = s = Session(space_map)  # type: ignore[arg-type]
+    return service, s
+
+
+def test_without_measurements_phones_are_guessed_at_a_typical_height():
+    # A phone on a stand 1.3 m up, looking across the room: the old guess (the
+    # scene 1.6 m away) made the room much too small.
+    space_map = Rig({"cam-a": camera(height=1.3)})
+    service, s = fresh(space_map)
+    rebuild(service, s, space_map)
+    assert s.scale_kind == "assumed"
+    assert s.frame.scale == pytest.approx(UNITS, rel=0.05)
+    distance_guess = 1.6 / float(np.median(np.linalg.norm(
+        space_map.surface().vertices - space_map.camera_poses()[0][:3, 3], axis=1)))
+    assert abs(distance_guess / UNITS - 1) > 0.2
+
+
+def test_several_measured_heights_take_the_median():
+    space_map = Rig({"a": camera(height=1.2), "b": camera(height=1.0), "c": camera(height=1.5)})
+    service, s = fresh(space_map)
+    service.set_camera_height("u", "a", 1.2)
+    service.set_camera_height("u", "b", 1.0)
+    service.set_camera_height("u", "c", 3.0)  # a typo: 3.0 for 1.5
+    rebuild(service, s, space_map)
+    assert s.scale_kind == "measured"
+    assert s.frame.scale == pytest.approx(UNITS, rel=0.03)  # the typo is outvoted
+    assert s.camera_heights == {"a": 1.2, "b": 1.0, "c": 3.0}
+
+
+def test_forgetting_heights_one_by_one_or_all():
+    space_map = Rig({"a": camera(), "b": camera(height=1.0)})
+    service, s = fresh(space_map)
+    service.set_camera_height("u", "a", 1.2)
+    service.set_camera_height("u", "b", 1.0)
+    service.set_camera_height("u", "a", None)
+    assert s.camera_heights == {"b": 1.0}
+    service.set_camera_height("u", None, None)
+    assert s.camera_heights == {} and s.scale_kind != "measured"

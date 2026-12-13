@@ -16,6 +16,7 @@ SCALE_STEP = 0.15  # most a same-source estimate may move the scale per rebuild
 UP_FOLLOW = 0.3  # share of a new surface-based up that is taken per rebuild
 UP_JUMP_DEGREES = 12.0  # a different up from the surfaces must repeat before it is taken
 MIN_CAMERA_HEIGHT = 0.15  # m above the floor; lower and the floor is probably not in view
+TYPICAL_CAMERA_HEIGHT = 1.3  # m: a phone on a stand, a shelf or in a hand, when nobody measured
 SOURCES = ("assumed", "objects", "measured")  # worst to best
 
 

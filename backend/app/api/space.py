@@ -50,9 +50,9 @@ async def reset_space(user_id: UserId, space: Space) -> Response:
 
 @router.put("/camera-height", status_code=status.HTTP_204_NO_CONTENT)
 async def camera_height(command: CameraHeightCommand, user_id: UserId, space: Space) -> Response:
-    """Automatic mode: one camera's tape-measured height above the floor. The
-    model then takes its true size from it instead of guessing. Send no height
-    to forget it."""
+    """Automatic mode: a camera's height above the floor (tape-measured or a good
+    estimate). The model then takes its true size from the cameras' heights
+    instead of guessing. No height forgets that camera's; no camera forgets all."""
     try:
         space.set_camera_height(user_id, command.device_id, command.height_m)
     except ValueError as exc:
