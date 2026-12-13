@@ -28,7 +28,7 @@ TAXONOMY: dict[str, tuple[str, ...]] = {
     "stationery": ("pen", "pencil", "notebook", "book", "paper", "marker", "scissors", "tape", "stapler", "folder", "eraser", "envelope", "sticky notes"),
     "grocery": ("snack", "chips", "soda", "water", "juice", "coffee", "tea", "candy", "chocolate", "cereal", "banana", "apple", "orange", "bread", "milk", "can"),
     "beauty": ("lipstick", "makeup", "perfume", "lotion", "shampoo", "soap", "brush", "comb", "nail", "skincare", "toothbrush", "toothpaste", "razor"),
-    "clothing": ("shirt", "t-shirt", "hoodie", "jacket", "hat", "cap", "sock", "shoe", "sneaker", "bag", "backpack", "wallet", "belt", "scarf", "glove", "sunglasses", "glasses"),
+    "clothing": ("shirt", "t-shirt", "sweatshirt", "sweater", "jean", "legging", "hoodie", "jacket", "hat", "cap", "sock", "shoe", "sneaker", "bag", "backpack", "wallet", "belt", "scarf", "glove", "sunglasses", "glasses"),
     "toys": ("toy", "teddy bear", "lego", "doll", "puzzle", "game", "ball", "plush", "figure", "kite"),
     "tools": ("hammer", "screwdriver", "wrench", "drill", "pliers", "tape measure", "flashlight", "glue", "nail gun", "saw"),
     "home decor": ("vase", "plant", "potted plant", "candle", "frame", "clock", "lamp", "pillow", "blanket", "rug", "mirror"),
@@ -50,7 +50,13 @@ def _singular(word: str) -> str:
 
 
 def category_of(text: str) -> str | None:
-    """The taxonomy category whose words appear in `text`."""
+    """The taxonomy category whose words appear in `text`. The name itself counts
+    before the marketing tail ("Sweatshirt | Water Repellent" is not a drink)."""
+    head = re.split(r"[|(\[]", text, maxsplit=1)[0]
+    return _category_in(head) or (_category_in(text) if head != text else None)
+
+
+def _category_in(text: str) -> str | None:
     lowered = " " + " ".join(_singular(t) for t in re.findall(r"[a-z0-9-]+", text.lower())) + " "
     # A word at the end names the thing ("coffee mug" is a mug), so it wins first.
     best: tuple[int, int, str] | None = None
