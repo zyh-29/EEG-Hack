@@ -176,6 +176,27 @@ CREATE TABLE IF NOT EXISTS stock_events (
     at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_stock_events_user_at ON stock_events (user_id, at DESC);
+
+-- Suggestions (Pro): one row per run (the whole result as JSON), and every
+-- bestseller rank seen, so the next run can tell which products are climbing.
+CREATE TABLE IF NOT EXISTS suggestion_runs (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    data TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_suggestion_runs_user ON suggestion_runs (user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS suggestion_ranks (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    product_key TEXT NOT NULL,
+    source TEXT NOT NULL,
+    rank INTEGER NOT NULL,
+    seen_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_suggestion_ranks_user_key ON suggestion_ranks (user_id, product_key, seen_at);
 """
 
 JSON_COLUMNS = {"metadata", "nearby_objects", "bounding_box", "related_observation_ids", "embedding", "zone"}

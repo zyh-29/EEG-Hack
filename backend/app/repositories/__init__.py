@@ -36,6 +36,11 @@ from app.repositories.observation_repository import (
     SQLiteObservationRepository,
     SupabaseObservationRepository,
 )
+from app.repositories.suggestion_repository import (
+    SQLiteSuggestionRepository,
+    SupabaseSuggestionRepository,
+    SuggestionRepository,
+)
 from app.repositories.search_history_repository import (
     SQLiteSearchHistoryRepository,
     SupabaseSearchHistoryRepository,
@@ -46,7 +51,7 @@ from app.repositories.supabase_base import SupabaseTable
 
 # Every table with a user_id. Children first, so each delete is valid on its own.
 USER_TABLES = (
-    "stock_events", "shelves", "observations", "frames", "objects", "search_history",
+    "suggestion_ranks", "suggestion_runs", "stock_events", "shelves", "observations", "frames", "objects", "search_history",
     "item_samples", "alert_rules", "watchlist", "question_usage", "whop_memberships", "account_trials",
     "camera_calibrations",
 )  # fmt: skip
@@ -65,6 +70,7 @@ class Repositories:
     ping: Callable[[], None]
     calibrations: CalibrationRepository
     delete_user: Callable[[str], None]  # every row of a user, in all tables
+    suggestions: SuggestionRepository | None = None
 
 
 def build_repositories(settings: Settings) -> Repositories:
@@ -88,6 +94,7 @@ def build_repositories(settings: Settings) -> Repositories:
             ping=db.ping,
             calibrations=CalibrationRepository(db=db),
             delete_user=delete_local,
+            suggestions=SQLiteSuggestionRepository(db),
         )
 
     client = get_supabase_client(settings.supabase_url, settings.supabase_service_role_key)
@@ -112,4 +119,5 @@ def build_repositories(settings: Settings) -> Repositories:
         ping=ping,
         calibrations=CalibrationRepository(client=client),
         delete_user=delete_user,
+        suggestions=SupabaseSuggestionRepository(client),
     )

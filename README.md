@@ -119,6 +119,17 @@ newest frame per camera (every 2 s) ──▶ shelf changed? ──▶ someone i
 
 Supabase users: apply `supabase/migrations/20261212000006_inventory.sql` first.
 
+## Suggestions (Pro: what to stock next)
+
+For shops on the Pro plan. Recall looks at the products its cameras see on your shelves (detected objects plus the products on your Inventory shelves) and works out what kind of shop you are. Then [String](https://usestring.ai) cloud browsers read bestseller pages on several stores at once, and you can watch them live on the page. Recall matches the same product across stores and ranks what you should stock next:
+
+- **Trend:** Best Sellers Rank, normalised within each list, plus how many places it climbed since the last run and how many stores sell it.
+- **Fit:** complements of what's on your shelf score high. Substitutes would take sales from items you already stock, so they're penalised. Items you already sell are left out.
+- **Margin:** retail price vs a supplier price (Alibaba by default) when both are found.
+- **Demand:** how much of your shelf is that category, and how buyers rate it.
+
+Every suggestion links to the pages it came from. Setup in `backend/.env`: `STRING_API_KEY` (free credits with a .edu email at usestring.ai), optionally `ANTHROPIC_API_KEY` for sharper shop profiles and complement/substitute calls (otherwise rule-based), and `STRING_MAX_BROWSERS` (the free String plan allows 3). Open **Suggestions** in the sidebar (Business mode, Store) and press **Suggest it**.
+
 ## 3D space (a live model of your surroundings)
 
 Open **3D space** in the sidebar while at least one camera is watching. Recall turns the camera footage into one 3D model, in the style of a car's Autopilot display: scanned surfaces, clean models for furniture and items, and plain figures for people with their walking direction.

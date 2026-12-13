@@ -25,6 +25,10 @@ import type {
   RigStatus,
   Stats,
   StockEvents,
+  SuggestionProfile,
+  SuggestionMode,
+  SuggestionRequest,
+  SuggestionRun,
   PaidTier,
   TierId,
   WatchFrameResponse,
@@ -258,6 +262,24 @@ export const api = {
   room3d: () => request<PlaceholderFeature>("/api/features/room-3d"),
   theftCheck: () => request<PlaceholderFeature>("/api/features/theft-check"),
   guideMe: () => request<PlaceholderFeature>("/api/features/guide-me"),
+  /** Pro: what kind of shop the cameras think this is. */
+  suggestionProfile: (body?: SuggestionRequest) =>
+    body
+      ? request<SuggestionProfile>("/api/suggestions/profile", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        })
+      : request<SuggestionProfile>("/api/suggestions/profile"),
+  /** Pro: start a run (String browsers read store bestseller pages); poll suggestionRun. */
+  startSuggestions: (body?: SuggestionRequest) =>
+    request<SuggestionRun>("/api/suggestions/run", {
+      method: "POST",
+      ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
+    }),
+  suggestionRun: (id: string) => request<SuggestionRun>(`/api/suggestions/${encodeURIComponent(id)}`),
+  latestSuggestions: (mode?: SuggestionMode) =>
+    request<SuggestionRun | null>(`/api/suggestions/latest${mode ? `?mode=${mode}` : ""}`),
   exportUrl: () => withToken(`${API_URL}/api/export`),
 
   /** kind: "browser" (Camera page) or "station" (phone-as-camera); informational. */

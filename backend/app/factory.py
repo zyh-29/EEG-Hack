@@ -25,6 +25,7 @@ from app.api import (
     search,
     space,
     stats,
+    suggestions,
     watch,
 )
 from app.core.config import Settings, get_settings
@@ -112,7 +113,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     for module in (
-        health, stats, camera, watch, objects, memories, search, items, alerts, space, inventory, billing, features, account,
+        health, stats, camera, watch, objects, memories, search, items, alerts, space, inventory, billing, features, account, suggestions,
     ):  # fmt: skip
         app.include_router(module.router, prefix="/api")
 

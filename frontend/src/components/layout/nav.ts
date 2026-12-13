@@ -1,4 +1,4 @@
-import { Box, Cctv, CreditCard, Gamepad2, House, Images, Package, Search, Tag, type LucideIcon } from "lucide-react";
+import { Box, Cctv, CreditCard, Gamepad2, House, Images, Package, Search, Sparkles, Tag, type LucideIcon } from "lucide-react";
 import type { AppMode, BusinessType } from "@/lib/profile";
 
 export interface NavItem {
@@ -17,6 +17,7 @@ const SIMULATOR: NavItem = { href: "/simulator", label: "Simulator", icon: Gamep
 const SEARCH: NavItem = { href: "/search", label: "Search", icon: Search };
 const MEMORIES: NavItem = { href: "/memories", label: "Memories", icon: Images };
 const ITEMS: NavItem = { href: "/items", label: "My items", icon: Tag, feature: "my_items" };
+const SUGGESTIONS: NavItem = { href: "/suggestions", label: "Suggestions", icon: Sparkles, feature: "suggestions" };
 
 /** The pages used every day: the phone's tab bar (at most 4, plus More), and first in the sidebar. */
 export const MAIN: NavItem[] = [HOME, SPACE, CAMERAS, INVENTORY];
@@ -32,13 +33,13 @@ export interface Nav {
   account: NavItem[];
 }
 
-/** Home keeps the tabs above; a business gets the simulator in reach, a warehouse leads with inventory. */
+/** Home keeps the tabs above; a store gets suggestions and the simulator in reach, a warehouse leads with inventory. */
 export function navFor(mode: AppMode, businessType: BusinessType | null): Nav {
   if (mode === "home") return { main: MAIN, library: LIBRARY, account: ACCOUNT };
   if (businessType === "warehouse") {
     return { main: [HOME, INVENTORY, SPACE, SIMULATOR], library: [CAMERAS, SEARCH, MEMORIES], account: ACCOUNT };
   }
-  return { main: [HOME, SPACE, CAMERAS, INVENTORY], library: [SIMULATOR, SEARCH, MEMORIES], account: ACCOUNT };
+  return { main: [HOME, SPACE, CAMERAS, INVENTORY], library: [SUGGESTIONS, SIMULATOR, SEARCH, MEMORIES], account: ACCOUNT };
 }
 
 /** Pages without their own entry light up the one they were opened from. */

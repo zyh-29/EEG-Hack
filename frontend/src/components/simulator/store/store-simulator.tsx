@@ -18,6 +18,7 @@ import {
   ScanSearch,
   Search,
   ShieldAlert,
+  Sparkles,
   Square,
   Tablet,
   Volume2,
@@ -744,6 +745,12 @@ export function StoreSimulator() {
               className="pressable inline-flex min-h-9 items-center gap-1.5 rounded-full bg-fill px-4 text-xs font-medium text-fg"
             >
               <Tablet className="size-3.5" /> Kiosk
+            </Link>
+            <Link
+              href="/suggestions?source=simulator"
+              className="pressable inline-flex min-h-9 items-center gap-1.5 rounded-full bg-accent/12 px-4 text-xs font-medium text-accent"
+            >
+              <Sparkles className="size-3.5" /> Suggestions
             </Link>
           </>
         }

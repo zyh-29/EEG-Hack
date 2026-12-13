@@ -548,3 +548,152 @@ export interface StockEvents {
   events: StockEvent[];
   cursor: string | null;
 }
+
+// --- Suggestions (Pro) -------------------------------------------------------
+
+export type SuggestionRunStatus = "profiling" | "browsing" | "scoring" | "linking" | "done" | "failed";
+export type SuggestionSourceStatus = "queued" | "searching" | "browsing" | "extracting" | "done" | "failed" | "skipped";
+export type SuggestionRelation = "complement" | "substitute" | "unrelated";
+
+export interface CategoryShare {
+  name: string;
+  share: number;
+  items: string[];
+}
+
+export interface ShopProfile {
+  store_type: string;
+  categories: CategoryShare[];
+  price_band: string | null;
+  stocked: string[];
+  coarse_labels: string[];
+  confidence: number;
+  summary: string;
+  source: SuggestionShelfSource;
+  store_name: string | null;
+  fast_movers: string[];
+  restock: Restock[];
+}
+
+export type SuggestionShelfSource = "cameras" | "simulator";
+
+/** Something the shop already sells that is running low. */
+export interface Restock {
+  name: string;
+  category: string | null;
+  stock: number | null;
+  max: number | null;
+  sold_share: number;
+  shop_price: number | null;
+  margin: number | null;
+  /** e.g. "#3 on amazon.com" */
+  trending: string | null;
+  reason: string;
+  buy: BuyLink | null;
+  wholesale: BuyLink | null;
+}
+
+export interface SuggestionShelfProduct {
+  name: string;
+  category?: string | null;
+  price?: number | null;
+  stock?: number | null;
+  max?: number | null;
+}
+
+/** restock: buy links for items selling out; trending: new products from bestseller lists. */
+export type SuggestionMode = "all" | "restock" | "trending";
+/** How far back Recall's own rank history counts when judging what's climbing. */
+export type SuggestionWindow = "week" | "month";
+/** best_sellers: updated hourly; movers: biggest climbers in the last 24 h; new_releases: Amazon Hot New Releases. */
+export type SuggestionListKind = "best_sellers" | "movers" | "new_releases" | "trending";
+
+export interface SuggestionRequest {
+  source: SuggestionShelfSource;
+  mode?: SuggestionMode;
+  window?: SuggestionWindow;
+  store_name?: string | null;
+  products: SuggestionShelfProduct[];
+}
+
+export interface SuggestionSource {
+  /** trend: reading a bestseller page; link: finding where to buy one suggestion (category = product). */
+  kind: "trend" | "link";
+  source: string;
+  category: string;
+  query: string;
+  list_kind?: SuggestionListKind | null;
+  status: SuggestionSourceStatus;
+  page_url: string | null;
+  watch_url: string | null;
+  offers: number;
+  error: string | null;
+}
+
+export interface SuggestionEvidence {
+  source: string;
+  url: string | null;
+  rank: number | null;
+  rank_category: string | null;
+  rank_change: number | null;
+  list_kind?: SuggestionListKind;
+  price: number | null;
+  fetched_at: string;
+}
+
+export interface BuyLink {
+  /** product: the item's own page; search: the store's search results (fallback). */
+  kind: "product" | "search";
+  source: string;
+  url: string;
+  title: string | null;
+  price: number | null;
+  currency: string | null;
+  in_stock: boolean | null;
+  /** String opened the page and it shows this product. */
+  verified: boolean;
+  checked_at: string | null;
+}
+
+export interface Suggestion {
+  key: string;
+  name: string;
+  brand: string | null;
+  category: string | null;
+  price: number | null;
+  currency: string | null;
+  margin: number | null;
+  relation: SuggestionRelation;
+  pairs_with: string[];
+  score: number;
+  scores: Record<"trend" | "fit" | "margin" | "demand", number>;
+  stores: number;
+  trend_reason: string;
+  climbing?: boolean;
+  fit_reason: string;
+  evidence: SuggestionEvidence[];
+  buy: BuyLink | null;
+  wholesale: BuyLink | null;
+}
+
+export interface SuggestionRun {
+  id: string;
+  status: SuggestionRunStatus;
+  llm: string;
+  mode: SuggestionMode;
+  window?: SuggestionWindow;
+  profile: ShopProfile | null;
+  sources: SuggestionSource[];
+  suggestions: Suggestion[];
+  restock: Restock[];
+  error: string | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface SuggestionProfile {
+  profile: ShopProfile;
+  llm: string;
+  string_configured: boolean;
+  max_browsers: number;
+}

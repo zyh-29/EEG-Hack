@@ -5,7 +5,7 @@ default, no card). After that the app is locked until the user buys one of
 two monthly plans on Whop:
 
   Home  $9.99/mo    unlimited, every feature except theft detection and guide-me
-  Pro   $199.99/mo  everything in Home, plus theft detection and guide-me (shops)
+  Pro   $199.99/mo  everything in Home, plus theft detection, guide-me and suggestions (shops)
 """
 
 from __future__ import annotations
@@ -33,9 +33,10 @@ FEATURES: dict[str, tuple[str, bool]] = {
     "multi_location": ("Multiple rooms and stores", True),
     "theft_check": ("Theft detection for shops", False),
     "guide_me": ("Guide-me: a path to the item you searched, live on camera and in the 3D room", False),
+    "suggestions": ("Suggestions: trending products that fit your shop", True),
 }
 
-PRO_ONLY = frozenset({"theft_check", "guide_me"})
+PRO_ONLY = frozenset({"theft_check", "guide_me", "suggestions"})
 HOME_FEATURES = frozenset(FEATURES) - PRO_ONLY
 PRO_FEATURES = frozenset(FEATURES)
 

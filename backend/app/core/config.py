@@ -139,6 +139,24 @@ class Settings(BaseSettings):
     # Not in production: the Plan page can switch plan, restart or end the trial (demo).
     billing_dev_override: bool = True
 
+    # --- Suggestions (Pro): String cloud browsers + an LLM ---------------------
+    # String API key from portal.usestring.ai (server only, never the frontend).
+    string_api_key: str = ""
+    # Browsers open at the same time. The free String plan allows 3.
+    string_max_browsers: int = Field(default=3, ge=1, le=100)
+    string_request_base: str = "https://request.usestring.ai/v1"
+    string_browser_base: str = "https://browser.usestring.ai/v1"
+    string_session_timeout: str = "5m"
+    # Sites the browsers read, comma-separated. Supplier sites give a margin hint.
+    suggestion_sources: str = "amazon.com,target.com,walmart.com,bestbuy.com,alibaba.com"
+    suggestion_supplier_sources: str = "alibaba.com"
+    # trend, fit, margin and demand weights for the final score.
+    suggestion_weights: str = "trend=0.4,fit=0.35,margin=0.1,demand=0.15"
+    # auto: Anthropic when ANTHROPIC_API_KEY is set, else the rule-based mock.
+    suggestion_llm: Literal["auto", "mock", "anthropic"] = "auto"
+    anthropic_api_key: str = ""
+    anthropic_model: str = "claude-sonnet-5-5"
+
     dev_user_id: UUID = UUID("00000000-0000-4000-8000-000000000001")
     local_data_dir: Path = Field(default=Path("./data"))
     max_upload_mb: int = Field(default=10, ge=1, le=50)
@@ -193,6 +211,22 @@ class Settings(BaseSettings):
     @property
     def whop_configured(self) -> bool:
         return bool(self.whop_api_key)
+
+    @property
+    def string_configured(self) -> bool:
+        return bool(self.string_api_key.strip())
+
+    @property
+    def suggestion_weight_map(self) -> dict[str, float]:
+        out = {"trend": 0.4, "fit": 0.35, "margin": 0.1, "demand": 0.15}
+        for raw in self.suggestion_weights.split(","):
+            name, _, value = raw.partition("=")
+            try:
+                if name.strip() in out:
+                    out[name.strip()] = max(0.0, float(value))
+            except ValueError:
+                continue
+        return out
 
     @property
     def max_upload_bytes(self) -> int:

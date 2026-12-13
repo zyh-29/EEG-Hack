@@ -22,3 +22,6 @@ numpy==2.5.5
 
 # Whop API (payments + memberships)
 httpx==0.28.1
+
+# Suggestions: drives String's cloud browsers over CDP (no local browser download needed)
+playwright==1.66.0
