@@ -111,8 +111,8 @@ function Heading({ status }: { status: BillingStatus }) {
     const left = now === null ? null : new Date(status.trial_ends_at).getTime() - now;
     detail =
       left === null
-        ? `You're on the free Pro trial until ${formatFull(status.trial_ends_at)}. No card needed until you pick a plan.`
-        : `${timeLeft(left)} left in your free Pro trial. No card needed until you pick a plan.`;
+        ? `You're on the free trial until ${formatFull(status.trial_ends_at)}. No card needed until you pick a plan.`
+        : `${timeLeft(left)} left in your free trial. No card needed until you pick a plan.`;
   } else if (state === "locked") {
     title = "Pick a plan to keep using Recall";
     detail = "Your free trial has ended. Everything you saved is still here.";
@@ -276,7 +276,7 @@ function DemoControls({ status, onChanged }: { status: BillingStatus; onChanged:
     { state: "trial", label: "Restart trial" },
     { state: "locked", label: "End trial now" },
     { state: "home", label: "Home (no payment)" },
-    { state: "pro", label: "Pro (no payment)" },
+    { state: "pro", label: "Business (no payment)" },
   ];
   return (
     <div className="rounded-2xl border border-dashed border-border-strong px-5 py-4">

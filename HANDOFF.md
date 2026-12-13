@@ -6,8 +6,8 @@ Last updated 2026-12-12. Read this before working on business mode or the simula
 
 | Branch | State |
 |---|---|
-| `main` | Everything: mode split, the three simulators with the finished 3D detail pass, and the store kiosks. |
-| `feature/business-mode` | Merged into `main` on 2026-12-12. Keep using it for further business-mode work, and ask the user before merging again. |
+| `main` | Everything: House and Business account types, the three simulators with the finished 3D detail pass, and the store kiosks. |
+| `feature/business-mode` | Merged into `main` on 2026-12-12, most recently with the account types and the Business plan name. Keep using it for further business-mode work, and ask the user before merging again. |
 
 Business-mode work happens in a separate worktree, `~/Documents/GitHub/EEG-Hack-business`. Autopush doesn't cover it, so push by hand.
 
@@ -28,11 +28,12 @@ Real CCTV isn't part of the demo, so every business feature is shown in a **simu
 | | House | Business |
 |---|---|---|
 | Only here | My items, house simulator | Inventory, restock status and stock alerts, shelves in 3D space, Theft check, store and warehouse simulators |
-| Featured plan | Home | Pro |
+| Featured plan | Home | Business |
 
 Both have search, memories, cameras, 3D space and journeys.
 
 - `frontend/src/lib/access.ts` says which pages belong to one type, and `components/layout/account-gate.tsx` shows "X is for Business accounts" on the others. Add new type-specific pages there and in `navFor`.
+- The paid plan for businesses is called "Business". Its internal id is still `pro` (database, Whop settings, `WHOP_PLAN_PRO_MONTHLY`), so existing memberships keep working.
 - This is only about keeping each app tidy: people choose their own type, and the backend doesn't check it.
 - The store kiosk is open to everyone, because a tablet showing it has no account type set.
 - `frontend/src/hooks/use-app-mode.ts`: `useAppMode()` returns `{ mode, ready, businessType, businessName, setMode }`. `ready` is false while prerendering, when `mode` is only a guess.

@@ -115,8 +115,8 @@ class Settings(BaseSettings):
     # Enforce plans (trial, then a paid plan). Tests turn this off so older tests
     # see everything unlocked.
     billing_enforced: bool = True
-    # New accounts get this many days of full (Pro) access without a card;
-    # after that the app locks until they pick Home or Pro.
+    # New accounts get this many days of full (Business) access without a card;
+    # after that the app locks until they pick Home or Business.
     trial_days: float = Field(default=3, ge=0)
     # Display prices only; Whop charges whatever the plan is set to.
     tier_home_price_monthly: str = "$9.99"

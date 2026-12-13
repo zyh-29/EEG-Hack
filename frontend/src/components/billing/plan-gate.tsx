@@ -46,7 +46,7 @@ export function PlanGate({ children }: { children: ReactNode }) {
           <EmptyState
             icon={<Lock className="size-4" />}
             title="Your free trial has ended"
-            description={`Thanks for trying Recall. Pick Home or Pro to keep using it. Everything you saved is still here.`}
+            description={`Thanks for trying Recall. Pick Home or Business to keep using it. Everything you saved is still here.`}
             action={
               <Link
                 href="/plan"
@@ -70,7 +70,7 @@ export function PlanGate({ children }: { children: ReactNode }) {
         >
           <Clock className="size-4 shrink-0 text-success" />
           <span className="flex-1">
-            Free Pro trial: {daysLeft(status.trial_ends_at, now)} left. No card needed until you pick a plan.
+            Free trial: {daysLeft(status.trial_ends_at, now)} left. No card needed until you pick a plan.
           </span>
           <span className="shrink-0 font-medium text-accent">Pick a plan</span>
         </Link>

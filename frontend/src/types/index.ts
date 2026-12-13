@@ -322,7 +322,7 @@ export interface CameraList {
 
 // --- Membership plans (Whop) -------------------------------------------------
 
-/** trial = the free Pro-level trial every new account gets; home/pro = paid monthly plans. */
+/** trial = the free Business-level trial every new account gets; home/pro = paid monthly plans. */
 export type TierId = "trial" | "home" | "pro";
 export type PaidTier = Exclude<TierId, "trial">;
 export type AccessState = "trial" | "active" | "locked";
